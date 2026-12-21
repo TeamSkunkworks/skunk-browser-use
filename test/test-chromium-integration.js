@@ -1121,21 +1121,13 @@ async function withController(path, scenario, contextOptions) {
 const parallelTests = [];
 const serialTests = [];
 
-const SERIAL_REQUIRED = /timeoutMs:\s*(?:[1-5]\d\d|\d{1,2})\b|withExtensionController|assertDebuggerAccess|assertPdfViewerObservation/;
-
-function run(name, scenario, { chromium125Scenario = false } = {}) {
+function run(name, scenario, { serial = false, chromium125Scenario = false } = {}) {
   if (chromium125Required) {
     if (chromium125Scenario) test(name, scenario);
     return;
   }
   if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
-  (SERIAL_REQUIRED.test(String(scenario)) ? serialTests : parallelTests).push({ name, scenario });
-}
-
-function runSerial(name, scenario) {
-  if (chromium125Required) return;
-  if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
-  serialTests.push({ name, scenario });
+  (serial ? serialTests : parallelTests).push({ name, scenario });
 }
 
 async function assertDebuggerAccess(httpUrl) {
@@ -1661,7 +1653,7 @@ for (const [event, action, variant] of [
     }));
 }
 
-runSerial('MCP blocks a delayed document redirect to a disallowed host', () =>
+run('MCP blocks a delayed document redirect to a disallowed host', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<a id="link" href="/mcp-delayed-redirect">Continue</a>');
     const snapshot = await ctl.takeSnapshot(TAB_ID);
@@ -1670,9 +1662,9 @@ runSerial('MCP blocks a delayed document redirect to a disallowed host', () =>
     const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.isNavigationRequest(), timeout: COMMAND_TIMEOUT_MS });
     const [request] = await Promise.all([failed, loop.executeAction({ action: 'click', ref: link.ref }, link)]);
     assert.match(request.failure()?.errorText, /ERR_BLOCKED_BY_CLIENT/);
-  }));
+  }), { serial: true });
 
-runSerial('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
+run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const outsideRequests = [];
     page.context().on('request', (request) => {
@@ -1717,7 +1709,7 @@ runSerial('MCP blocks popup targets and stopImmediatePropagation popup bypasses 
     await new Promise((resolve) => setTimeout(resolve, 150));
     await waitUntil(() => page.context().pages().length === pagesBefore, '차단된 팝업 페이지가 닫히지 않았습니다');
     assert.deepEqual(outsideRequests, []);
-  }));
+  }), { serial: true });
 
 run('MCP plain type and form_input block typing or editing when the tab navigates to a disallowed origin after pre-check', () =>
   withController('/quiet', async ({ page, ctl }) => {
@@ -1959,7 +1951,7 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
     await link.evaluate((el) => { el.href = '/quiet'; });
     assert.equal((await execute()).ok, true);
     assert.equal(await link.getAttribute('data-clicked'), 'yes');
-  }, { args: ['--site-per-process'] }));
+  }, { args: ['--site-per-process'] }), { serial: true });
 
 run('nested OOPIF ref click leaves the top-level button untouched', () =>
   withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
@@ -2000,7 +1992,7 @@ run('nested OOPIF ref click leaves the top-level button untouched', () =>
     assert.equal(results[1].ok, true, JSON.stringify(results[1]));
     assert.equal(await inner.locator('#nested-button').getAttribute('data-clicks'), '1');
     assert.equal(await page.locator('#decoy').getAttribute('data-clicked'), null);
-  }, { args: ['--site-per-process'] }));
+  }, { args: ['--site-per-process'] }), { serial: true });
 
 run('MCP Enter blocks external and unresolvable SVG XLink destinations', () =>
   withController('/quiet', async ({ page, ctl }) => {
@@ -2701,7 +2693,7 @@ run('hover: OOPIF refs and nested same-origin refs reach the right frame and res
     await outer.locator('#cover').evaluate((overlay) => overlay.remove());
     await page.locator('body').evaluate(addOverlay);
     assert.deepEqual(await hoverNested(), { ok: false, reason: 'covered' });
-  }, { args: ['--site-per-process'] }),
+  }, { args: ['--site-per-process'] }), { serial: true },
 );
 
 run('hover: the pointer enters the requested image map area even when its center belongs to another area', () =>
@@ -2909,12 +2901,12 @@ run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   }),
 );
 
-runSerial(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
+run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
   withController('/quiet', async ({ ctl }) => {
     const started = Date.now();
     await ctl.waitForSettle(TAB_ID);
     assert.ok(Date.now() - started < SETTLE_BUDGET_MS);
-  }),
+  }), { serial: true },
 );
 
 for (const visibility of ['visible', 'hidden']) {
@@ -2960,7 +2952,7 @@ for (const visibility of ['visible', 'hidden']) {
   }
 }
 
-runSerial('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
+run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
     const started = Date.now();
@@ -2972,10 +2964,10 @@ runSerial('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 
     assert.ok(elapsed >= 300, `DOM 변화 뒤 조용함 판정 전에 끝남: ${elapsed}ms`);
     assert.ok(elapsed < SETTLE_BUDGET_MS, `백그라운드 탭 settle이 ${elapsed}ms 걸림`);
     assert.equal(await page.evaluate(() => typeof window.__agySettleWatch), 'undefined');
-  }),
+  }), { serial: true },
 );
 
-runSerial('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
+run('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
     await page.evaluate(() => {
@@ -2988,7 +2980,7 @@ runSerial('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 
     } finally {
       await page.evaluate(() => clearInterval(window.__ticker));
     }
-  }),
+  }), { serial: true },
 );
 
 run('백그라운드 탭 스냅샷은 지연 로딩 안내를 붙이고, 다시 보이면 안내를 뺀다', () =>
@@ -3065,7 +3057,7 @@ run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클�
     executablePath,
     expectedChromiumMajor: executablePath ? minimumChromiumMajor() : undefined,
   });
-}, { chromium125Scenario: true });
+}, { serial: true, chromium125Scenario: true });
 
 run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 페이지 클릭을 이어갈 수 있다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
@@ -3111,7 +3103,7 @@ run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 �
     assert.deepStrictEqual(ack, { ok: true, detail: 'accepted' });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.locator('#after').textContent(), '클릭 완료');
-  }, { args: ['--site-per-process', '--disable-features=SuppressDifferentOriginSubframeJSDialogs'] }),
+  }, { args: ['--site-per-process', '--disable-features=SuppressDifferentOriginSubframeJSDialogs'] }), { serial: true },
 );
 
 run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초과까지 멈추지 않는다', () =>
@@ -3149,7 +3141,7 @@ run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초�
   }),
 );
 
-runSerial('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
+run('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
   withController('/popup-dialog-opener', async ({ page, ctl }) => {
     await page.evaluate(() => { window.open('/popup', 'pay', 'width=420,height=320'); });
     await waitUntil(() => Boolean(ctl.pendingDialog), '팝업 대화상자가 열리지 않음');
@@ -3169,7 +3161,7 @@ runSerial('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 �
 
     const after = await ctl.evaluate({ tabId: TAB_ID }, '1+1');
     assert.equal(after, 2);
-  }),
+  }), { serial: true },
 );
 
 run('중복 컨트롤에만 행·질문 문맥을 붙이고 입력값과 민감 판정을 분리한다', () =>
@@ -6035,7 +6027,7 @@ run('wait url + text: URL이 맞아도 Approved가 화면에 나타날 때까지
     assert.equal((await pending).ok, true);
     assert.equal(await page.locator('p').textContent(), 'Approved');
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-  }),
+  }), { serial: true },
 );
 
 run('wait url + hidden: URL이 맞아도 대상이 보이면 시간 초과한다', () =>
@@ -6051,7 +6043,7 @@ run('wait url + hidden: URL이 맞아도 대상이 보이면 시간 초과한다
     await page.locator('p').evaluate((element) => { element.hidden = true; });
     assert.equal((await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading' })).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', text: 'Loading', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-  }),
+  }), { serial: true },
 );
 
 run('wait url + ref: URL이 맞아도 ref가 없으면 시간 초과한다', () =>
@@ -6061,7 +6053,7 @@ run('wait url + ref: URL이 맞아도 ref가 없으면 시간 초과한다', () 
 
     await page.locator('p').evaluate((element) => { element.setAttribute('data-agy-ref', '1'); });
     assert.equal((await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading', state: 'visible' })).ok, true);
-  }),
+  }), { serial: true },
 );
 
 run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 있다', () =>
@@ -6070,7 +6062,7 @@ run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 
     assert.equal((await ctl.waitFor(TAB_ID, conditions)).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 1000 }), { ok: false, reason: 'timeout' });
-  }),
+  }), { serial: true },
 );
 
 run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관찰과 같은 기준으로 기다리고 nbsp를 공백으로 본다', () =>
@@ -6082,7 +6074,7 @@ run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관�
     assert.equal((await waitText('Bank confirmed')).ok, true, '교차 출처 iframe 글을 기다리지 못함');
     assert.equal((await waitText('Order complete', { state: 'hidden', timeoutMs: 400 })).reason, 'timeout', 'hidden이 보이는 글에 성공함');
     assert.equal((await waitText('Missing text', { state: 'hidden', timeoutMs: 400 })).ok, true, '없는 글을 hidden으로 기다리지 못함');
-  }),
+  }), { serial: true },
 );
 
 run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 제한 시간 안에 찾는다', () =>
@@ -6118,7 +6110,7 @@ for (const kind of ['native', 'aria']) {
 
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 3000 })).ok, true);
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 3000 })).ok, true);
-    }),
+    }), { serial: true },
   );
 }
 
@@ -6148,7 +6140,7 @@ for (const reverseDom of [false, true]) {
 
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 3000 })).ok, true);
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 3000 })).ok, true);
-    }),
+    }), { serial: true },
   );
 }
 
@@ -6190,7 +6182,7 @@ run('wait text 중첩 네이티브 모달 (역순 DOM, pointer-events: none): �
 
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 3000 })).ok, true);
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 3000 })).ok, true);
-  }),
+  }), { serial: true },
 );
 
 run('wait text 중첩 네이티브 모달: 히트 테스트가 실패하면 DOM 순서로 최상단을 추정하지 않는다', () =>
@@ -6257,7 +6249,7 @@ run('wait text 중첩 iframe: 바깥 문서의 모달 뒤에 있는 프레임의
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
     await page.evaluate(() => document.getElementById('modal').close());
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', timeoutMs: 3000 })).ok, true);
-  }),
+  }), { serial: true },
 );
 
 run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visible은 성공하고 hidden은 타임아웃된다', () =>
@@ -6267,7 +6259,7 @@ run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visib
 
     assert.equal((await ctl.waitFor(TAB_ID, { text: '확인 확인', timeoutMs: 3000 })).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { text: '확인 확인', state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-  }),
+  }), { serial: true },
 );
 
 run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
@@ -6612,11 +6604,11 @@ run('frameset: 프레임 본문이 바뀌면 이전 관찰을 재사용하지 �
 );
 
 run('URL 접근: file:// 로컬 HTML을 읽고 조작하며 chrome:// 디버거 제한을 분류한다', () =>
-  assertDebuggerAccess(`${base}/quiet`),
+  assertDebuggerAccess(`${base}/quiet`), { serial: true },
 );
 
 run('PDF 탭: 뷰어 도구 모음을 요소로 올리지 않고 본문이 없다는 안내를 관찰에 붙인다', () =>
-  assertPdfViewerObservation(`${base}/one-page.pdf`),
+  assertPdfViewerObservation(`${base}/one-page.pdf`), { serial: true },
 );
 
 run('find: span·td·h5 안의 텍스트도 찾는다', () =>
@@ -6964,7 +6956,7 @@ for (const [label, path] of [
   ['롱폴링 루프가', '/longpoll'],
   ['주기적 DOM 변화(ticker)가', '/ticker'],
 ]) {
-  runSerial(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
+  run(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
     withController(path, async ({ page, ctl }) => {
       await page.waitForTimeout(300);
       for (let i = 0; i < SETTLE_RUNS; i++) {
@@ -6973,11 +6965,11 @@ for (const [label, path] of [
         const elapsed = Date.now() - started;
         assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
       }
-    }),
+    }), { serial: true },
   );
 }
 
-runSerial('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
+run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
   withController('/busy', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#b').boundingBox();
@@ -6989,10 +6981,10 @@ runSerial('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클�
     const elapsed = Date.now() - started;
     assert.equal(await page.evaluate(() => document.body.dataset.loaded), '1', '클릭으로 시작된 요청을 기다리지 않음');
     assert.ok(elapsed < SLOW_RESPONSE_MS + SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
-  }),
+  }), { serial: true },
 );
 
-runSerial('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
+run('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
   withController('/delayed', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#b').boundingBox();
@@ -7003,7 +6995,7 @@ runSerial('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 �
     const elapsed = Date.now() - started;
     assert.equal(await page.locator('#result').count(), 1, '클릭 뒤 DOM 변경을 기다리지 않음');
     assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
-  }),
+  }), { serial: true },
 );
 
 run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅샷이 스크롤된 화면을 읽는다', () =>
@@ -7017,7 +7009,7 @@ run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅�
   }),
 );
 
-runSerial('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
+run('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
   withController('/smooth-scroll', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#jump').boundingBox();
@@ -7033,7 +7025,7 @@ runSerial('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 
     const later = await page.evaluate(() => window.scrollY);
     assert.equal(later, settled.y, `waitForSettle이 스크롤 도중 끝남: ${settled.y} → ${later}`);
     assert.ok(Math.abs(settled.top) <= 1, `앵커 목적지에 도달하지 않음: top ${settled.top}`);
-  }),
+  }), { serial: true },
 );
 
 run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 줄씩만 기록된다', () =>
@@ -7298,7 +7290,7 @@ run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로�
   }),
 );
 
-runSerial('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
+run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
   const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
   let context;
@@ -7377,7 +7369,7 @@ runSerial('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와
     await context?.close();
     await fs.promises.rm(userDataDir, { recursive: true, force: true });
   }
-});
+}, { serial: true });
 
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
@@ -7392,7 +7384,7 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
   }),
 );
 
-runSerial('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
+run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const wsBase = base.replace(/^http:/, 'ws:');
     await page.evaluate(async (origin) => {
@@ -7429,7 +7421,7 @@ runSerial('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로�
     await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
     assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
     assert.equal(socketRows().length, 2);
-  }),
+  }), { serial: true },
 );
 
 async function withExtensionController(initialPath, scenario, options = {}) {
@@ -7478,7 +7470,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
   }
 }
 
-runSerial('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
+run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
     await page.evaluate((origin) => {
       const code = `
@@ -7533,7 +7525,7 @@ runSerial('worker: 전용 워커의 console.error와 fetch가 consoleDetail·net
     assert.equal(blockingCount, 0);
     assert.equal(settleOutcome, 'quiet');
     await page.evaluate(() => { globalThis.__testWorker?.terminate(); });
-  }),
+  }), { serial: true },
 );
 
 run('service_worker: 활성화된 서비스 워커의 console.error와 내부 fetch가 탐색 뒤에도 기록되고 쿼리 비밀은 가려진다', () =>
@@ -7567,7 +7559,7 @@ run('service_worker: 활성화된 서비스 워커의 console.error와 내부 fe
       return ctl.consoleDetail().includes('error: SW_CONSOLE_MARKER') &&
         ctl.networkDetail().includes(`GET 200 ${origin}/sw-upstream`);
     }, base), '탐색 뒤 서비스 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
-  }),
+  }), { serial: true },
 );
 
 run('oopif: 교차 사이트 iframe의 fetch가 networkDetail에 상태 코드와 함께 기록되고 쿼리 비밀은 가려지며 프레임 문서 행은 중복되지 않는다 (#840)', () =>
@@ -7586,7 +7578,7 @@ run('oopif: 교차 사이트 iframe의 fetch가 networkDetail에 상태 코드�
     assert.doesNotMatch(networkDetail, /token=/);
     const frameDocRows = networkDetail.split('\n').filter((line) => line.includes(`${frameOrigin}/oopif-frame`));
     assert.equal(frameDocRows.length, 1, `프레임 문서 요청이 중복 기록되었습니다:\n${networkDetail}`);
-  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
+  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }), { serial: true },
 );
 
 run('oopif: 교차 사이트 iframe이 이미지를 반복 로드해도 부모 waitForSettle이 quiet로 완료되고 이미지 요청은 networkDetail에 남지 않는다 (#1082)', () =>
@@ -7619,7 +7611,7 @@ run('oopif: 교차 사이트 iframe이 이미지를 반복 로드해도 부모 w
     assert.equal(settleOutcome, 'quiet', `이미지를 반복 로드하는 OOPIF 때문에 settle이 끝나지 않았습니다: ${settleOutcome}`);
     assert.ok(!networkDetail.includes('/oopif-pixel.gif'), `OOPIF 이미지 요청이 networkDetail에 기록되었습니다:\n${networkDetail}`);
     assert.ok(networkDetail.includes(`GET 200 ${frameOrigin}/frame-api`), networkDetail);
-  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
+  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }), { serial: true },
 );
 
 run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
@@ -7704,14 +7696,14 @@ run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운�
   }),
 );
 
-runSerial('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
+run('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
   withController('/agent-refs', async ({ page, ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
     await page.evaluate(() => setTimeout(() => { for (;;) { continue; } }, 0));
     const started = Date.now();
     await ctl.endSession();
     assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, 'endSession이 멈춘 페이지의 명령을 기다렸다');
-  }),
+  }), { serial: true },
 );
 
 run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관찰 결과에 나온다', () =>
@@ -7725,7 +7717,7 @@ run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관�
   }),
 );
 
-runSerial('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
+run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
     const downloadClicks = [];
@@ -7747,7 +7739,7 @@ runSerial('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운�
     } finally {
       delete globalThis.document;
     }
-  }),
+  }), { serial: true },
 );
 
 run('save_pdf: 크기 제한을 초과하면 size_limit_exceeded로 실패한다', () =>
@@ -7906,12 +7898,12 @@ run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 
   }),
 );
 
-runSerial('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
-  assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'),
+run('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
+  assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'), { serial: true },
 );
 
-runSerial('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
-  assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
+run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
+  assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'), { serial: true },
 );
 
 run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFromPoint를 변조해도 실제 요소 좌표를 읽어 교차 출처 iframe 대신 원래 버튼을 클릭한다', () =>
@@ -9422,7 +9414,7 @@ run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·
     assert.ok(read.detail.includes('BLANK-FRAME-PHRASE'), read.detail);
     assert.ok(read.detail.includes('BlankCell'), read.detail);
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
-  }));
+  }), { serial: true });
 
 run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리지 않고 read·find·wait 대상이 된다', () =>
   withController('/about-blank-budget', async ({ ctl }) => {
@@ -9442,7 +9434,7 @@ run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리
     assert.ok(read.detail.includes('SRCDOC-AFTER-BLANKS'), read.detail);
     assert.ok(read.detail.includes('BudgetCell'), read.detail);
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
-  }));
+  }), { serial: true });
 
 run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평가하지 않고 상한 안의 작성된 blank 프레임은 읽는다', () =>
   withController('/about-blank-cap', async ({ ctl }) => {
@@ -9518,7 +9510,7 @@ run('빈 about:blank iframe 10개 뒤에 있는 작성된 about:blank iframe도 
     assert.ok(read.detail.includes('LATE-BLANK-PHRASE'), read.detail);
     assert.ok(read.detail.includes('LateBlankCell'), read.detail);
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
-  }));
+  }), { serial: true });
 
 run('내용이 있는 about:blank iframe이 상한(8)을 넘기면 건너뛴 프레임을 읽지 못한 프레임 안내와 wait hidden unreadFrames로 보고한다', () =>
   withController('/non-empty-blank-cap', async ({ ctl }) => {
@@ -9532,7 +9524,7 @@ run('내용이 있는 about:blank iframe이 상한(8)을 넘기면 건너뛴 프
     assert.equal(hidden.unreadFrames?.length, 2, JSON.stringify(hidden));
     assert.deepEqual(hidden.unreadFrames, ['about:blank #9', 'about:blank #10']);
     assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9, about:blank #10]'), hidden.detail);
-  }));
+  }), { serial: true });
 
 run('상한(8)을 넘긴 비어 있지 않은 about:blank iframe 뒤에 빈 about:blank가 이어져도 빈 프레임은 읽지 못한 프레임으로 보고하지 않는다', () =>
   withController('/non-empty-blank-cap-with-trailing-empty', async ({ ctl }) => {
@@ -9545,7 +9537,7 @@ run('상한(8)을 넘긴 비어 있지 않은 about:blank iframe 뒤에 빈 abou
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.deepEqual(hidden.unreadFrames, ['about:blank #9']);
     assert.equal(hidden.detail, 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9]');
-  }));
+  }), { serial: true });
 
 run('DOM 순서와 Page.getFrameTree 순서가 달라도 각 about:blank 프레임을 자기 컨텍스트에서 판별해 내용을 읽는다', () =>
   withController('/about-blank-order-mismatch', async ({ ctl }) => {

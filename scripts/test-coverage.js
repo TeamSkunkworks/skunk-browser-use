@@ -3,8 +3,7 @@ import { relative } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
-import packageJson from '../package.json' with { type: 'json' };
-import { parseTestGroups } from './check-test-registry.js';
+import { loadTestManifest, testConcurrency } from './test-manifest.js';
 
 const metrics = ['Line', 'Branch', 'Function'];
 
@@ -23,8 +22,8 @@ function escapeCell(text) {
 
 const files = process.argv.slice(2);
 const tests = run({
-  files: files.length ? files : parseTestGroups(packageJson).unit,
-  concurrency: 3,
+  files: files.length ? files : loadTestManifest().unit,
+  concurrency: testConcurrency('unit'),
   coverage: true,
   coverageIncludeGlobs: ['bridge/**/*.js', 'extension/**/*.js', 'scripts/**/*.js'],
   coverageExcludeGlobs: ['**/node_modules/**', '**/test/**', 'scripts/test-coverage.js'],
