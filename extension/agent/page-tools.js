@@ -18,7 +18,13 @@ export function clampInt(value, min, max, fallback) {
 }
 
 export const ACTION_RESULT_CAP = 4000;
+export const JAVASCRIPT_RESULT_MIN = 200;
+export const JAVASCRIPT_RESULT_MAX = 20000;
 export const DIALOG_MESSAGE_CAP = 1000;
+
+export function javascriptResultCap(maxLength) {
+  return clampInt(maxLength ?? ACTION_RESULT_CAP, JAVASCRIPT_RESULT_MIN, JAVASCRIPT_RESULT_MAX, ACTION_RESULT_CAP);
+}
 
 export function clipText(text, cap) {
   const value = String(text ?? '');

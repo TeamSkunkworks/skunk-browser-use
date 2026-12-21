@@ -185,7 +185,7 @@ export function buildSiteToolScript(mode, name, args) {
   })()`;
 }
 
-export function buildPageScript(code) {
+export function buildPageScript(code, cap = ACTION_RESULT_CAP) {
   const source = JSON.stringify(String(code ?? ''));
   return `(async () => {
     ${textHelpersSource()}
@@ -194,7 +194,7 @@ export function buildPageScript(code) {
       const fn = new AsyncFunction(${source});
       const value = await fn();
       const text = serializePageValue(value);
-      return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
+      return { ok: true, value: capText(text, ${Number(cap)}) };
     } catch (err) {
       return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 500) };
     }

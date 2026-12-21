@@ -2243,6 +2243,7 @@ export class AgentLoop {
         action: actionType,
         target: LOCAL_ACTIONS.includes(actionType) ? action.path : undefined,
         detail: outcome.detail,
+        ...(actionType === 'javascript' && action.maxLength != null ? { maxLength: action.maxLength } : {}),
       });
       this.retainReadResult(snapshot, action, outcome.detail);
     }
@@ -2813,7 +2814,10 @@ export class AgentLoop {
 
       case 'javascript':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
-        return this.cdpController.runPageScript(tabId, { code: riskyApproval?.actionType === 'javascript' ? riskyApproval.code : action.code || action.script || action.text || '' });
+        return this.cdpController.runPageScript(tabId, {
+          code: riskyApproval?.actionType === 'javascript' ? riskyApproval.code : action.code || action.script || action.text || '',
+          maxLength: action.maxLength,
+        });
       case 'read_console': {
         if (this.mcpGoal && this.mcpAllowedHosts.length) {
           const rows = (this.cdpController.consoleLogs || [])

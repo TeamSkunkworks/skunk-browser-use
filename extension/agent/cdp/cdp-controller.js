@@ -7,7 +7,7 @@ import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, 
 import { bytesFromBase64, jpegPixelSize } from '../media/gif-frames.js';
 import { ignoreError, ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from '../snapshot/page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, DIALOG_MESSAGE_CAP, formatSearchDetail, formatToolsDetail, redactNetUrl, sliceRead } from '../page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, DIALOG_MESSAGE_CAP, formatSearchDetail, formatToolsDetail, javascriptResultCap, redactNetUrl, sliceRead } from '../page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from '../media/screen-capture.js';
 import { isSecretAllowedForUrl } from '../../settings/secret-values.js';
 import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../page-scripts/mcp-activation.js';
@@ -3036,13 +3036,14 @@ export class CdpController extends CdpSessionManager {
     return (await this.focusedKeyTarget(tabId, { key }))?.destination ?? null;
   }
 
-  async runPageScript(tabId, { code }) {
+  async runPageScript(tabId, { code, maxLength }) {
     return this.withSession(tabId, async (target) => {
       const source = String(code || '');
       if (!source.trim()) return { ok: false, reason: 'empty_code' };
-      const result = await this.evaluate(target, buildPageScript(source), { userGesture: true });
+      const cap = javascriptResultCap(maxLength);
+      const result = await this.evaluate(target, buildPageScript(source, cap), { userGesture: true });
       if (!result || result.ok === false) return { ok: false, reason: result?.reason || 'script_error' };
-      return { ok: true, detail: capTextOnce(String(result.value ?? ''), ACTION_RESULT_CAP) };
+      return { ok: true, detail: capTextOnce(result.value, cap) };
     });
   }
 
