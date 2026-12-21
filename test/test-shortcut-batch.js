@@ -478,7 +478,7 @@ test('batch completion notifications use visibility and duration from before the
   }
 });
 
-test('batch rows continue without saving when history is turned off, but stop on a write failure or cancellation', async (ctx) => {
+test('batch rows respect history failures, cancellation, and when the selected tab closes', async (ctx) => {
   const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const start = source.indexOf('async function runBatchShortcut(');
   const end = source.indexOf('function openSlashFill(', start);
@@ -487,20 +487,37 @@ test('batch rows continue without saving when history is turned off, but stop on
     { index: 2, input: 'beta', prompt: 'Summarize beta' },
   ];
 
-  for (const { scenario, expectedRows, outcome, hint } of [
-    { scenario: 'history disabled', expectedRows: [1, 2], outcome: 'done' },
-    { scenario: 'storage failure', expectedRows: [1], outcome: 'error', hint: 'history storage unavailable' },
-    { scenario: 'user cancellation', expectedRows: [1], outcome: 'stopped' },
+  for (const { scenario, expectedTabs, outcome, hint, closeTab } of [
+    { scenario: 'history disabled', expectedTabs: [42, 7], outcome: 'done' },
+    { scenario: 'storage failure', expectedTabs: [42], outcome: 'error', hint: 'history storage unavailable' },
+    { scenario: 'user cancellation', expectedTabs: [42], outcome: 'stopped' },
+    { scenario: 'selected tab closes during history save', expectedTabs: [42, 7], outcome: 'done', closeTab: 'saving' },
+    { scenario: 'selected tab closes during execution', expectedTabs: [42], outcome: 'stopped', closeTab: 'running' },
   ]) {
     await ctx.test(scenario, async ({ mock }) => {
       const chrome = createMockChromeStorage();
       const noop = () => {};
-      chrome.tabs = { onRemoved: { addListener: noop, removeListener: noop } };
+      let onTabRemoved;
+      chrome.tabs = { onRemoved: { addListener: (listener) => { onTabRemoved = listener; }, removeListener: noop } };
       const previousChrome = globalThis.chrome;
       globalThis.chrome = chrome;
       try {
         const store = new RunHistoryStore();
-        const startedRows = [];
+        const startedTabs = [];
+        let selectedTab = 42;
+        let executionStopped = false;
+        const saveStarted = Promise.withResolvers();
+        const releaseSave = Promise.withResolvers();
+        if (closeTab === 'saving') {
+          const recordTurn = store.recordTurn.bind(store);
+          mock.method(store, 'recordTurn', async (record) => {
+            if (record.batchMeta.rowIndex === 1) {
+              saveStarted.resolve();
+              await releaseSave.promise;
+            }
+            return recordTurn(record);
+          });
+        }
         const hints = [];
         const notifications = [];
         let historyBeforeDisable;
@@ -519,6 +536,7 @@ test('batch rows continue without saving when history is turned off, but stop on
           secretVault: { redact: (value) => value },
           t,
           runHistoryStore: store,
+          stopAgentExecution: () => { executionStopped = true; },
           runBatchSequentially,
           summarizeBatchOutcome,
           resolveRowOutcome,
@@ -529,18 +547,27 @@ test('batch rows continue without saving when history is turned off, but stop on
           async handleUserSubmit(prompt, options) {
             if (!await options.beforeBatchRowStart()) return false;
             const { rowIndex } = options.batchMeta;
-            startedRows.push(rowIndex);
+            const tabId = selectedTab ?? 7;
+            selectedTab = null;
+            options.onTargetTabResolved(tabId);
+            startedTabs.push(tabId);
             options.onAccepted();
+            panel.runActive = true;
+            if (rowIndex === 1 && closeTab === 'running') onTabRemoved(tabId);
+            const reply = executionStopped
+              ? { ok: false, outcome: 'stopped', text: 'stopped' }
+              : { ok: true, outcome: 'done', text: 'done' };
+            options.onComplete(reply);
+            panel.runActive = false;
             if (rowIndex === 1 && scenario === 'history disabled') {
               historyBeforeDisable = await chrome.storage.local.get(null);
               await chrome.storage.local.set({ historyEnabled: false });
             }
             const saved = await store.recordTurn({
               batchMeta: options.batchMeta,
-              turn: { goal: prompt, outcome: 'done', result: 'done' },
+              turn: { goal: prompt, outcome: reply.outcome, result: reply.text },
             });
             options.onSaved(saved);
-            options.onComplete({ ok: true, text: 'done' });
             if (rowIndex === 1 && scenario === 'storage failure') {
               mock.method(chrome.storage.local, 'set', () => { throw new Error(hint); }, { times: 1 });
             }
@@ -550,9 +577,16 @@ test('batch rows continue without saving when history is turned off, but stop on
         });
         vm.runInContext(source.slice(start, end), panel);
 
-        await panel.runBatchShortcut({ command: '/sum' }, rows, { allowedHosts: [] });
+        const batch = panel.runBatchShortcut({ command: '/sum' }, rows, { allowedHosts: [] });
+        if (closeTab === 'saving') {
+          await Promise.race([saveStarted.promise, batch]);
+          onTabRemoved(42);
+          releaseSave.resolve();
+        }
+        await batch;
 
-        assert.deepEqual(startedRows, expectedRows);
+        assert.deepEqual(startedTabs, expectedTabs);
+        assert.equal(executionStopped, closeTab === 'running');
         assert.deepEqual(notifications.map((info) => info.outcome), [outcome]);
         assert.deepEqual(hints, hint ? [hint] : []);
         if (scenario === 'history disabled') {
