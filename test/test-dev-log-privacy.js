@@ -1334,6 +1334,68 @@ test('raw mode checks a legacy rotation asynchronously before choosing isolated 
   }
 });
 
+test('Windows raw batches wait for support writes and split when the support destination changes', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-batch-support-'));
+  const support = path.join(dir, 'dev.jsonl');
+  const sibling = supportSibling(support);
+  const env = {
+    AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_LOG: support,
+    AGY_BRIDGE_DEV_RAW_LOG: path.join(dir, 'raw.jsonl'),
+  };
+  const rawStarted = Promise.withResolvers();
+  const allowRaw = Promise.withResolvers();
+  const supportStarted = Promise.withResolvers();
+  const allowSupport = Promise.withResolvers();
+  const open = fs.promises.open;
+  let supportAppends = 0;
+  t.mock.method(fs.promises, 'open', async (file, flags, ...args) => {
+    if (file === support && flags === 'a' && ++supportAppends === 2) {
+      supportStarted.resolve();
+      await allowSupport.promise;
+    }
+    return open(file, flags, ...args);
+  });
+
+  const batches = [];
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (_file, serialized) => {
+    const steps = serialized.trim().split('\n').map((line) => JSON.parse(line).step);
+    const writtenSteps = [support, sibling].filter((file) => fs.existsSync(file))
+      .flatMap((file) => lines(file).map(({ step }) => step));
+    batches.push({ steps, writtenSteps });
+    if (steps[0] === 1) {
+      rawStarted.resolve();
+      await allowRaw.promise;
+    }
+  });
+  try {
+    const log = (step) => devLog({ kind: 'stdin.goal', step, toConsole: false }, SECRET, undefined, env);
+    log(1);
+    await rawStarted.promise;
+    for (const step of [2, 3, 4]) log(step);
+    await supportStarted.promise;
+    fs.writeFileSync(`${support}.1`, `{"kind":"stdin.goal","text":"${SECRET}"}\n`);
+    allowRaw.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(batches.map(({ steps }) => steps), [[1]]);
+    allowSupport.resolve();
+    await flushDevLog();
+
+    assert.deepEqual(batches.map(({ steps }) => steps), [[1], [2], [3, 4]]);
+    for (const { steps, writtenSteps } of batches) {
+      assert.ok(steps.every((step) => writtenSteps.includes(step)));
+    }
+    assert.deepEqual(lines(support).map(({ step }) => step), [1, 2]);
+    assert.deepEqual(lines(sibling).map(({ step }) => step), [3, 4]);
+  } finally {
+    allowRaw.resolve();
+    allowSupport.resolve();
+    await flushDevLog();
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Windows raw batches stop at rotation and destination boundaries', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-queue-rotation-'));
   const first = path.join(dir, 'a.jsonl');
@@ -2172,8 +2234,8 @@ test('failed model turns log safe response metadata and exactly one final error 
             assert.notEqual(result.error, 'CLI에 다시 로그인해 주세요.');
           }
           assert.ok(stdout.slice(start).some((line) => line.startsWith(`[Bridge] Step 1 failed: ${code} (request `)));
+          await flushDevLog();
         }
-        await flushDevLog();
         assert.ok(!stderr.join('\n').includes(SECRET));
         assert.ok(!fileText(logPath).includes(SECRET));
         if (mode !== 'raw') {

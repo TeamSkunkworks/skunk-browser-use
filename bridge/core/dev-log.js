@@ -1161,13 +1161,18 @@ async function writeQueuedRawEntries(job) {
   const { filePath, buildSerialized, preambleHash, maxBytes, supportPath, generation, windows } = job;
   if (generation !== rawWriteGeneration) return;
   const supportPaths = [];
+  let destination;
   if (supportPath) {
+    if (windows) {
+      destination = await resolveRawSupportPath(job);
+      if (generation !== rawWriteGeneration) return;
+    }
     supportPaths.push(supportPath);
     for (let attempt = 1; attempt < 4; attempt += 1) {
       supportPaths.push(defaultSupportSibling(supportPaths.at(-1)));
     }
     if (restrictOverride || supportPaths.slice(1).some((support) => sameSupportLogFile(filePath, support))) {
-      let effective = restrictOverride ? undefined : knownSupportDestination(supportPath);
+      let effective = windows ? destination : (restrictOverride ? undefined : knownSupportDestination(supportPath));
       if (effective === undefined) effective = await resolveRawSupportPath(job);
       if (generation !== rawWriteGeneration) return;
       supportPaths.length = 1;
@@ -1217,6 +1222,11 @@ async function writeQueuedRawEntries(job) {
       }
       const nextBytes = Buffer.byteLength(serialized);
       if (bytes + nextBytes > maxBytes) break;
+      if (supportPath) {
+        const nextDestination = await resolveRawSupportPath(next);
+        if (generation !== rawWriteGeneration) return;
+        if (nextDestination !== destination) break;
+      }
       rawWriteQueue.shift();
       rawWriteActive.lines += 1;
       lines.push(serialized);
