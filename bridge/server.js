@@ -855,9 +855,12 @@ wss.on('connection', (ws) => {
 
       if (msg.type === 'local_action') {
         const abortCtrl = queryAbortCtrl;
-        const slot = sessionSlot(ws, msg);
+        const active = sessions.get(ws);
+        const ownsActive = active && (active.runId === msg.runId
+          || (msg.conversationId && active.conversationId === msg.conversationId));
+        const slot = ownsActive ? sessions : isolatedSessions.get(ws)?.runId === msg.runId ? isolatedSessions : null;
         const scope = normalizeExecScope(msg.scope);
-        clearIdleClose(ws, slot);
+        if (slot) clearIdleClose(ws, slot);
         try {
           if (abortCtrl?.signal?.aborted || (abortCtrl?.runDeadlineAt && Date.now() >= abortCtrl.runDeadlineAt)) {
             throw new Error('Operation aborted by user');
@@ -879,7 +882,7 @@ wss.on('connection', (ws) => {
           }
         } finally {
           untrackQuery(ws, abortCtrl);
-          if (slot.has(ws)) armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
+          if (slot?.has(ws)) armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
         }
         return;
       }
@@ -1004,9 +1007,10 @@ wss.on('connection', (ws) => {
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);
-          const aborted = Boolean(abortCtrl?.signal?.aborted);
+          const aborted = abortCtrl.signal.aborted;
+          const abortReason = abortCtrl.signal.reason;
           const waitingForExit = !aborted && err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING';
-          const paused = waitingForExit || (aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON);
+          const paused = waitingForExit || abortReason === PAUSE_ABORT_REASON;
           if (!paused) {
             forgetRunImages(ws, msg.runId);
           }
@@ -1017,7 +1021,7 @@ wss.on('connection', (ws) => {
           } else if (paused) {
             error = '질의가 일시정지되었습니다.';
           } else if (aborted) {
-            error = abortCtrl.signal.reason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
+            error = abortReason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
           } else if (authFailed) {
             error = 'CLI에 다시 로그인해 주세요.';
           } else if (err instanceof AgySessionError) {

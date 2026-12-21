@@ -3225,6 +3225,7 @@ export class AgentLoop {
       this.scope,
       this.runId,
       {
+        conversationId: this.conversationId,
         signal: this.abortController?.signal,
         runDeadlineAt: Number.isFinite(remaining) ? Date.now() + remaining : undefined,
         connectionGeneration,

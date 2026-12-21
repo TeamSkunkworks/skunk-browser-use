@@ -24,6 +24,7 @@ after(() => {
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { closeAllSessions, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
+const { enqueueMessage, SESSION_IDLE_LIMIT_MS, sessions } = await import('../bridge/core/session-registry.js');
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
 const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
@@ -631,6 +632,61 @@ test('execution timeout aborts the active query and closes conversation sessions
     client.endRun('idle-timeout', { outcome: LIMIT_OUTCOME.TIME });
     assert.equal((await client.queryAction({ ...query, runId: 'next-run' })).success, true);
     assert.deepEqual(closed, ['active-timeout', 'idle-timeout']);
+  } finally {
+    client.ws?.close();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
+  }
+});
+
+test('local actions suspend and renew the owning conversation idle timer', { timeout: 5000 }, async (t) => {
+  const dir = isolateTempDir();
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ port: bridge.port, token: bridge.token });
+  const closed = [];
+  setSessionFactory((msg) => ({
+    ...msg,
+    async start() {},
+    async ask() { return { action: { action: 'snapshot' } }; },
+    async close() { closed.push(msg.runId); },
+  }));
+  try {
+    await client.connect();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const query = { ...page, backend: 'agy', scope: 'local-read', runId: 'local-idle', conversationId: 'local-thread' };
+    assert.equal((await client.queryAction(query)).success, true);
+    const ws = [...wss.clients].find((socket) => sessions.get(socket)?.runId === query.runId);
+    assert.ok(ws);
+    let readStarted;
+    let releaseRead;
+    const readdir = fs.promises.readdir;
+    t.mock.method(fs.promises, 'readdir', async (...args) => {
+      readStarted.resolve();
+      await releaseRead.promise;
+      return readdir(...args);
+    });
+    for (const conversationId of [query.conversationId, undefined]) {
+      readStarted = Promise.withResolvers();
+      releaseRead = Promise.withResolvers();
+      t.mock.timers.tick(SESSION_IDLE_LIMIT_MS - 1);
+      const action = client.runLocalAction({ action: 'list_dir', path: dir }, query.scope, query.runId, { conversationId });
+      try {
+        await Promise.race([readStarted.promise, action]);
+        t.mock.timers.tick(1);
+      } finally {
+        releaseRead.resolve();
+      }
+      assert.equal((await action).success, true);
+      await enqueueMessage(ws, () => {});
+      assert.deepEqual(closed, []);
+    }
+    t.mock.timers.tick(SESSION_IDLE_LIMIT_MS - 1);
+    await enqueueMessage(ws, () => {});
+    assert.deepEqual(closed, []);
+    t.mock.timers.tick(1);
+    await enqueueMessage(ws, () => {});
+    assert.deepEqual(closed, [query.runId]);
   } finally {
     client.ws?.close();
     await closeAllSessions();
