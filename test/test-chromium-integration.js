@@ -9465,24 +9465,25 @@ run('스냅샷은 상한(8)을 넘긴 about:blank iframe을 visibleText에 읽�
   });
 });
 
-run('상한(8) 밖의 about:blank iframe은 확인 상한을 넘기면 확인하지 못한 개수만 visibleText에 알린다', () =>
+run('about:blank iframe은 전체 탐색 상한 안의 읽지 못한 프레임과 탐색 중단을 visibleText에 알린다', () =>
   withController('/non-empty-blank-probe-cap', async ({ ctl }) => {
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.visibleText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10, about:blank #11, about:blank #12, about:blank #13 외 27개]'), snapshot.visibleText);
-    assert.ok(snapshot.visibleText.includes('[about:blank 프레임 1개 확인 못 함]'), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]'), snapshot.visibleText);
   }));
 
-run('상한(8)과 확인 예산(32)을 넘는 srcdoc iframe은 label을 about:srcdoc으로 적고 앞 5개만 안내에 넣는다', () =>
+run('전체 탐색 상한을 넘는 srcdoc iframe은 읽지 못한 프레임과 탐색 중단을 따로 알린다', () =>
   withController('/srcdoc-frames-over-cap', async ({ ctl }) => {
-    const notice = '[읽지 못한 프레임: about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc 외 28개]';
+    const notice = '[읽지 못한 프레임: about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc 외 27개]';
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.visibleText.includes('SRC-7'), snapshot.visibleText);
     assert.ok(!snapshot.visibleText.includes('SRC-8'), snapshot.visibleText);
     assert.ok(snapshot.visibleText.includes(notice), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]'), snapshot.visibleText);
 
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
-    assert.ok(read.detail.includes(notice), read.detail);
+    assert.ok(read.detail.includes('about:srcdoc 외 28개]'), read.detail);
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>

@@ -1,6 +1,6 @@
 import { createInteractionScope } from './interaction-scope.js';
 import { clipText, textHelpersSource } from '../page-tools.js';
-import { composeFrameTexts, FRAME_TEXT_LIMIT, frameTextHelpersSource, MAX_FRAME_PROBES, MAX_FRAME_TEXTS, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
+import { composeFrameTexts, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
 import {
   accessibleName, asText, computedStyleOf, flatTextOf, hasLayoutBox, hiddenElement, insideClosedDetails, isDesignModeEditor,
   isSensitiveValue, isValueControl, labelScope, maskingHelpersSource, maskSelectOptionLabel, maskSelectValue, maskSensitiveText,
@@ -1413,7 +1413,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     const visibleText = asText([
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }),
-      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS, maxProbes: MAX_FRAME_PROBES }),
+      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT }),
     ].filter(Boolean).join('\n'));
 
     const offscreenNotes = [

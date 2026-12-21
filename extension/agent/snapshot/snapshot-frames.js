@@ -5,6 +5,7 @@ import { composePageText } from './snapshot-page-text.js';
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
 export const MAX_FRAME_PROBES = MAX_FRAME_TEXTS * 4;
+const MAX_FRAME_VISITS = MAX_FRAME_TEXTS + MAX_FRAME_PROBES;
 export const UNREAD_FRAME_LABEL_LIMIT = 5;
 export const SRCDOC_FRAME_LABEL = 'about:srcdoc';
 
@@ -37,7 +38,7 @@ export function uncheckedBlankFramesNote(count) {
   return `[about:blank 프레임 ${count}개 확인 못 함]`;
 }
 
-export function isNonEmptyFrameDoc(doc) {
+export function isNonEmptyFrameDoc(doc, onSkippedShadow) {
   const root = doc?.body || doc?.documentElement;
   if (!root) return false;
   if (String(root.innerText ?? root.textContent ?? '').trim()) return true;
@@ -45,7 +46,13 @@ export function isNonEmptyFrameDoc(doc) {
   if (root.querySelector(contentQuery)) return true;
 
   const roots = [root];
-  if (root.shadowRoot) roots.push(root.shadowRoot);
+  function addShadow(node) {
+    const shadow = node.shadowRoot;
+    if (!shadow) return;
+    if (onSkippedShadow) onSkippedShadow();
+    else roots.push(shadow);
+  }
+  addShadow(root);
   while (roots.length) {
     const current = roots.pop();
     if (current !== root) {
@@ -56,27 +63,48 @@ export function isNonEmptyFrameDoc(doc) {
       }
     }
     for (const node of current.querySelectorAll('*')) {
-      if (node.shadowRoot) roots.push(node.shadowRoot);
+      addShadow(node);
     }
   }
   return false;
 }
 
-export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity, maxProbes = Infinity } = {}) {
+export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = MAX_FRAME_TEXTS } = {}) {
   const blocks = [];
   const skipped = [];
   let blankOrder = 0;
-  let probes = 0;
-  let uncheckedBlank = 0;
+  let remaining = MAX_FRAME_VISITS;
+  let exhausted = false;
+  let skippedShadow = false;
+
+  function markSkippedShadow() {
+    skippedShadow = true;
+  }
+
+  function takeVisit() {
+    if (remaining > 0) {
+      remaining -= 1;
+      return true;
+    }
+    exhausted = true;
+    return false;
+  }
+
   function visit(root) {
-    let nodes = [];
-    try { nodes = Array.from(root.querySelectorAll('*')); } catch {}
+    let nodes;
+    try { nodes = root.querySelectorAll('*'); } catch { return; }
     for (const node of nodes) {
-      if (node.shadowRoot) visit(node.shadowRoot);
+      const shadow = node.shadowRoot;
+      if (shadow) {
+        if (blocks.length >= max) markSkippedShadow();
+        else if (takeVisit()) visit(shadow);
+        if (exhausted) return;
+      }
       const tag = String(node.tagName || '').toUpperCase();
       if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
-      let inner = null;
-      try { inner = node.contentDocument; } catch { inner = null; }
+      if (!takeVisit()) return;
+      let inner;
+      try { inner = node.contentDocument; } catch { continue; }
       if (!inner) continue;
       const blank = inner.URL === 'about:blank';
       if (blank) blankOrder += 1;
@@ -85,30 +113,29 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
       if (blocks.length < max) {
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
+        visit(inner);
+        if (exhausted) return;
       } else if (!blank) {
         skipped.push(redactFrameLabel(inner.URL));
-      } else if (probes < maxProbes) {
-        probes += 1;
-        if (isNonEmptyFrameDoc(inner)) skipped.push(`about:blank #${blankOrder}`);
-      } else {
-        uncheckedBlank += 1;
+      } else if (isNonEmptyFrameDoc(inner, markSkippedShadow)) {
+        skipped.push(`about:blank #${blankOrder}`);
       }
-      visit(inner);
     }
   }
   visit(doc);
   if (skipped.length) blocks.push(unreadFramesNote(skipped));
-  if (uncheckedBlank) blocks.push(uncheckedBlankFramesNote(uncheckedBlank));
+  if (skippedShadow) blocks.push('[프레임 텍스트 표시 한도에 도달해 일부 Shadow DOM 내부를 확인하지 않았습니다]');
+  if (exhausted) blocks.push('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]');
   return blocks;
 }
 
 export function frameTextHelpersSource() {
   return [
     frameLabelHelpersSource(),
-    [redactSensitiveBodyText, frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, uncheckedBlankFramesNote, isNonEmptyFrameDoc, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
+    [redactSensitiveBodyText, frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
     `const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};`,
     `const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};`,
-    `const MAX_FRAME_PROBES = ${MAX_FRAME_PROBES};`,
+    `const MAX_FRAME_VISITS = ${MAX_FRAME_VISITS};`,
     `const UNREAD_FRAME_LABEL_LIMIT = ${UNREAD_FRAME_LABEL_LIMIT};`,
     `const SRCDOC_FRAME_LABEL = ${JSON.stringify(SRCDOC_FRAME_LABEL)};`,
   ].join('\n');
