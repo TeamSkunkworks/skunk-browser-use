@@ -524,6 +524,14 @@ function newConversationId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 let conversationId = newConversationId();
+const readContinuations = new Map();
+let readContinuationGeneration = 0;
+
+function clearReadContinuation() {
+  readContinuations.clear();
+  readContinuationGeneration++;
+  currentAgentLoop?.invalidateReadContinuation();
+}
 let userInstructions = '';
 let applyUserInstructionsToScheduled = false;
 
@@ -705,6 +713,7 @@ const historyView = createHistoryView({
   renderStep: (entry) => buildStepItem(entry),
   downloadBlob,
   prepareExport: (threads) => secretVault.redact(threads),
+  onHistoryDeleted: clearReadContinuation,
   canRetryStep: () => !runActive && !currentAgentLoop?.isRunning,
   onRetryStep: (turn, entry) => {
     composerRetry = { step: entry.step - 1, retryStep: entry.step, resultSchema: turn.resultSchema || null };
@@ -1046,6 +1055,14 @@ async function init() {
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
+    const indexChange = changes[HISTORY_INDEX_KEY];
+    const oldIndex = Array.isArray(indexChange?.oldValue) ? indexChange.oldValue : [];
+    const newIndex = Array.isArray(indexChange?.newValue) ? indexChange.newValue : [];
+    if (changes.execScope || changes.confirmRiskyActions || changes[RISKY_HOST_RULES_KEY]
+      || changes.secretValues || changes.bridgePort || changes.bridgeToken
+      || oldIndex.some(({ id }) => !newIndex.some((entry) => entry.id === id))) {
+      clearReadContinuation();
+    }
     if (changes.bridgePort || changes.bridgeToken) {
       const settings = {};
       if (changes.bridgePort) settings.bridgePort = changes.bridgePort.newValue;
@@ -1698,6 +1715,7 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
 }
 
 function clearMessageArea() {
+  clearReadContinuation();
   messageStream.innerHTML = '';
   currentTurnElements = null;
   chatFollowingBottom = true;
@@ -1737,6 +1755,10 @@ function prepareSubmitUI(goal, options) {
 async function executeAgentTurn(goal, turn, options, request) {
   const historyContext = chatHistory;
   const resumed = options?.resumeFrom || null;
+  const checkpoint = readContinuations.get(resumed);
+  const continuation = checkpoint && checkpoint.conversationId === request.conversationId ? checkpoint.value : undefined;
+  const continuationGeneration = readContinuationGeneration;
+  readContinuations.delete(resumed);
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
   const isScheduled = Boolean(options?.isScheduled);
   const mcp = options?.mcp === true;
@@ -1854,6 +1876,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
+      readContinuation: continuationGeneration === readContinuationGeneration ? continuation : undefined,
       isScheduled,
       onStarted: options?.onRunStarted,
       maxSteps,
@@ -1907,12 +1930,18 @@ async function executeAgentTurn(goal, turn, options, request) {
       targetTabId: loop.targetTabId,
       allowedHosts: [...(loop.actionGuard?.allowedHosts || [])],
       confirmedOrigins: [...(loop.actionGuard?.riskyState?.confirmedOrigins || [])],
+      permissionGeneration: continuationGeneration,
       resultSchema,
     };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
       const canContinue = !isScheduled && isLimitOutcome(reply.outcome);
+      const value = loop.takeReadContinuation();
+      if (canContinue && value && continuationGeneration === readContinuationGeneration) {
+        readContinuations.set(turn.resumeFrom, { conversationId: request.conversationId, value });
+        if (readContinuations.size > 8) readContinuations.delete(readContinuations.keys().next().value);
+      }
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
@@ -2266,6 +2295,7 @@ function stopAgentExecution(loop) {
 }
 
 function stopCurrentExecution() {
+  clearReadContinuation();
   if (activeBatch) activeBatch.cancelled = true;
   if (mcpRuns.cancel().status !== 'not_running') return;
   if (activeSubmit && !currentAgentLoop) {
@@ -3377,6 +3407,10 @@ function renderInThreadError(errorMessage, turn, options = {}) {
         targetTabId: turn.resumeFrom.targetTabId,
         returnFocus: continueBtn,
         onSelect: (tab) => {
+          if (tab.id !== turn.resumeFrom.targetTabId) {
+            turn.resumeFrom.confirmedOrigins = [];
+            readContinuations.delete(turn.resumeFrom);
+          }
           turn.resumeFrom.targetTabId = tab.id;
           showTarget(tab);
         },
@@ -3388,7 +3422,8 @@ function renderInThreadError(errorMessage, turn, options = {}) {
         mcp: options.mcp,
         mcpGoal: options.mcpGoal,
         allowedHosts: turn.resumeFrom.allowedHosts,
-        confirmedOrigins: turn.resumeFrom.confirmedOrigins,
+        confirmedOrigins: turn.resumeFrom.permissionGeneration === readContinuationGeneration
+          ? turn.resumeFrom.confirmedOrigins : [],
         resultSchema: turn.resumeFrom.resultSchema,
         onResumeTabUnavailable: () => {
           showTarget(null);
@@ -5017,6 +5052,8 @@ function setupSettingsDrawerListeners() {
 }
 
 function setupBackgroundCommunication() {
+  chrome.permissions?.onAdded?.addListener(clearReadContinuation);
+  chrome.permissions?.onRemoved?.addListener(clearReadContinuation);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || settingsDrawer.classList.contains('hidden')) return;
     if (HISTORY_INDEX_KEY in changes || HISTORY_SETTING_KEYS.some((key) => key in changes)) {

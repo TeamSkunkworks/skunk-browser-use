@@ -1028,6 +1028,102 @@ test('read results can be recalled after session re-anchoring without rereading 
   assert.equal(loop.retainedReadResults.length, 0);
 });
 
+for (const scenario of ['steps', 'time', 'document', 'tab', 'scope', 'secrets', 'history retry', 'new goal', 'cancel']) {
+  test(`read evidence across runs is scoped to explicit continuation: ${scenario}`, async (t) => {
+    const tabId = 1725;
+    const pageOne = 'https://example.com/p1';
+    const pageTwo = 'https://example.com/p2';
+    setupMockChrome([{ id: tabId, url: pageOne }, { id: tabId + 1, url: pageTwo }]);
+    const secret = 'secret-read-evidence-1725';
+    chrome.storage.local.store.secretValues = [{ name: 'fixture', value: secret, domains: ['example.com'] }];
+    const cdp = new MockCdpController();
+    let attachment = 0;
+    let reloaded = false;
+    const beginSession = cdp.beginSession.bind(cdp);
+    cdp.beginSession = async (id) => {
+      if (!cdp.session) attachment++;
+      await beginSession(id);
+    };
+    cdp.readMainDocument = async (id) => {
+      cdp.useLiveSnapshotUrl = true;
+      const { url } = await chrome.tabs.get(id);
+      const loaderId = `${id}:${url}:${reloaded}`;
+      return { id: `${loaderId}:${attachment}`, loaderId, url };
+    };
+    cdp.readText = async (id, params) => {
+      cdp.executedActions.push({ type: 'read', ...params });
+      const { url } = await chrome.tabs.get(id);
+      return { ok: true, detail: `${'x'.repeat(9000)}\n${url === pageOne ? 'row-one: 13' : 'row-two: 21'} ${secret} ${url}?token=not-for-model` };
+    };
+    const clock = Date.now();
+    let expired = false;
+    if (scenario === 'time') t.mock.method(Date, 'now', () => clock + (expired ? 60000 : 0));
+    const first = new AgentLoop({
+      cdpController: cdp,
+      maxSteps: 3,
+      maxDurationMs: 30000,
+      onStatusChange: ({ text }) => {
+        if (text !== 'Step 3 완료') return;
+        if (scenario === 'time') expired = true;
+        if (scenario === 'cancel') first.stop();
+      },
+    });
+    const goal = '두 페이지의 값 더하기';
+    const closedConversations = [];
+    const originalBridge = new MockBridgeClient([
+      { action: 'read', ref: 1, reason: 'Read page one' },
+      { action: 'navigate', url: pageTwo, reason: 'Open page two' },
+      { action: 'read', ref: 2, reason: 'Read page two' },
+    ]);
+    originalBridge.endConversation = (id) => closedConversations.push(id);
+    const original = await first.start({ goal, targetTabId: tabId, conversationId: 'comparison', bridgeClient: originalBridge });
+    assert.deepEqual(closedConversations, ['comparison']);
+    assert.equal(original.outcome, scenario === 'time' ? 'paused_time' : scenario === 'cancel' ? 'stopped' : 'paused_steps');
+    assert.equal(first.retainedReadResults.length, 0);
+    const readContinuation = first.takeReadContinuation();
+    assert.equal(Boolean(readContinuation), scenario !== 'cancel');
+    if (scenario === 'cancel') return;
+
+    if (scenario === 'document') reloaded = true;
+    if (scenario === 'secrets') {
+      chrome.storage.local.store.secretValues = [{ name: 'fixture', value: secret, domains: ['another.example'] }];
+    }
+    const canRecall = scenario === 'steps' || scenario === 'time';
+    const bridge = new MockBridgeClient(canRecall ? [
+      { action: 'get_read_result', id: 'r1' },
+      { action: 'get_read_result', id: 'r2' },
+      { action: 'done', message: '13 + 21 = 34' },
+    ] : [{ action: 'done', message: '완료' }]);
+    const result = await new AgentLoop({ cdpController: cdp }).start({
+      goal: scenario === 'new goal' ? '다른 작업' : goal,
+      targetTabId: scenario === 'tab' ? tabId + 1 : tabId,
+      conversationId: 'comparison',
+      scope: scenario === 'scope' ? 'read-only' : undefined,
+      resume: { history: first.history, step: first.currentStep, historyRetry: scenario === 'history retry' },
+      readContinuation,
+      bridgeClient: bridge,
+    });
+    assert.equal(result.success, true);
+    assert.equal(bridge.queries[0].step, 4);
+    const archive = bridge.queries[0].readResultArchive;
+    const readSteps = bridge.queries[0].history.filter(({ action }) => action === 'read');
+    if (canRecall) {
+      assert.equal(result.message, '13 + 21 = 34');
+      assert.deepEqual(archive.results.map(({ id, source }) => [id, source]), [['r1', pageOne], ['r2', pageTwo]]);
+      assert.deepEqual(readSteps.map(({ step, status, ref }) => [step, status, ref]), [[1, 'success', undefined], [3, 'success', undefined]]);
+      for (const [index, row] of ['row-one: 13', 'row-two: 21'].entries()) {
+        const detail = bridge.queries[index + 1].lastResults[0].detail;
+        assert.ok(detail.includes(row));
+        assert.doesNotMatch(detail, /secret-read-evidence|not-for-model/);
+      }
+    } else {
+      assert.equal(archive, undefined);
+      assert.deepEqual(readSteps, []);
+    }
+    assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, 2);
+  });
+}
+
 test('read result archive omits oversized material and reports both limits', async () => {
   const tabId = 1398;
   setupMockChrome([{ id: tabId, url: 'https://example.com/page', title: 'Page' }]);

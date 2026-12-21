@@ -46,6 +46,7 @@ export function createHistoryView({
   onReuseGoal,
   onSaveShortcut,
   onRetryStep,
+  onHistoryDeleted,
   canRetryStep = () => true,
   downloadBlob,
   prepareExport = (threads) => threads,
@@ -174,6 +175,7 @@ export function createHistoryView({
   async function deleteHistory(operation) {
     try {
       await operation();
+      onHistoryDeleted?.();
       return true;
     } catch {
       globalThis.alert(t('history.deleteFailed'));
