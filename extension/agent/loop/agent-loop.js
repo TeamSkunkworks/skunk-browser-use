@@ -29,6 +29,19 @@ const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 const DOCUMENT_CHANGE_LIMIT_REASON = '관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.';
 const STABLE_DOCUMENT_POLLS = 10;
 
+function hashRouteOf(url) {
+  const index = url.indexOf('#');
+  return index >= 0 && (url.startsWith('#/', index) || url.startsWith('#!', index)) ? url.slice(index) : '';
+}
+
+function samePageRoute(a, b) {
+  return Boolean(a && b && (a === b || (urlsEqualIgnoreHash(a, b) && hashRouteOf(a) === hashRouteOf(b))));
+}
+
+function sameObservationDocument(current, previous) {
+  return Boolean(current?.id && current.id === previous?.id && samePageRoute(current.url, previous.url));
+}
+
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 const READ_CHUNK_ACTIONS = new Set(['read', 'extract_table']);
 const READ_RESULT_ACTIONS = new Set([...READ_CHUNK_ACTIONS, 'get_read_result']);
@@ -498,7 +511,7 @@ export class AgentLoop {
 
   async observationDocumentMatches(document) {
     const current = await this.observationDocument();
-    return current?.id === document.id && originKeyOf(current.url) === originKeyOf(document.url);
+    return sameObservationDocument(current, document);
   }
 
   async waitForStableObservationDocument() {
@@ -514,7 +527,7 @@ export class AgentLoop {
       if (this.isStopped || this.pauseRequested) return null;
       this.assertRunTimeRemaining(signal);
       const current = await this.observationDocument();
-      if (current?.id && current.id === previous?.id && originKeyOf(current.url) === originKeyOf(previous.url)) {
+      if (sameObservationDocument(current, previous)) {
         consecutive += 1;
         if (consecutive >= STABLE_DOCUMENT_POLLS) return current;
       } else {
@@ -2137,7 +2150,7 @@ export class AgentLoop {
             if (this.pauseRequested) return pauseBatch(i + 1);
           }
           if (currentUrl) batchCurrentUrl = currentUrl;
-          if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
+          if (currentUrl && !samePageRoute(snapshot?.url, currentUrl)) {
             interruption = 'page navigated';
           } else if (document && !await this.observationDocumentMatches(document)) {
             interruption = 'document changed';

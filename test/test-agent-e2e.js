@@ -4290,6 +4290,57 @@ for (const replacement of ['form submission', 'reload during model query', 'relo
   });
 }
 
+for (const [route, initial, next, stale] of [
+  ['pathname', '/items/1', '/items/2', true],
+  ['search', '/items?record=1', '/items?record=2', true],
+  ['hash route', '/#/items/1', '/#/items/2', true],
+  ['hash route search', '/#/items?record=1', '/#/items?record=2', true],
+  ['hashbang route', '/#!/items/1', '/#!/items/2', true],
+  ['route removal', '/#/items/1', '/#details', true],
+  ['anchor', '/items/1#top', '/items/1#details', false],
+]) {
+  for (const action of [{ action: 'click', ref: 2 }, { action: 'done', message: '첫 항목 완료' }]) {
+    test(`same-document ${route} change while waiting for ${action.action}`, async () => {
+      const tabId = 499;
+      const origin = 'https://example.com';
+      const url = origin + initial;
+      const nextUrl = origin + next;
+      setupMockChrome([{ id: tabId, url, title: 'Items' }]);
+      const cdp = new MockCdpController();
+      const button = { ref: 2, tag: 'button', text: '열기', flags: {} };
+      const visibleText = (pageUrl) => stale && pageUrl === nextUrl ? '두 번째 항목' : '첫 번째 항목';
+      cdp.readMainDocument = async () => ({ id: 'spa', url: (await chrome.tabs.get(tabId)).url });
+      cdp.takeSnapshot = async () => {
+        const { url: pageUrl } = await chrome.tabs.get(tabId);
+        return { url: pageUrl, visibleText: visibleText(pageUrl), interactiveElements: [button] };
+      };
+      const freshAnswer = { action: 'done', message: '두 번째 항목 완료' };
+      const bridge = new MockBridgeClient([action, stale ? freshAnswer : { action: 'done', message: '첫 항목 완료' }]);
+      const queryAction = bridge.queryAction.bind(bridge);
+      bridge.queryAction = async (query) => {
+        const response = await queryAction(query);
+        if (bridge.queries.length === 1) await chrome.tabs.update(tabId, { url: nextUrl });
+        return response;
+      };
+      const logs = [];
+      const loop = new AgentLoop({ cdpController: cdp, onStepLog: (entry) => logs.push(entry) });
+      loop.stableDocumentPollMs = 1;
+      const result = await loop.start({ goal: '현재 항목 확인', targetTabId: tabId, bridgeClient: bridge });
+
+      assert.equal(result.success, true);
+      const clicked = !stale && action.action === 'click';
+      assert.deepEqual(cdp.executedActions.map(({ type }) => type), clicked ? ['click'] : []);
+      assert.deepEqual(bridge.queries.map(({ step, snapshotText }) => [step, snapshotText]), [
+        [1, '첫 번째 항목'],
+        ...(stale || clicked ? [[clicked ? 2 : 1, visibleText(nextUrl)]] : []),
+      ]);
+      const expectedAnswer = stale ? freshAnswer.message : '첫 항목 완료';
+      assert.equal(result.message, expectedAnswer);
+      assert.deepEqual(logs.filter(({ action: type }) => type === 'done').map(({ message }) => message), [expectedAnswer]);
+    });
+  }
+}
+
 for (const { correction, replacements, expectedQueries, success } of [
   { correction: false, replacements: 2, expectedQueries: 3, success: true },
   { correction: false, replacements: 10, expectedQueries: 10, success: false },
