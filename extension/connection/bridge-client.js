@@ -74,6 +74,7 @@ export function buildQueryActionPayload(params) {
 
 const FORCE_STATUS_TIMEOUT_MS = 35000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
+const TOKEN_ENCODING_CHUNK_SIZE = 8192;
 
 export class BridgeClient {
   constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS } = {}) {
@@ -173,12 +174,17 @@ export class BridgeClient {
     };
     this.finishConnect = finish;
 
-    const url = `ws://${this.host}:${this.port}/`;
-    const encodedToken = btoa(String.fromCharCode(...new TextEncoder().encode(this.token)))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
     try {
+      const url = `ws://${this.host}:${this.port}/`;
+      const tokenBytes = new TextEncoder().encode(this.token);
+      let tokenBytesString = '';
+      for (let start = 0; start < tokenBytes.length; start += TOKEN_ENCODING_CHUNK_SIZE) {
+        tokenBytesString += String.fromCharCode(...tokenBytes.subarray(start, start + TOKEN_ENCODING_CHUNK_SIZE));
+      }
+      const encodedToken = btoa(tokenBytesString)
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
       this.ws = new WebSocket(url, ['agy-bridge', `agy-auth.${encodedToken}`]);
       this.wsEndpoint = this.endpointKey();
     } catch (err) {

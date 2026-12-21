@@ -13,20 +13,30 @@ function loadReconnect() {
   assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in extension/sidepanel.js`);
   const pending = [];
   let seq = 1;
-  const calls = { verify: 0, connect: 0 };
+  const calls = { verify: [], connect: 0 };
   const bridgeClient = {
     isConnected: false,
+    ws: null,
     token: 'panel-token',
     port: 8765,
     host: '127.0.0.1',
     failConnect: true,
-    notifyStatus: false,
     setToken(token) { this.token = token; },
     async connect() {
       calls.connect += 1;
       if (this.failConnect || (this.expectedToken && this.token !== this.expectedToken)) throw new Error('down');
+      if (this.isConnected) return true;
+      if (this.opening) return this.opening.promise;
+      this.ws = {};
+      const opening = this.opening = Promise.withResolvers();
+      if (!this.deferOpen) queueMicrotask(() => this.openSocket());
+      return opening.promise;
+    },
+    openSocket() {
       this.isConnected = true;
-      if (this.notifyStatus) context.handleBridgeStatus(true);
+      context.handleBridgeStatus(true);
+      this.opening.resolve(true);
+      this.opening = null;
     },
   };
   const context = vm.createContext({
@@ -51,7 +61,7 @@ function loadReconnect() {
     setConnectionState() {},
     diagResult: { classList: { add() {}, remove() {} } },
     announcePanel() {},
-    verifyAgentStatus() { calls.verify += 1; },
+    verifyAgentStatus({ force }) { calls.verify.push(force); },
     t: (key) => key,
     trackAgentCheck: (attempt) => attempt,
     pending,
@@ -87,12 +97,13 @@ test('status callback resets the capped delay and drops the pending timer', asyn
   await capBackoff(loaded);
 
   bridgeClient.isConnected = true;
+  bridgeClient.ws = {};
   context.handleBridgeStatus(true);
 
   assert.equal(context.readReconnectDelay(), 5000);
   assert.equal(context.readReconnectTimer(), null);
   assert.equal(pending.length, 0);
-  assert.equal(calls.verify, 1);
+  assert.deepEqual(calls.verify, [false]);
 
   bridgeClient.isConnected = false;
   bridgeClient.failConnect = true;
@@ -120,7 +131,7 @@ test('a timer that fires after an outside connect resets instead of keeping 30s'
 });
 
 test('reconnect uses the newly rotated token from the approved file', async () => {
-  const { context, bridgeClient, pending } = loadReconnect();
+  const { context, bridgeClient, pending, calls } = loadReconnect();
   bridgeClient.failConnect = false;
   bridgeClient.expectedToken = 'rotated-token';
   context.readBridgeTokenFile = async () => bridgeClient.expectedToken;
@@ -130,6 +141,21 @@ test('reconnect uses the newly rotated token from the approved file', async () =
 
   assert.equal(bridgeClient.isConnected, true);
   assert.equal(pending.length, 0);
+  assert.deepEqual(calls.verify, [false]);
+});
+
+test('diagnostics and reconnect share a single forced status check when joining the same handshake', async () => {
+  for (const firstForce of [false, true]) {
+    const { context, bridgeClient, calls } = loadReconnect();
+    bridgeClient.failConnect = false;
+    bridgeClient.deferOpen = true;
+    const first = context.connectBridgeOnce(true, { forceStatus: firstForce });
+    const second = context.connectBridgeOnce(true, { forceStatus: !firstForce });
+
+    bridgeClient.openSocket();
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    assert.deepEqual(calls.verify, [true]);
+  }
 });
 
 test('connectBridgeOnce resets the delay when the socket is already open', async () => {
@@ -139,7 +165,6 @@ test('connectBridgeOnce resets the delay when the socket is already open', async
 
   bridgeClient.isConnected = true;
   bridgeClient.failConnect = false;
-  bridgeClient.notifyStatus = false;
   assert.equal(await context.connectBridgeOnce(true), true);
   assert.equal(context.readReconnectDelay(), 5000);
   assert.equal(context.readReconnectTimer(), null);

@@ -127,10 +127,10 @@ function installChromeStub({ tab, storage, contextGoal }) {
       local: {
         get: async (keys) => pick(keys),
         set: async (items) => {
-          Object.assign(store, clone(items));
           const changes = Object.fromEntries(['bridgePort', 'bridgeToken']
-            .filter((key) => Object.hasOwn(items, key))
-            .map((key) => [key, { newValue: items[key] }]));
+            .filter((key) => Object.hasOwn(items, key) && items[key] !== store[key])
+            .map((key) => [key, { oldValue: store[key], newValue: items[key] }]));
+          Object.assign(store, clone(items));
           if (Object.keys(changes).length) chrome.storage.onChanged.emit(changes, 'local');
         },
         remove: async (keys) => {
@@ -627,7 +627,9 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
 
   return openSidepanel({ bridge, storage: { uiLocale: 'en' } }, async (page) => {
     await waitForReady(page);
-    assert.ok(messages.some((msg) => msg.type === 'check_status' && !('backend' in msg)));
+    assert.deepStrictEqual(messages.filter(({ type }) => type === 'check_status').map(({ backend, force }) => ({ backend, force })), [
+      { backend: undefined, force: false },
+    ]);
     await page.click('#btnOpenSettings');
     assert.strictEqual(await page.locator('#drawerBackendSelect').inputValue(), '');
     assert.strictEqual(await page.locator('#drawerCliLabel').textContent(), 'Codex CLI');
@@ -1182,9 +1184,15 @@ run('우클릭 목표: 열린 패널은 다른 탭 메시지를 무시하고 기
       type: 'FILL_CONTEXT_GOAL', tabId: 1, goal: draft,
     }), 'x'.repeat(GOAL_CHAR_LIMIT + 100));
     assert.strictEqual((await page.inputValue('#promptInput')).length, GOAL_CHAR_LIMIT);
-    await page.evaluate((draft) => window.__agyPortObjects[0].onMessage.emit({
-      type: 'FILL_CONTEXT_GOAL', tabId: 1, goal: draft,
-    }), goal);
+    for (const [button, drawer] of [['btnOpenSettings', 'settingsDrawer'], ['btnOpenHistory', 'historyDrawer']]) {
+      await page.click(`#${button}`);
+      assert.strictEqual(await isHidden(page, drawer), false);
+      await page.evaluate((draft) => window.__agyPortObjects[0].onMessage.emit({
+        type: 'FILL_CONTEXT_GOAL', tabId: 1, goal: draft,
+      }), goal);
+      assert.strictEqual(await isHidden(page, drawer), true);
+      assert.strictEqual(await page.locator('#promptInput:focus').count(), 1);
+    }
     await waitForText(page, '#contextHost', '127.0.0.1');
     assert.strictEqual(await page.inputValue('#promptInput'), goal);
     assert.strictEqual(await page.locator('#contextHost').textContent(), '127.0.0.1');
@@ -3614,6 +3622,112 @@ run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주�
   });
 });
 
+run('#2067: 같은 토큰과 포트를 저장해도 재연결하고 소켓마다 상태를 한 번만 확인한다', async () => {
+  const sockets = [];
+  await openSidepanel({ bridge: (ws) => {
+    const checks = [];
+    sockets.push(checks);
+    recordStatusChecks(checks)(ws);
+  } }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenSettings');
+    await page.click('#advancedConnection summary');
+    for (const button of ['btnSaveDrawerToken', 'btnSaveDrawerPort']) {
+      const nextSocket = sockets.length;
+      await page.click(`#${button}`);
+      await waitForReady(page);
+      assert.strictEqual(sockets.length, nextSocket + 1);
+    }
+    assert.deepStrictEqual(sockets.map((checks) => checks.map((msg) => Boolean(msg.force))), [[false], [false], [false]]);
+  });
+});
+
+run('#2067: 실행 한도를 정수와 상한으로 검증하고 다른 패널에서 바꾼 한도를 표시한다', () =>
+  openSidepanel({ bridge: answerWith('완료'), storage: { uiLocale: 'ko' } }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenSettings');
+    for (const [id, key, max] of [
+      ['drawerMaxStepsInput', 'interactiveMaxSteps', 500],
+      ['drawerMaxMinutesInput', 'interactiveMaxMinutes', 180],
+    ]) {
+      const input = page.locator(`#${id}`);
+      const error = page.locator(`#${id}Error`);
+      assert.strictEqual(await input.getAttribute('aria-describedby'), `${id}Error`);
+      const getStored = () => page.evaluate(async (name) => (await chrome.storage.local.get(name))[name], key);
+      for (const value of [max, max + 1, 1.5, 0, '']) {
+        await input.fill(String(value));
+        const invalid = value !== '' && (!Number.isInteger(value) || value < 1 || value > max);
+        assert.strictEqual(await input.getAttribute('aria-invalid'), String(invalid));
+        assert.strictEqual(await error.isVisible(), invalid);
+        if (invalid) assert.strictEqual(await error.textContent(), `1~${max} 사이의 정수를 입력하거나 비워 두세요.`);
+        await input.dispatchEvent('change');
+        assert.strictEqual(await getStored(), value === '' ? undefined : max);
+      }
+      await input.fill(String(max + 1));
+    }
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    for (const [id, max] of [['drawerMaxStepsInput', 500], ['drawerMaxMinutesInput', 180]]) {
+      const error = page.locator(`#${id}Error`);
+      await error.waitFor({ state: 'visible' });
+      assert.strictEqual(await error.textContent(), `Enter a whole number from 1 to ${max} or leave the field blank.`);
+    }
+    const limits = {
+      interactiveMaxSteps: 23, interactiveMaxMinutes: 7, interactiveMaxTokens: 431,
+      historyMaxEntries: 22, historyMaxDays: 8,
+    };
+    const controls = ['drawerMaxStepsInput', 'drawerMaxMinutesInput', 'drawerMaxTokensInput',
+      'drawerHistoryMaxEntriesInput', 'drawerHistoryMaxDaysInput'];
+    await page.evaluate(async (items) => {
+      await chrome.storage.local.set(items);
+      chrome.storage.onChanged.emit(Object.fromEntries(Object.entries(items)
+        .map(([key, newValue]) => [key, { newValue }])), 'local');
+    }, limits);
+    assert.deepStrictEqual(await Promise.all(controls.map((id) => page.inputValue(`#${id}`))),
+      Object.values(limits).map(String));
+    await page.evaluate(async (keys) => {
+      await chrome.storage.local.remove(keys);
+      chrome.storage.onChanged.emit(Object.fromEntries(keys.map((key) => [key, {}])), 'local');
+    }, Object.keys(limits));
+    assert.deepStrictEqual(await Promise.all(controls.map((id) => page.inputValue(`#${id}`))), Array(5).fill(''));
+  }));
+
+run('#2067: 느리게 읽은 단축키로 다른 패널의 최신 목록과 예약 결과를 덮어쓰지 않는다', () =>
+  openSidepanel({ bridge: answerWith('완료'), storage: { savedShortcuts: SLASH_SHORTCUTS } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { SchedulerManager } = await import('/schedule/scheduler.js');
+      const getShortcuts = SchedulerManager.prototype.getShortcuts;
+      SchedulerManager.prototype.getShortcuts = async function (...args) {
+        const list = await getShortcuts.apply(this, args);
+        if (!window.__agyReleaseShortcuts) {
+          await new Promise((resolve) => { window.__agyReleaseShortcuts = resolve; });
+        }
+        return list;
+      };
+    });
+    await page.click('#btnOpenSettings');
+    await page.waitForFunction(() => Boolean(window.__agyReleaseShortcuts));
+    await page.evaluate(async () => {
+      const savedShortcuts = [{ id: 'sc_new', command: '/new', title: '최신 단축키', prompt: '최신 목표' }];
+      await chrome.storage.local.set({ savedShortcuts });
+      chrome.storage.onChanged.emit({ savedShortcuts: { newValue: savedShortcuts } }, 'local');
+    });
+    await waitForText(page, '#savedShortcutsList', '최신 단축키');
+    await page.evaluate(async () => {
+      const scheduledRunRecords = [{ id: 'sc_new', occurrenceTimestamp: Date.now(), status: 'failed', error: '예약 오류' }];
+      await chrome.storage.local.set({ scheduledRunRecords });
+      chrome.storage.onChanged.emit({ scheduledRunRecords: { newValue: scheduledRunRecords } }, 'local');
+    });
+    await waitForText(page, '#savedShortcutsList', '예약 오류');
+    await page.evaluate(async () => {
+      window.__agyReleaseShortcuts();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.match(await page.locator('#savedShortcutsList').textContent(), /예약 오류/);
+    assert.strictEqual(await page.locator('#savedShortcutsList [data-shortcut-id="sc_daily"]').count(), 0);
+    assert.strictEqual(await page.locator('#savedShortcutsList [data-shortcut-id="sc_new"]').count(), 1);
+  }));
+
 run('다른 패널에서 저장한 연결·범위·화면·기록 설정을 열린 패널과 다음 실행에 반영한다', async () => {
   const port = await getFreePort();
   const received = [];
@@ -4656,7 +4770,11 @@ run('닫힌 선택 탭은 기본 탭에서 대신 실행하지 않고 재선택�
     await page.click('#tabContextPill');
     await page.click('#tabPickerList button[data-tab-id="2"]');
     await waitForText(page, '#contextHost', '이번 실행 ·');
-    await page.evaluate(() => { window.__agyCreatedTabs = []; });
+    await page.evaluate(async () => {
+      await chrome.tabs.remove(2);
+      chrome.tabs.onRemoved.emit(2, { windowId: 1, isWindowClosing: false });
+    });
+    await waitForText(page, '#contextHost', '이번 실행 · 닫힌 탭');
     await submitGoal(page, '닫힌 탭에서 실행');
     await waitForText(page, '.turn-error-text', '대상 탭을 찾을 수 없습니다.');
     assert.deepStrictEqual(await page.evaluate(() => window.__agyCdpTabs), []);
@@ -4783,6 +4901,36 @@ for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서
 
     assert.ok(ratios.pausedRatio >= 4.5, `${uiTheme} paused badge contrast ${ratios.pausedRatio} < 4.5`);
     assert.ok(ratios.needsConfirmRatio >= 4.5, `${uiTheme} needs_confirm badge contrast ${ratios.needsConfirmRatio} < 4.5`);
+  }),
+);
+
+for (const uiTheme of ['dark', 'light']) run(`테마: ${uiTheme}에서 일시정지 아이콘·알림·경고·일괄 입력의 색상이 일관된다`, () =>
+  openSidepanel({ storage: { uiTheme } }, async (page) => {
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, uiTheme, { timeout: WAIT_MS });
+    const colors = await page.evaluate(() => {
+      const root = document.createElement('div');
+      root.style.color = 'rgb(1, 2, 3)';
+      root.innerHTML = `
+        <span class="turn-summary-icon"></span>
+        <span class="turn-summary-icon" data-tone="incomplete"></span>
+        <span class="turn-summary-icon" data-tone="paused"></span>
+        <div class="turn-meta"></div>
+        <div class="turn-done-notice"></div>
+        <div class="turn-save-notice"></div>
+        <div class="slash-fill-warning"></div>
+        <div class="history-batch-input"></div>
+      `;
+      document.body.append(root);
+      const result = [...root.children].map((el) => getComputedStyle(el).color);
+      root.remove();
+      return result;
+    });
+    const [primary, warning, paused, muted, doneNotice, saveNotice, fillWarning, batchInput] = colors;
+    assert.equal(paused, warning, 'paused icon uses the warning color');
+    assert.equal(fillWarning, warning, 'fill warning uses the warning color');
+    assert.equal(doneNotice, muted, 'completion notice uses the secondary text color');
+    assert.equal(saveNotice, muted, 'save notice uses the secondary text color');
+    assert.equal(batchInput, primary, 'batch inputs use the primary text color');
   }),
 );
 
@@ -6576,6 +6724,7 @@ run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인
   openSidepanel({}, async (page) => {
     const longPrompt = '전체 목표를 확인합니다. '.repeat(16);
     const longNote = '사이트 메모 전문을 확인합니다. '.repeat(16);
+    const watchSchedule = { enabled: true, type: 'watch', url: 'https://example.com/', intervalMinutes: 30, mode: 'notify' };
     const replayPath = {
       version: 2,
       steps: [{
@@ -6597,7 +6746,7 @@ run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인
           command: '/long',
           title: 'Long',
           prompt: longPrompt,
-          schedule: { enabled: true, type: 'daily', time: '09:00' },
+          schedule: { ...watchSchedule, watchGeneration: 'old-watch-generation' },
           replayPath,
         }],
       })),
@@ -6610,7 +6759,7 @@ run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인
     assert.ok((await goalDetails.textContent()).includes(longPrompt.trim()));
     const scheduleDetails = shortcutDetails.nth(1);
     await scheduleDetails.locator('summary').click();
-    assert.match(await scheduleDetails.innerText(), /daily/);
+    assert.deepStrictEqual(JSON.parse(await scheduleDetails.locator('pre').innerText()), watchSchedule);
     const pathDetails = shortcutDetails.nth(2);
     await pathDetails.locator('summary').click();
     assert.match(await pathDetails.innerText(), /https:\/\/example\.com\/home/);

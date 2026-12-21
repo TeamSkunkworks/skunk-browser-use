@@ -80,11 +80,12 @@ function pickValidSettings(source) {
   return settings;
 }
 
-function exportSchedule(schedule) {
+export function exportSchedule(schedule) {
   if (!isPlainObject(schedule)) return undefined;
   const exported = { ...schedule };
   delete exported.lastRunKey;
   delete exported.lastRunTimestamp;
+  delete exported.watchGeneration;
   return exported;
 }
 

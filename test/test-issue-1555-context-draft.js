@@ -48,6 +48,8 @@ function loadDraft() {
     preparedStandby: true,
     welcomeHero: { classList: { remove() {} } },
     promptInput: { value: '이전 목표', focus() {} },
+    settingsDrawer: { classList: { contains: () => true } },
+    historyView: { isOpen: () => false },
     allowedHostsInput: { value: 'old.example' },
     submitGate: {
       tryEnter() { return true; },

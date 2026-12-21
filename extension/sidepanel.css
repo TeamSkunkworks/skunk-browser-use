@@ -393,10 +393,7 @@ kbd {
   color: var(--text-2);
 }
 
-.turn-summary-icon[data-tone="paused"] {
-  color: var(--accent);
-}
-
+.turn-summary-icon[data-tone="paused"],
 .turn-summary-icon[data-tone="incomplete"],
 .turn-summary-icon[data-tone="needs_confirm"] {
   color: var(--warn);
@@ -674,7 +671,7 @@ kbd {
   margin-top: 8px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--text-muted, #94a3b8);
+  color: var(--text-3);
 }
 
 .turn-answer > * + * {
@@ -1514,7 +1511,7 @@ kbd {
 .slash-fill-warning {
   font-size: 12px;
   line-height: 16px;
-  color: var(--warning, #d97706);
+  color: var(--warn);
   padding: 6px 8px;
   border-radius: 8px;
   background-color: var(--raised);
@@ -2807,7 +2804,7 @@ textarea.field {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  color: var(--text-1);
+  color: var(--text);
   word-break: break-word;
 }
 

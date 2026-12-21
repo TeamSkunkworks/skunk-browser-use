@@ -64,6 +64,13 @@ test('t() switches language, interpolates parameters, and includes import review
   assert.equal(setLocale('en'), false);
 });
 
+test('form fill actions display a translated label in both panel languages', () => {
+  setLocale('ko');
+  assert.equal(t('action.form_input'), '양식 입력');
+  setLocale('en');
+  assert.equal(t('action.form_input'), 'Fill form');
+});
+
 test('MCP goal and cancellation validation use the selected language', async () => {
   setLocale('en');
   assert.match((await handleMcpPanelRequest({ tool: 'run_goal', args: { goal: '' } }, {})).error, /non-empty string/);

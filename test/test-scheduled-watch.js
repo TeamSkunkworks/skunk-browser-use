@@ -744,14 +744,15 @@ test('a watch occurrence stopped at start is discarded without an error notice',
   });
 });
 
-test('settings export leaves out the watch digest and run marker', () => {
-  const exported = buildSettingsExport({}, [watchShortcut({}, {
+test('settings export keeps the watch configuration but leaves out its generation, digest and run marker', () => {
+  const shortcut = watchShortcut({ watchGeneration: 'watch-generation' }, {
     lastDigest: digestOf(),
     watchRun: { occurrenceTimestamp: 1, digest: digestOf(), started: true },
-  })]);
-  assert.equal(exported.shortcuts.length, 1);
-  assert.equal('lastDigest' in exported.shortcuts[0], false);
-  assert.equal('watchRun' in exported.shortcuts[0], false);
+  });
+  const exported = buildSettingsExport({}, [shortcut]).shortcuts[0];
+  assert.deepEqual(exported.schedule, watchShortcut().schedule);
+  assert.equal('lastDigest' in exported, false);
+  assert.equal('watchRun' in exported, false);
 });
 
 test('a slow read across disable and re-enable with the same options discards the stale check', async () => {

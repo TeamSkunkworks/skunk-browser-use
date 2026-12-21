@@ -962,13 +962,14 @@ function renderLocale() {
 
 const bridgeSettings = { bridgePort: 8765, bridgeToken: '' };
 let bridgeSettingsDeferred = false;
+let bridgeReconnectDeferred = false;
 
 function isCurrentBridgeSettings(stored) {
   return (Number(stored.bridgePort) || 8765) === bridgeClient.port
     && (stored.bridgeToken || '') === bridgeClient.token;
 }
 
-function applyBridgeSettings(settings) {
+function applyBridgeSettings(settings, reconnect = false) {
   if (Object.hasOwn(settings, 'bridgePort')) {
     bridgeSettings.bridgePort = Number(settings.bridgePort) || 8765;
     if (drawerPortInput) drawerPortInput.value = bridgeSettings.bridgePort;
@@ -978,6 +979,7 @@ function applyBridgeSettings(settings) {
     bridgeSettings.bridgeToken = settings.bridgeToken || '';
     drawerTokenInput.value = bridgeSettings.bridgeToken;
   }
+  bridgeReconnectDeferred ||= reconnect;
   if (currentAgentLoop) {
     bridgeSettingsDeferred = true;
     return;
@@ -987,10 +989,30 @@ function applyBridgeSettings(settings) {
   bridgeClient.setPort(bridgeSettings.bridgePort);
   bridgeClient.setToken(bridgeSettings.bridgeToken);
   bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
-  if (revision !== bridgeClient.endpointRevision) {
+  const reconnectNow = bridgeReconnectDeferred || revision !== bridgeClient.endpointRevision;
+  if (bridgeReconnectDeferred && revision === bridgeClient.endpointRevision) bridgeClient.resetSocket();
+  bridgeReconnectDeferred = false;
+  if (reconnectNow) {
     preparedStandby = false;
     if (bridgeClient.onStatusChange) void connectBridge();
   }
+}
+
+async function saveBridgeSetting(key, value) {
+  const revision = bridgeClient.endpointRevision;
+  await chrome.storage.local.set({ [key]: value });
+  applyBridgeSettings({ [key]: value }, revision === bridgeClient.endpointRevision);
+}
+
+const interactiveLimitInputs = {
+  interactiveMaxSteps: drawerMaxStepsInput,
+  interactiveMaxMinutes: drawerMaxMinutesInput,
+  interactiveMaxTokens: drawerMaxTokensInput,
+};
+
+function setInteractiveLimitInput(input, value) {
+  input.value = value ?? '';
+  validateInteractiveLimit(input);
 }
 
 async function init() {
@@ -1047,14 +1069,8 @@ async function init() {
   riskyApprovalEpoch = stored.riskyApprovalEpoch;
   previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
   renderConfirmRiskyActionsUI();
-  if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
-    drawerMaxStepsInput.value = stored.interactiveMaxSteps;
-  }
-  if (drawerMaxMinutesInput && stored.interactiveMaxMinutes) {
-    drawerMaxMinutesInput.value = stored.interactiveMaxMinutes;
-  }
-  if (drawerMaxTokensInput && stored.interactiveMaxTokens) {
-    drawerMaxTokensInput.value = stored.interactiveMaxTokens;
+  for (const [key, input] of Object.entries(interactiveLimitInputs)) {
+    if (input) setInteractiveLimitInput(input, stored[key]);
   }
   applySavedUserInstructions(stored.userInstructions);
   applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
@@ -1093,6 +1109,15 @@ async function init() {
       drawerHistoryToggle.checked = historyEnabledTracker.observe(normalizeHistorySettings({ historyEnabled: changes.historyEnabled.newValue }).enabled);
     }
     if (changes.historyMaskInputs) drawerHistoryMaskToggle.checked = changes.historyMaskInputs.newValue !== false;
+    for (const [key, input] of Object.entries(interactiveLimitInputs)) {
+      if (input && changes[key]) setInteractiveLimitInput(input, changes[key].newValue);
+    }
+    if (changes.historyMaxEntries) setHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries', changes.historyMaxEntries.newValue);
+    if (changes.historyMaxDays) setHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays', changes.historyMaxDays.newValue);
+    if ((changes.savedShortcuts || changes.scheduledRunRecords) && !settingsDrawer.classList.contains('hidden')) {
+      void renderShortcutsList();
+    }
+    if (changes.savedShortcuts && !slashFillOpen && slashCurrentQuery !== null) void refreshSlashSearch();
     const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && agentModelSettings[key] !== changes[key].newValue);
     for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
     if (changes.agentBackend) applyAgentBackendPreference(changes.agentBackend.newValue);
@@ -1157,9 +1182,15 @@ async function loadHistorySettings({ prune = true } = {}) {
     drawerHistoryToggle.checked = historyEnabledTracker.observe(settings.enabled);
   }
   drawerHistoryMaskToggle.checked = settings.maskInputs;
-  drawerHistoryMaxEntriesInput.value = stored.historyMaxEntries ? settings.maxEntries : '';
-  drawerHistoryMaxDaysInput.value = stored.historyMaxDays ? settings.maxDays : '';
+  setHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries', stored.historyMaxEntries);
+  setHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays', stored.historyMaxDays);
   if (prune) runHistoryStore.prune().catch(() => {});
+}
+
+function setHistoryLimitInput(input, key, value) {
+  const settings = normalizeHistorySettings({ [key]: value });
+  input.value = value ? (key === 'historyMaxEntries' ? settings.maxEntries : settings.maxDays) : '';
+  input.setCustomValidity('');
 }
 
 let historySummarySeq = 0;
@@ -1213,33 +1244,32 @@ function connectBridge(silent = false) {
   return silent ? attempt : trackAgentCheck(attempt);
 }
 
-let skipOpenStatusCheck = false;
+const bridgeOpenChecks = new WeakMap();
 
-async function openBridgeSocket(skipStatus) {
-  const revision = bridgeClient.endpointRevision;
-  skipOpenStatusCheck = skipStatus;
-  try {
-    await bridgeClient.connect();
-  } finally {
-    if (revision === bridgeClient.endpointRevision) skipOpenStatusCheck = false;
-  }
-}
-
-async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
+async function connectBridgeOnce(silent, { forceStatus = false } = {}) {
   let revision = bridgeClient.endpointRevision;
-  if (!silent) {
+  if (!silent && !bridgeClient.isConnected) {
     setConnectionState('connecting');
   }
 
+  const openSocket = async () => {
+    const connection = bridgeClient.connect();
+    const socket = bridgeClient.ws;
+    if (forceStatus && socket && !bridgeClient.isConnected) {
+      bridgeOpenChecks.set(socket, { force: true });
+    }
+    const isCurrent = () => revision === bridgeClient.endpointRevision
+      && socket === bridgeClient.ws && bridgeClient.isConnected;
+    await connection;
+    if (!isCurrent()) return false;
+    resetAutoReconnect();
+    await bridgeOpenChecks.get(socket)?.result;
+    return isCurrent();
+  };
+
   if (bridgeClient.token) {
     try {
-      await openBridgeSocket(skipStatus);
-      if (revision !== bridgeClient.endpointRevision || !bridgeClient.isConnected) return false;
-      resetAutoReconnect();
-
-      setBridgeIndicator(true);
-      if (!skipStatus) await verifyAgentStatus();
-      return revision === bridgeClient.endpointRevision && bridgeClient.isConnected;
+      return await openSocket();
     } catch {
       if (revision !== bridgeClient.endpointRevision) return false;
     }
@@ -1257,12 +1287,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
     await chrome.storage.local.set({ bridgeToken: fetched });
     if (revision !== bridgeClient.endpointRevision) return false;
     try {
-      await openBridgeSocket(skipStatus);
-      if (revision !== bridgeClient.endpointRevision || !bridgeClient.isConnected) return false;
-      resetAutoReconnect();
-      setBridgeIndicator(true);
-      if (!skipStatus) await verifyAgentStatus();
-      return revision === bridgeClient.endpointRevision && bridgeClient.isConnected;
+      return await openSocket();
     } catch {
       if (revision !== bridgeClient.endpointRevision) return false;
       tokenMismatch = true;
@@ -1292,7 +1317,6 @@ function handleBridgeStatus(connected, endpointChanged = false) {
     setBridgeIndicator(false);
     diagResult.classList.add('hidden');
     if (endpointChanged) {
-      skipOpenStatusCheck = false;
       resetAutoReconnect();
       setAgyBadge(t('settings.checking'));
       setConnectionState('connecting');
@@ -1305,7 +1329,9 @@ function handleBridgeStatus(connected, endpointChanged = false) {
     resetAutoReconnect();
     setBridgeIndicator(true);
     announcePanel();
-    if (!skipOpenStatusCheck) verifyAgentStatus();
+    const socket = bridgeClient.ws;
+    const force = bridgeOpenChecks.get(socket)?.force ?? false;
+    bridgeOpenChecks.set(socket, { force, result: verifyAgentStatus({ force }) });
   }
 }
 
@@ -1378,20 +1404,27 @@ async function runDiagnostics(force) {
     const preference = agentBackendPreference;
     let revision = bridgeClient.endpointRevision;
     let socket = bridgeClient.ws;
+    let openingCheck;
     const result = await runConnectionDiagnostics({
       bridgeClient,
       connect: async () => {
-        const connected = await connectBridgeOnce(true, { skipStatus: true });
+        const connected = await connectBridgeOnce(true, { forceStatus: force });
         if (connected && bridgeClient.isConnected) {
           revision = bridgeClient.endpointRevision;
           socket = bridgeClient.ws;
+          openingCheck = bridgeOpenChecks.get(socket);
           return true;
         }
         return false;
       },
       fetchBridgeToken: readBridgeTokenFile,
       extensionId: chrome.runtime.id,
-      checkStatus: (options) => socket === bridgeClient.ws && bridgeClient.isConnected ? verifyAgentStatus(options) : undefined,
+      checkStatus: (options) => {
+        if (socket !== bridgeClient.ws || !bridgeClient.isConnected) return;
+        const check = openingCheck;
+        openingCheck = null;
+        return check && (!options.force || check.force) ? check.result : verifyAgentStatus(options);
+      },
       backend: effectiveAgentBackend(),
       historyStore: runHistoryStore,
       tokenBudget: positiveTokenBudget(interactiveMaxTokens),
@@ -3189,6 +3222,8 @@ function fillContextGoal(message) {
     return;
   }
   submitGate.leave();
+  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
+  if (historyView.isOpen()) historyView.close();
   composerDraftGeneration += 1;
   preparingImageCount = 0;
   selectedTargetTabId = null;
@@ -3892,7 +3927,11 @@ async function handlePromptInput() {
   }
   const text = promptInput.value;
   if (text.trim().length > 0) maybePrepareSession();
-  const query = slashQuery(text, promptInput.selectionStart);
+  await refreshSlashSearch();
+}
+
+async function refreshSlashSearch() {
+  const query = slashQuery(promptInput.value, promptInput.selectionStart);
   if (!query) {
     hideSlashPopup();
     return;
@@ -4404,13 +4443,16 @@ function restoreSlashPopupChrome() {
 }
 
 let settingsOpener = null;
+let settingsWatchResult;
+let shortcutsRenderSeq = 0;
 
 function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
   if (settingsDrawer.classList.contains('hidden')) settingsOpener = trigger;
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
   renderConfirmationPendingBanner();
-  renderShortcutsList(undefined, watchResult);
+  settingsWatchResult = watchResult;
+  renderShortcutsList();
   refreshHistorySummary();
   btnCloseSettings.focus();
 }
@@ -4433,6 +4475,8 @@ async function openShortcutForm({ prompt, replayPath = null, resultSchema = null
 
 function closeSettingsDrawer() {
   settingsDrawer.classList.add('hidden');
+  settingsWatchResult = undefined;
+  shortcutsRenderSeq += 1;
   syncBackgroundInert(settingsDrawer);
   renderConfirmationPendingBanner();
   focusFirstAvailable(settingsOpener, btnOpenSettings);
@@ -4460,10 +4504,16 @@ function openScheduledHistory({ threadId = null, view, historyNotice, confirmati
   historyView.open({ threadId, notice });
 }
 
-async function renderShortcutsList(focusScheduleId, watchResult) {
+async function renderShortcutsList(focusScheduleId) {
+  const seq = ++shortcutsRenderSeq;
   const approvalEpoch = riskyApprovalEpoch;
-  const list = await scheduler.getShortcuts();
-  const runRecords = await scheduler.getScheduledRunRecords();
+  const [list, runRecords] = await Promise.all([scheduler.getShortcuts(), scheduler.getScheduledRunRecords()]);
+  if (seq !== shortcutsRenderSeq) return;
+  const watchResult = settingsWatchResult;
+  const focused = document.activeElement;
+  if (!focusScheduleId && savedShortcutsList.contains(focused) && focused.matches('input.switch')) {
+    focusScheduleId = focused.closest('li').dataset.shortcutId;
+  }
   const latestRuns = new Map();
   for (const record of runRecords) {
     const previous = latestRuns.get(record.id);
@@ -4695,10 +4745,18 @@ function showFormError(message, invalidBudget = false) {
 }
 
 function readBudgetInput(input) {
-  if (input.validity.badInput) return NaN;
+  if (input.validity.badInput || input.validity.rangeOverflow) return NaN;
   if (input.value === '') return null;
   const value = input.valueAsNumber;
   return Number.isInteger(value) && value > 0 ? value : NaN;
+}
+
+function validateInteractiveLimit(input) {
+  const value = readBudgetInput(input);
+  const invalid = Number.isNaN(value);
+  input.setAttribute('aria-invalid', String(invalid));
+  document.getElementById(input.getAttribute('aria-describedby')).classList.toggle('hidden', !invalid);
+  return value;
 }
 
 function buildScheduleFromForm(sType) {
@@ -5105,7 +5163,7 @@ function setupSettingsDrawerListeners() {
         return;
       }
       setDrawerPortError(false);
-      await chrome.storage.local.set({ bridgePort: p });
+      await saveBridgeSetting('bridgePort', p);
     };
   }
 
@@ -5122,7 +5180,7 @@ function setupSettingsDrawerListeners() {
 
   btnSaveDrawerToken.onclick = async () => {
     const token = drawerTokenInput.value.trim();
-    if (token) await chrome.storage.local.set({ bridgeToken: token });
+    if (token) await saveBridgeSetting('bridgeToken', token);
   };
   btnRunDiagnostics.onclick = () => runDiagnostics(false);
   btnRunDiagnosticsForce.onclick = () => runDiagnostics(true);
@@ -5173,43 +5231,14 @@ function setupSettingsDrawerListeners() {
       if (!enabled) await renderShortcutsList();
     };
   }
-  if (drawerMaxStepsInput) {
-    drawerMaxStepsInput.addEventListener('change', async () => {
-      const val = parseInt(drawerMaxStepsInput.value, 10);
-      if (val > 0) {
-        await chrome.storage.local.set({ interactiveMaxSteps: val });
-      } else {
-        await chrome.storage.local.remove('interactiveMaxSteps');
-        drawerMaxStepsInput.value = '';
-      }
-    });
-  }
-  if (drawerMaxMinutesInput) {
-    drawerMaxMinutesInput.addEventListener('change', async () => {
-      const val = parseInt(drawerMaxMinutesInput.value, 10);
-      if (val > 0) {
-        await chrome.storage.local.set({ interactiveMaxMinutes: val });
-      } else {
-        await chrome.storage.local.remove('interactiveMaxMinutes');
-        drawerMaxMinutesInput.value = '';
-      }
-    });
-  }
-  if (drawerMaxTokensInput) {
-    const error = document.getElementById('drawerMaxTokensInputError');
-    function updateTokenBudgetInput() {
-      const value = readBudgetInput(drawerMaxTokensInput);
-      const invalid = Number.isNaN(value);
-      drawerMaxTokensInput.setAttribute('aria-invalid', String(invalid));
-      error.classList.toggle('hidden', !invalid);
-      return value;
-    }
-    drawerMaxTokensInput.addEventListener('input', updateTokenBudgetInput);
-    drawerMaxTokensInput.addEventListener('change', async () => {
-      const value = updateTokenBudgetInput();
+  for (const [key, input] of Object.entries(interactiveLimitInputs)) {
+    if (!input) continue;
+    input.addEventListener('input', () => validateInteractiveLimit(input));
+    input.addEventListener('change', async () => {
+      const value = validateInteractiveLimit(input);
       if (Number.isNaN(value)) return;
-      if (value === null) await chrome.storage.local.remove('interactiveMaxTokens');
-      else await chrome.storage.local.set({ interactiveMaxTokens: value });
+      if (value === null) await chrome.storage.local.remove(key);
+      else await chrome.storage.local.set({ [key]: value });
     });
   }
   if (drawerUserInstructions) {
@@ -5393,6 +5422,9 @@ async function announcePanel() {
 
 function setupTabListeners() {
   chrome.windows.onFocusChanged.addListener(announcePanel);
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    if (tabId === selectedTargetTabId) void refreshActiveTab();
+  });
   chrome.tabs.onActivated.addListener((activeInfo) => {
     announcePanel();
     if (!boundTabId || activeInfo.tabId === boundTabId) {

@@ -96,6 +96,7 @@ function testLinks() {
   assert.strictEqual(html('![A &amp; B](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>A &amp; B</a></p>`);
   assert.strictEqual(html('![\\&amp; &amp;lt;](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>&amp;amp; &amp;lt;</a></p>`);
   assert.strictEqual(html('<https://a.com/?a=1&amp;b=2>'), `<p><a href="https://a.com/?a=1&amp;amp;b=2" ${attrs}>https://a.com/?a=1&amp;amp;b=2</a></p>`);
+  assert.strictEqual(html('[label](<https://example.com/path> "title")'), `<p><a href="https://example.com/path" ${attrs}>label</a></p>`);
   assert.strictEqual(html('[각주] 없음'), '<p>[각주] 없음</p>');
   console.log('  OK links, bare URLs, autolinks and images render as safe anchors');
 }
@@ -224,6 +225,10 @@ function testUnclosedDelimiters() {
   assert.strictEqual(html('[x *y](https://a.com) z*'), `<p><a href="https://a.com/" ${attrs}>x *y</a> z*</p>`);
   assert.strictEqual(html('[ [a](https://b.com)'), `<p>[ <a href="https://b.com/" ${attrs}>a</a></p>`);
   assert.strictEqual(html('[a]( b [c](https://d.com) e'), `<p>[a]( b <a href="https://d.com/" ${attrs}>c</a> e</p>`);
+  assert.strictEqual(
+    html('[label](<https://example.com/path) [next](https://example.com/next)'),
+    `<p>[label](&lt;<a href="https://example.com/path" ${attrs}>https://example.com/path</a>) <a href="https://example.com/next" ${attrs}>next</a></p>`
+  );
   assert.strictEqual(
     html('[a](https://b.com/`) [c](https://d.com)'),
     `<p><a href="https://b.com/%60" ${attrs}>a</a> <a href="https://d.com/" ${attrs}>c</a></p>`

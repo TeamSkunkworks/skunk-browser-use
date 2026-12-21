@@ -9,6 +9,7 @@ import { describeImportedReplayPath, importedSettingLabel, importedSettingValue 
 import {
   ScheduleImportReviewStaleError,
   SettingsImportReviewStaleError,
+  exportSchedule,
   parseSettingsFile,
   saveSettingsImport,
   shouldEnableImportedSchedule,
@@ -93,10 +94,8 @@ export function renderShortcutReviewDetails(parent, item, index, scheduleStates,
     line.textContent = metadata.join(' · ');
     parent.append(line);
   }
-  if (item.schedule) {
-    const schedule = { ...item.schedule };
-    delete schedule.lastRunKey;
-    delete schedule.lastRunTimestamp;
+  const schedule = exportSchedule(item.schedule);
+  if (schedule) {
     appendReviewDisclosure(parent, t('backup.scheduleDetails'), JSON.stringify(schedule, null, 2));
     const status = document.createElement('bdi');
     status.className = 'import-review-schedule-state';
