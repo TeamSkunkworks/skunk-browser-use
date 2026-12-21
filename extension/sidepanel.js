@@ -592,6 +592,7 @@ let activeSubmit = null;
 const submitQueue = [];
 let queueHeld = false;
 let queueEdit = null;
+let steering = false;
 let promptRevision = 0;
 let currentTurnElements = null;
 let pendingImages = [];
@@ -2226,8 +2227,9 @@ function renderSubmitQueue() {
       promptInput.focus();
     });
     if (canSteer() && !entry.draft.images.length) {
-      addAction('queue.steer', () => {
-        if (steerCurrentExecution(entry.draft.prompt)) {
+      addAction('queue.steer', async () => {
+        const draft = entry.draft;
+        if (await steerCurrentExecution(draft.prompt) && entry.draft === draft) {
           removeQueuedSubmit(entry);
           renderSubmitQueue();
           promptInput.focus();
@@ -2283,14 +2285,14 @@ function composerDraft() {
     images: pendingImages,
     retry: composerRetry,
     shortcut: composerShortcut,
-    hosts: allowedHostsInput?.value,
+    hosts: allowedHostsInput?.value ?? '',
   };
 }
 
-function enqueueSubmit(draft) {
+function enqueueSubmit({ prompt, revision = 0, images = [], retry = null, shortcut = null, hosts = '' }) {
   const targetTabId = selectedTargetTabId ?? boundTabId;
   submitQueue.push({
-    draft,
+    draft: { prompt, revision, images, retry, shortcut, hosts },
     targetTabId,
     activeTab: targetTabId ? null : chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null),
   });
@@ -2308,22 +2310,31 @@ function clearQueuedComposerDraft() {
   hideSlashPopup();
 }
 
-function steerCurrentExecution(note) {
+async function steerCurrentExecution(note) {
   const fromComposer = note === undefined;
-  const text = (note ?? promptInput.value).trim();
-  if (!text || !canSteer()) return false;
+  const prompt = note ?? promptInput.value;
+  const revision = promptRevision;
+  const text = prompt.trim();
+  if (!text || steering || !canSteer()) return false;
   if (fromComposer && (pendingImages.length || preparingImageCount)) {
     setAttachmentHint(t('queue.textOnly'));
     return false;
   }
-  const result = currentAgentLoop.steer(text);
+  steering = true;
+  let result;
+  try {
+    result = await currentAgentLoop.steer(text);
+  } finally {
+    steering = false;
+  }
   if (result !== 'accepted') {
     setAttachmentHint(result === 'limitExceeded'
       ? t('queue.steerLimitExceeded', { limit: USER_NOTE_LIMIT })
       : t('queue.steerUnavailable'));
     return false;
   }
-  if (fromComposer) clearQueuedComposerDraft();
+  if (fromComposer && revision === promptRevision && prompt === promptInput.value
+    && !pendingImages.length && !preparingImageCount) clearQueuedComposerDraft();
   return true;
 }
 
@@ -2466,7 +2477,7 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
 
   const consumeDraft = request.draft && draft.prompt === promptInput.value && draft.revision === promptRevision
     && draft.images === pendingImages && draft.retry === composerRetry && draft.shortcut === composerShortcut
-    && draft.hosts === allowedHostsInput?.value && preparingImageCount === 0;
+    && draft.hosts === (allowedHostsInput?.value ?? '') && preparingImageCount === 0;
   if (consumeDraft) {
     composerShortcut = null;
     clearComposerRetry();

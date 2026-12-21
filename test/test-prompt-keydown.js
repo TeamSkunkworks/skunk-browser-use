@@ -246,6 +246,7 @@ function submitFixture() {
     submitQueue: [],
     queueHeld: false,
     queueEdit: null,
+    steering: false,
     submitQueuePanel: makeElement(),
     submitQueueStatus: makeElement(),
     submitQueueList: makeElement(),
@@ -371,7 +372,7 @@ function controlledSubmit() {
   fixture.AgentLoop = class extends fixture.AgentLoop {
     isRunning = true;
     isPaused = false;
-    steer(note) {
+    async steer(note) {
       notes.push(note);
       return 'accepted';
     }
@@ -420,6 +421,17 @@ test('Queue accepts distinct drafts during preparation and drains FIFO without c
   assert.equal(queries[2].conversationId, queries[0].conversationId);
   assert.equal(fixture.promptInput.value, 'unsent draft');
   assert.equal(fixture.submitQueue.length, 0);
+});
+
+test('Queue renders and runs a text-only draft without optional fields', async () => {
+  const { fixture, queries } = submitFixture();
+  fixture.enqueueSubmit({ prompt: 'queued goal' });
+  assert.deepEqual(structuredClone(fixture.submitQueue[0].draft), {
+    prompt: 'queued goal', revision: 0, images: [], retry: null, shortcut: null, hosts: '',
+  });
+  await fixture.runQueuedSubmit(true);
+  assert.equal(queries[0].goal, 'queued goal');
+  assert.equal(fixture.promptInput.value, 'first goal');
 });
 
 for (const outcome of ['stopped', 'error']) {
@@ -473,24 +485,24 @@ test('Steer sends text without a new turn, keeps attachments intact and is unava
   await entered;
   fixture.promptInput.value = '  ';
   assert.equal(await fixture.handleUserSubmit(), false);
-  assert.equal(fixture.steerCurrentExecution(), false);
+  assert.equal(await fixture.steerCurrentExecution(), false);
 
   fixture.promptInput.value = 'live note';
   fixture.pendingImages = [{ mimeType: 'image/png', data: 'next-image' }];
-  assert.equal(fixture.steerCurrentExecution(), false);
+  assert.equal(await fixture.steerCurrentExecution(), false);
   assert.equal(fixture.pendingImages.length, 1);
   fixture.pendingImages = [];
   fixture.currentAgentLoop.isPaused = true;
-  assert.equal(fixture.steerCurrentExecution(), false);
+  assert.equal(await fixture.steerCurrentExecution(), false);
   assert.equal(fixture.promptInput.value, 'live note');
   fixture.currentAgentLoop.isPaused = false;
-  assert.equal(fixture.steerCurrentExecution(), true);
+  assert.equal(await fixture.steerCurrentExecution(), true);
   assert.equal(fixture.promptInput.value, '');
 
   fixture.promptInput.value = 'queued note';
   await fixture.handleUserSubmit();
   const steer = fixture.submitQueueList.firstElementChild.querySelectorAll().find((node) => node.textContent === 'queue.steer');
-  steer.onclick();
+  await steer.onclick();
   response.resolve({ ok: true, text: 'done' });
   await first;
   assert.deepEqual(notes, ['live note', 'queued note']);

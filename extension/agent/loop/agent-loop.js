@@ -425,8 +425,15 @@ export class AgentLoop {
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
   }
 
-  steer(note) {
-    if (!this.isRunning || this.isStopped || this.isScheduled || this.isPaused || this.pauseRequested) return 'unavailable';
+  async steer(note) {
+    const canSteer = () => this.isRunning && !this.isStopped && !this.isScheduled && !this.isPaused && !this.pauseRequested;
+    if (!canSteer() || !String(note ?? '').trim()) return 'unavailable';
+    try {
+      await this.refreshSecretVault();
+    } catch {
+      return 'unavailable';
+    }
+    if (!canSteer()) return 'unavailable';
     return this.#appendUserNote(note, true);
   }
 
