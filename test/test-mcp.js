@@ -3571,7 +3571,7 @@ test('get_run_history preserves thread id and nextCursor when short secrets coll
   }
 });
 
-test('get_run_history keeps batch child thread IDs usable when they contain a short secret', async (t) => {
+test('get_run_history keeps batch child thread IDs usable and redacts malformed rows and IDs', async (t) => {
   const previousDocument = globalThis.document;
   globalThis.document = { createElement: () => ({}) };
   t.after(() => {
@@ -3588,6 +3588,13 @@ test('get_run_history keeps batch child thread IDs usable when they contain a sh
         rows: [
           { index: 1, input: 'Input abc', result: 'Result abc', threadId: childId },
           { index: 2, input: 'abc', threadId: null },
+          null,
+          undefined,
+          'abc',
+          ['abc'],
+          { index: 7, threadId: { value: 'abc' } },
+          { index: 8, threadId: ['abc'] },
+          { index: 9 },
         ],
       },
     }],
@@ -3616,6 +3623,14 @@ test('get_run_history keeps batch child thread IDs usable when they contain a sh
   assert.equal(batch.rows[0].input, 'Input {{secret:code}}');
   assert.equal(batch.rows[0].result, 'Result {{secret:code}}');
   assert.equal(batch.rows[1].threadId, null);
+  const emptyRow = {
+    index: 0, input: '', status: '', outcome: '', result: '',
+    stepCount: 0, totalTokens: 0, hasTokens: false, threadId: null,
+  };
+  assert.deepEqual(batch.rows.slice(2, 6), Array(4).fill(emptyRow));
+  assert.deepEqual(batch.rows[6].threadId, { value: '{{secret:code}}' });
+  assert.deepEqual(batch.rows[7].threadId, ['{{secret:code}}']);
+  assert.equal(batch.rows[8].threadId, null);
   const child = await getDetail(batch.rows[0].threadId);
   assert.equal(child.id, childId);
   assert.equal(child.goal, 'Child goal {{secret:code}}');

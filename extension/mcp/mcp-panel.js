@@ -227,15 +227,15 @@ function formatHistoryBatch(thread, cursor, maxLength) {
   if (parsed.digest && (startRow === 0 || startRow >= totalRows)) return null;
 
   const rows = savedRows.map((row) => ({
-    index: Number(row.index) || 0,
-    input: row.input || '',
-    status: row.status || '',
-    outcome: row.outcome || '',
-    result: row.result || '',
-    stepCount: Number(row.stepCount) || 0,
-    totalTokens: Number(row.totalTokens) || 0,
-    hasTokens: Boolean(row.hasTokens),
-    threadId: row.threadId || null,
+    index: Number(row?.index) || 0,
+    input: row?.input || '',
+    status: row?.status || '',
+    outcome: row?.outcome || '',
+    result: row?.result || '',
+    stepCount: Number(row?.stepCount) || 0,
+    totalTokens: Number(row?.totalTokens) || 0,
+    hasTokens: Boolean(row?.hasTokens),
+    threadId: row?.threadId || null,
   }));
   const result = {
     id: thread.id || '',

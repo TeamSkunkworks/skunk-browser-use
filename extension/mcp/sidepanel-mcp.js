@@ -16,10 +16,16 @@ function redactHistoryRecord(record, vault) {
     ...vault.redact(fields),
     batch: {
       ...vault.redact(batch),
-      rows: rows.map(({ threadId, ...row }) => ({
-        ...vault.redact(row),
-        ...(threadId === undefined ? {} : { threadId }),
-      })),
+      rows: rows.map((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return vault.redact(item);
+        const { threadId, ...row } = item;
+        return {
+          ...vault.redact(row),
+          ...(threadId === undefined ? {} : {
+            threadId: typeof threadId === 'string' ? threadId : vault.redact(threadId),
+          }),
+        };
+      }),
     },
   };
 }
