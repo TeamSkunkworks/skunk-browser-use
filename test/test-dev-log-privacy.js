@@ -250,7 +250,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
   }
 });
 
-test('support query attempts keep only the query id, phase and an allowlisted failure code', async () => {
+test('support query attempts keep submission status and allowlisted diagnostics without raw values', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-attempt-support-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
@@ -263,8 +263,8 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
       backend: 'codex', model: 'gpt-5.4', usage, toConsole: false,
     }, env);
     attempt({ revives: 0, success: false, phase: 'plan', errorType: 'plan_invalid', reason: SECRET, raw: SECRET });
-    attempt({ revives: 1, success: false, phase: 'bogus', errorType: SECRET });
-    attempt({ revives: 2, success: true, phase: 'action', errorType: 'invalid_json' });
+    attempt({ revives: 1, success: false, phase: 'bogus', submitted: false, errorType: SECRET });
+    attempt({ revives: 2, success: true, phase: 'action', submitted: SECRET, errorType: 'invalid_json' });
     for (const reason of [`No JSON object found in response: ${SECRET}`, `JSON parsing failed: ${SECRET}`]) {
       logRejected({ step: 2, attempt: 1, requestId: 'query-1' }, reason, SECRET, 'run-1');
     }
@@ -277,7 +277,7 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
     assert.deepEqual(attempts.map((event) => event.requestId), ['query-1', 'query-1', 'query-1']);
     assert.deepEqual(attempts.map((event) => event.step), [2, 2, 2]);
     assert.deepEqual(attempts[0].data, { phase: 'plan', revives: 0, success: false, errorType: 'plan_invalid' });
-    assert.deepEqual(attempts[1].data, { revives: 1, success: false });
+    assert.deepEqual(attempts[1].data, { revives: 1, success: false, submitted: false });
     assert.deepEqual(attempts[2].data, { phase: 'action', revives: 2, success: true });
     const rejected = events.filter((event) => event.kind === 'rejected');
     const data = { responseChars: SECRET.length, hasCodeFence: false };

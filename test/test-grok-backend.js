@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { CliSession } from '../bridge/backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { spawnCliProcess, stopCliGroup } from '../bridge/backends/cli-process-group.js';
 import { createGrokBackend, grokBackend } from '../bridge/backends/grok-backend.js';
@@ -293,6 +294,75 @@ test('Grok withholds the first prompt unless ACP confirms an empty tool list', a
     assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize', 'authenticate', 'session/new']);
     assert.equal(launches[0].killed, true);
   }
+});
+
+test('Grok corrects malformed JSON and missing action separately before accepting a locally validated action', async (t) => {
+  const prompts = [];
+  const replies = ['{broken', '{"reason":"Open details"}', '{"action":"click","ref":12}'];
+  const { cli, launches } = await fixture(t, {
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      const index = prompts.push(frame.params.prompt[0].text) - 1;
+      emit(chunk(replies[index]), grokComplete(frame), {
+        id: frame.id, result: { stopReason: 'end_turn', _meta: { usage: index === 2 ? { totalTokens: 12 } : {} } },
+      });
+    },
+  });
+  const session = new CliSession({ backend: 'grok', goal: 'Open details' }, grokBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const turn = await session.ask({ step: 1, snapshotText: 'Details' });
+  assert.equal(turn.action.action, 'click');
+  assert.equal(turn.action.ref, 12);
+  assert.equal(turn.retries, 2);
+  assert.equal(turn.usage.totalTokens, undefined);
+  assert.equal(turn.usage.minimumTotalTokens, 12);
+  assert.equal(turn.usage.incomplete, true);
+  assert.match(prompts[0], /top-level "action" string/);
+  assert.doesNotMatch(prompts[0], /Example: \{"action"/);
+  assert.match(prompts[1], /valid JSON object, without Markdown/);
+  assert.doesNotMatch(prompts[1], /action-named key/);
+  assert.match(prompts[2], /top-level "action" string/);
+  assert.doesNotMatch(prompts[2], /without Markdown/);
+  assert.equal(launches.length, 1);
+  assert.ok(!launches[0].args.includes('--json-schema'));
+});
+
+test('Grok plan retry rejects a browser action and asks for a corrected plan', async (t) => {
+  const prompts = [];
+  const { cli } = await fixture(t, {
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      const index = prompts.push(frame.params.prompt[0].text) - 1;
+      emit(chunk(index === 0 ? '{"action":"click","ref":12}' : '{"action":"plan","goalSummary":"Read details"}'),
+        { id: frame.id, result: { stopReason: 'end_turn' } }, grokComplete(frame));
+    },
+  });
+  const session = new CliSession({ backend: 'grok', goal: 'Read details' }, grokBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const turn = await session.ask({ step: 1, planOnly: true });
+  assert.deepEqual(turn.action, { action: 'plan', goalSummary: 'Read details', expectedHosts: [] });
+  assert.equal(turn.retries, 1);
+  assert.equal(turn.usage?.totalTokens, undefined);
+  assert.match(prompts[0], /Plan only; do not execute an action/);
+  assert.match(prompts[1], /corrected plan with "action":"plan"/);
+  assert.doesNotMatch(prompts[1], /"estimatedSteps"/);
+});
+
+test('Grok structured action output still goes through local scope validation', async (t) => {
+  const { cli } = await fixture(t, {
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      emit(grokComplete(frame), {
+        id: frame.id, result: { stopReason: 'end_turn', _meta: { structuredOutput: { action: 'click', ref: 12 } } },
+      });
+    },
+  });
+  const session = new CliSession({ backend: 'grok', goal: 'Read details', scope: 'read-only' }, grokBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  await assert.rejects(session.ask({ step: 1 }), { attempts: 3, errorType: 'action_not_allowed' });
 });
 
 function assertReply(frames, id, reply) {

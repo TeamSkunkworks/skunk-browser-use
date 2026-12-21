@@ -621,6 +621,7 @@ function supportQueryData(kind, data) {
     if (Number.isInteger(data.revives) && data.revives >= 0 && data.revives < 1000) out.revives = data.revives;
   }
   if (kind === 'query.attempt') {
+    if (typeof data.submitted === 'boolean') out.submitted = data.submitted;
     if (['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
     if (typeof data.success === 'boolean') out.success = data.success;
     if (data.success === false) {
