@@ -56,20 +56,26 @@ export function deepActiveElement(root, readFrame) {
   return active;
 }
 
-export function* domRoots(root, readFrame) {
-  if (!root) return;
+export function* domRoots(root, readFrame, seen = new Set()) {
+  if (!root || seen.has(root)) return;
+  seen.add(root);
   yield root;
-  if (typeof root.querySelectorAll !== 'function') return;
   const ownShadow = root.shadowRoot;
-  if (ownShadow) yield* domRoots(ownShadow, readFrame);
-  for (const node of root.querySelectorAll('*')) {
-    const shadow = node.shadowRoot;
-    if (shadow) yield* domRoots(shadow, readFrame);
+  if (ownShadow) yield* domRoots(ownShadow, readFrame, seen);
+  if (typeof root.querySelectorAll !== 'function') return;
+  let hosts = [];
+  try { hosts = root.querySelectorAll('*'); } catch {}
+  for (const node of hosts) {
+    const shadow = node?.shadowRoot;
+    if (shadow) yield* domRoots(shadow, readFrame, seen);
   }
   if (readFrame) {
-    for (const frame of root.querySelectorAll('iframe, frame')) {
-      const inner = readFrame(frame);
-      if (inner) yield* domRoots(inner, readFrame);
+    let frames = [];
+    try { frames = root.querySelectorAll('iframe, frame'); } catch {}
+    for (const frame of frames) {
+      let inner;
+      try { inner = readFrame(frame); } catch {}
+      if (inner) yield* domRoots(inner, readFrame, seen);
     }
   }
 }

@@ -22,10 +22,8 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
     url: clipText(String(url || ''), 300),
     state: state === 'hidden' ? 'hidden' : 'visible',
   });
-  const finder = cleanRef ? findRefSource(cleanRef, { includeDomRoots: false }) : 'function findRef() { return null; }';
   return `(() => {
     const want = ${payload};
-    ${finder}
     if (want.url && !String(location.href || '').includes(want.url)) {
       return { matched: false, detail: 'url waiting' };
     }
@@ -83,12 +81,14 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
     }
     ${waitNodeShown.toString()}
     function refOk() {
-      if (!want.ref) return true;
-      const el = findRef();
-      if (!el) return false;
-      if (el.tagName !== 'AREA') return waitNodeShown(el);
-      const host = imageMapHostOf(el);
-      return Boolean(host && waitNodeShown(host, areaRectOf(el, host)));
+      ${cleanRef ? `
+        ${findRefSource(cleanRef)}
+        const el = findRef();
+        if (!el) return false;
+        if (el.tagName !== 'AREA') return waitNodeShown(el);
+        const host = imageMapHostOf(el);
+        return Boolean(host && waitNodeShown(host, areaRectOf(el, host)));
+      ` : 'return true;'}
     }
     const visible = want.state === 'visible';
     const matched = (!want.text || textOk() === visible) && (!want.ref || refOk() === visible);

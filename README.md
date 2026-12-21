@@ -458,7 +458,7 @@ npm run test:chromium
 - `chromium-125`는 매주 월요일 04:23 UTC에 실행하고, GitHub Actions의 `Run workflow`로도 시작할 수 있습니다. Playwright 1.44.1의 Chromium 125를 러너 임시 폴더에 설치해 교차 사이트 iframe 회귀(#1293)만 실행합니다. 실행 파일이 없거나 버전이 125가 아니면 실패하며, 브라우저 버전과 검사 결과는 작업 요약에서 따로 확인할 수 있습니다. 최신 Chromium 통합 검사는 코드가 바뀐 PR에서 그대로 돕니다.
 - 비공개 저장소에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 `main`의 검사기를 임시 파일로 받아 `node`로 직접 실행합니다. `npm run merge`는 `package.json`의 `premerge`와 `merge` 스크립트를 먼저 실행하므로 사용하지 않습니다.
 
-아래 명령은 PR 체크아웃 밖의 디렉터리에서 실행하세요. `REPO`에는 PR의 대상 저장소를 지정하고, 반드시 그 저장소의 신뢰하는 `main`에서 같은 커밋의 검사기와 실행 도우미를 받으세요. PR 브랜치·HEAD·로컬 복사본으로 바꾸면 안 됩니다.
+아래 명령은 PR 체크아웃 밖의 디렉터리에서 실행하세요. `REPO`에는 PR의 대상 저장소를 지정하고, 반드시 그 저장소의 신뢰하는 `main`에서 검사기를 받으세요. PR 브랜치·HEAD·로컬 복사본으로 바꾸면 안 됩니다.
 
 ```bash
 PR_NUMBER=1501
@@ -466,15 +466,12 @@ REPO=TeamSkunkworks/skunk-browser-use
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 main_sha=$(gh api "repos/$REPO/commits/main" --jq .sha) || exit 1
-mkdir -p "$tmpdir/scripts" "$tmpdir/bridge/core" || exit 1
-for file in scripts/merge-pr.js bridge/core/main-module.js; do
-  if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$file?ref=$main_sha" > "$tmpdir/$file" || [ ! -s "$tmpdir/$file" ]; then
-    echo "main에서 $file 파일을 받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." >&2
-    exit 1
-  fi
-done
-mv "$tmpdir/scripts/merge-pr.js" "$tmpdir/scripts/merge-pr.mjs" || exit 1
-node "$tmpdir/scripts/merge-pr.mjs" "$PR_NUMBER" --repo "$REPO"
+checker="$tmpdir/merge-pr.mjs"
+if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$main_sha" > "$checker" || [ ! -s "$checker" ]; then
+  echo "main에서 scripts/merge-pr.js 파일을 받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." >&2
+  exit 1
+fi
+node "$checker" "$PR_NUMBER" --repo "$REPO"
 ```
 
 확인만 하려면 마지막 `node` 명령에 `--dry-run`을 붙입니다. 머지하지 않습니다. Windows PowerShell에서는 아래처럼 `%TEMP%`에 저장하고 직접 실행합니다. main 검사기는 임시 파일로 실행하므로 작업 트리의 `package.json`이나 검사기 복사본에 의존하지 않습니다.
@@ -486,18 +483,15 @@ $tmpdir = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString())
 try {
   $mainSha = gh api "repos/$REPO/commits/main" --jq .sha
   if ($LASTEXITCODE -ne 0) { throw "main 커밋을 확인하지 못했습니다." }
-  foreach ($file in @('scripts/merge-pr.js', 'bridge/core/main-module.js')) {
-    $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/${file}?ref=$mainSha"
-    $text = ($source -join "`n") + "`n"
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) {
-      throw "main에서 $file 파일을 받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요."
-    }
-    $target = Join-Path $tmpdir $file
-    [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
-    [IO.File]::WriteAllText($target, $text, [Text.UTF8Encoding]::new($false))
+  $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$mainSha"
+  $text = ($source -join "`n") + "`n"
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) {
+    throw "main에서 scripts/merge-pr.js 파일을 받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요."
   }
-  Rename-Item (Join-Path $tmpdir 'scripts/merge-pr.js') 'merge-pr.mjs' -ErrorAction Stop
-  node (Join-Path $tmpdir 'scripts/merge-pr.mjs') $PR_NUMBER --repo $REPO
+  [IO.Directory]::CreateDirectory($tmpdir) | Out-Null
+  $checker = Join-Path $tmpdir 'merge-pr.mjs'
+  [IO.File]::WriteAllText($checker, $text, [Text.UTF8Encoding]::new($false))
+  node $checker $PR_NUMBER --repo $REPO
   if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
 } finally {
   Remove-Item $tmpdir -Recurse -Force -ErrorAction SilentlyContinue

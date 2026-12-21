@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1563,14 +1564,15 @@ test('CI script changes cannot use green jobs as proof, including under bootstra
 
 test('detached main checker runs bootstrap without loading the worktree or PR HEAD checker', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-cli-'));
-  const checker = path.join(dir, 'scripts', 'merge-pr.mjs');
+  const checker = path.join(dir, 'merge-pr.mjs');
   const marker = path.join(dir, 'pr-checker-ran');
   const prSource = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'ran');`;
   try {
-    fs.mkdirSync(path.dirname(checker));
-    fs.mkdirSync(path.join(dir, 'bridge', 'core'), { recursive: true });
     fs.writeFileSync(checker, readRepo('scripts/merge-pr.js'));
-    fs.writeFileSync(path.join(dir, 'bridge', 'core', 'main-module.js'), readRepo('bridge/core/main-module.js'));
+    const cli = spawnSync(process.execPath, [checker], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.equal(cli.status, 1, cli.stderr);
+    assert.match(cli.stderr, /사용법: node merge-pr\.mjs/);
+    fs.mkdirSync(path.join(dir, 'scripts'));
     fs.writeFileSync(path.join(dir, 'scripts', 'merge-pr.js'), prSource);
     const { runMerge: detachedMerge } = await import(pathToFileURL(checker).href);
     const { calls, client } = gateClient({

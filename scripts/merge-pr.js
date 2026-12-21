@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { isMainModule } from '../bridge/core/main-module.js';
 
 const CI_WORKFLOW = '.github/workflows/ci.yml';
 const SECURITY_CHECK = 'security';
@@ -1240,6 +1239,17 @@ export function runMerge(argv, deps = {}) {
     if (error && error.usage) io.error('사용법: node merge-pr.mjs <PR번호> [--dry-run] [--repo owner/name] [--bootstrap baseSHA:headSHA]');
     return { ok: false, blockers: [{ code: error && error.usage ? 'usage' : 'error', message }], merged: false, exitCode: 1 };
   }
+}
+
+// Keep this check local so the downloaded checker can run as a single file.
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const normalize = (filePath) => {
+    let resolved;
+    try { resolved = fs.realpathSync(filePath); } catch { resolved = path.resolve(filePath); }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(process.argv[1]) === normalize(fileURLToPath(metaUrl));
 }
 
 if (isMainModule(import.meta.url)) {
