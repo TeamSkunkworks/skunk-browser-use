@@ -146,6 +146,7 @@ test('consecutive pauses keep their metrics off the shared abort reason', async 
 
 test('standby renews its idle deadline and isolates connections', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const log = t.mock.method(console, 'log', () => {});
   setSessionFactory((options) => ({
     ...options, proc: { exitCode: null }, dead: false,
     async start() {},
@@ -173,6 +174,20 @@ test('standby renews its idle deadline and isolates connections', async (t) => {
     assert.notEqual(renewed, first);
     assert.equal(claimStandbySession(a, { scope: 'local-read' }), null);
     assert.equal(renewed.dead, true);
+
+    const metrics = log.mock.calls
+      .map(({ arguments: [line] }) => line)
+      .filter((line) => line.startsWith('[Bridge] Standby:'))
+      .map((line) => {
+        const match = /^\[Bridge\] Standby: claimed=(\d+) \(\d+\.\d%\), unused=(\d+) \(\d+\.\d%\), pending=(\d+)$/.exec(line);
+        assert.ok(match, `Unexpected standby metrics format: ${line}`);
+        return match.slice(1).map(Number);
+      });
+    assert.equal(metrics.length, 4);
+    const [[claimed, unused], afterClaim, afterExpiry, afterMismatch] = metrics;
+    assert.deepEqual(afterClaim, [claimed + 1, unused, 1]);
+    assert.deepEqual(afterExpiry, [claimed + 1, unused + 1, 0]);
+    assert.deepEqual(afterMismatch, [claimed + 1, unused + 2, 0]);
   } finally {
     await closeAllStandbySessions();
     resetSessionFactory();

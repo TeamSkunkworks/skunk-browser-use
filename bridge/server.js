@@ -856,9 +856,11 @@ wss.on('connection', (ws) => {
       if (msg.type === 'local_action') {
         const abortCtrl = queryAbortCtrl;
         const active = sessions.get(ws);
-        const ownsActive = active && (active.runId === msg.runId
+        const hasRunId = Boolean(msg.runId);
+        const ownsActive = active && ((hasRunId && active.runId === msg.runId)
           || (msg.conversationId && active.conversationId === msg.conversationId));
-        const slot = ownsActive ? sessions : isolatedSessions.get(ws)?.runId === msg.runId ? isolatedSessions : null;
+        const ownsIsolated = hasRunId && isolatedSessions.get(ws)?.runId === msg.runId;
+        const slot = ownsActive ? sessions : ownsIsolated ? isolatedSessions : null;
         const scope = normalizeExecScope(msg.scope);
         if (slot) clearIdleClose(ws, slot);
         try {
