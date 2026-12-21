@@ -3,13 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
-import { PAUSE_ABORT_REASON } from './agent-process.js';
+import { PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 1_500;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
-const UNSUPPORTED = 'Grok is disabled: the bridge has not verified a CLI release that confirms an empty model tool registry before the first prompt and provides a turn-completion notification guaranteed to follow all tool events. Select another provider.';
+const SUPPORTED_VERSION = 'grok 1.0.45 (c33bff361a6f)';
+const SUPPORT_HINT = 'See “Grok 지원 조건” in README.md.';
+const UNSUPPORTED = `The bridge requires ${SUPPORTED_VERSION}, an empty model tool registry before the first prompt, and a turn-completion notification guaranteed to follow all tool events. ${SUPPORT_HINT} Select another provider if these conditions cannot be met.`;
 const DENIED_TOOL_CLASSES = ['bash', 'read', 'edit', 'grep', 'mcp', 'webfetch', 'websearch'];
 const DENY_ALL_CONFIG = `[permission]
 rules = [${DENIED_TOOL_CLASSES.map((tool) => `{ action = "deny", tool = "${tool}" }`).join(', ')}]
@@ -115,7 +117,7 @@ async function prepareGrok(root, sourceEnv) {
   return { cwd, env, profile, hasApiKey };
 }
 
-function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs }, protocol) {
+function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs, run }, protocol) {
   const closeWaitMs = closeTimeoutMs ?? protocol?.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
   let child;
   let spawnedAt = 0;
@@ -129,7 +131,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
   let nextId = 1;
   let sessionId;
   let turn;
-  let observedTools;
+  const observedTools = new Map();
 
   function end(error) {
     failure ??= error;
@@ -171,11 +173,13 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
       void close().catch(() => {});
       return;
     }
-    if (update?.sessionUpdate === 'available_commands_update' && Array.isArray(update?._meta?.tools)) {
-      observedTools = update._meta.tools;
+    if (pending?.method === 'session/new' && frame.id == null &&
+        update?.sessionUpdate === 'available_commands_update' && typeof frame.params.sessionId === 'string') {
+      observedTools.set(frame.params.sessionId, update._meta?.tools);
     }
-    if (pending?.result && protocol.isTurnComplete?.(frame, sessionId, pending.id) === true) {
-      pending.finish(null, pending.result);
+    if (pending?.method === 'session/prompt' && protocol.isTurnComplete(frame, sessionId, pending.id) === true) {
+      pending.completed = true;
+      if (pending.result) pending.finish(null, pending.result);
       return;
     }
     if (typeof frame.method === 'string') {
@@ -199,8 +203,8 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
     if (!pending || frame.id !== pending.id || pending.result) return;
     if (frame.error) pending.finish(rpcError(frame.error, pending.method));
     else if (pending.method === 'session/prompt' && frame.result?.stopReason === 'end_turn') {
-      if (typeof protocol.isTurnComplete === 'function') pending.result = frame.result;
-      else pending.finish(null, frame.result);
+      if (pending.completed) pending.finish(null, frame.result);
+      else pending.result = frame.result;
     } else pending.finish(null, frame.result);
   }
 
@@ -209,6 +213,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
       signal?.throwIfAborted();
       if (failure) throw failure;
       const id = nextId++;
+      if (method === 'session/prompt') params._meta.promptId = promptId(id);
       const finish = (error, result) => {
         pending = null;
         signal?.removeEventListener('abort', abort);
@@ -240,8 +245,10 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
 
   async function launch(signal) {
     signal?.throwIfAborted();
-    if (!cli) throw grokError('Install the Grok Build CLI or set `GROK_PATH`.', 'notInstalled');
-    if (await protocol?.supportsCli(cli, signal) !== true) throw grokError(UNSUPPORTED, 'unsupported');
+    if (!cli) throw grokError(`Install the Grok Build CLI or set GROK_PATH. ${SUPPORT_HINT}`, 'notInstalled');
+    if (typeof protocol?.isTurnComplete !== 'function' || await protocol.supportsCli(cli, signal, run) !== true) {
+      throw grokError(UNSUPPORTED, 'unsupported');
+    }
     root = await mkdtemp(path.join(sessionRoot || os.tmpdir(), 'browser-bridge-grok-'));
     const { cwd, env, profile, hasApiKey } = await prepareGrok(root, cli.env);
     signal?.throwIfAborted();
@@ -281,9 +288,10 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
     await requestRpc('authenticate', { methodId, _meta: { headless: true } }, signal);
     const session = await requestRpc('session/new', { cwd, mcpServers: [] }, signal);
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Grok did not return an ACP session ID');
-    const tools = protocol.effectiveTools(session, observedTools);
+    const tools = protocol.effectiveTools(session, observedTools.get(session.sessionId));
+    observedTools.clear();
     if (!Array.isArray(tools) || tools.length !== 0) {
-      throw grokError('Grok did not confirm an empty effective tool list.', 'unsupported');
+      throw grokError(`Grok did not confirm an empty effective tool list. ${SUPPORT_HINT}`, 'unsupported');
     }
     sessionId = session.sessionId;
     const models = session.models?.availableModels ?? init._meta?.modelState?.availableModels;
@@ -398,16 +406,16 @@ export function createGrokBackend(protocol) {
   return {
     supportsImages: false,
     createTransport: (options) => createTransport(options, protocol),
-    async checkStatus({ cli, signal }) {
+    async checkStatus({ cli, signal, run }) {
       if (!protocol) return { installed: Boolean(cli), loggedIn: false, reason: 'unsupported', error: UNSUPPORTED };
-      const transport = createTransport({ cli }, protocol);
+      const transport = createTransport({ cli, run }, protocol);
       try {
         const timeoutSignal = AbortSignal.timeout(STATUS_TIMEOUT_MS);
         const startSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
         const availableModels = await transport.start({ signal: startSignal });
         return { installed: true, loggedIn: true, availableModels };
       } catch (error) {
-        const reason = error.name === 'TimeoutError' ? 'timeout'
+        const reason = (error.name === 'TimeoutError' || error.code === 'timeout') ? 'timeout'
           : ['notLoggedIn', 'unsupported'].includes(error.code) ? error.code
             : ['notInstalled', 'ENOENT', 'EACCES'].includes(error.code) ? 'notInstalled' : 'exited';
         return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error.message };
@@ -422,9 +430,19 @@ export function createGrokBackend(protocol) {
   };
 }
 
+function promptId(requestId) {
+  return `browser-bridge-${requestId}`;
+}
+
 const DEFAULT_PROTOCOL = {
-  supportsCli: () => true,
+  async supportsCli(cli, signal, run = (args, options) => runAgentProcess(cli, args, options)) {
+    const { code, stdout } = await run(['--version'], { signal, cwd: os.tmpdir(), timeoutMs: 5_000 });
+    return code === 0 && stdout.trim().replace(/ \[stable\]$/, '') === SUPPORTED_VERSION;
+  },
   effectiveTools: (_session, observedTools) => observedTools,
+  isTurnComplete: (frame, sessionId, requestId) => frame.id == null &&
+    frame.method === '_x.ai/session/prompt_complete' && frame.params?.sessionId === sessionId &&
+    frame.params?.promptId === promptId(requestId) && frame.params?.stopReason === 'end_turn',
 };
 
 export const grokBackend = createGrokBackend(DEFAULT_PROTOCOL);

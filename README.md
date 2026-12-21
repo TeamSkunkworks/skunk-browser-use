@@ -3,9 +3,8 @@
 Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 함께 동작합니다. 패널에 목표를 입력하면 브리지가 선택한
 로컬 CLI에 묻고, CLI가 돌려준 액션을 확장 프로그램이
-실행합니다. 기본 백엔드는 `agy`이며 `codex`와 `claude`로
-바꿀 수 있습니다. `grok`은 아직 실행을 지원하지 않으므로
-선택하면 미지원으로 표시됩니다.
+실행합니다. 기본 백엔드는 `agy`이며 `codex`, `claude`, `grok`으로
+바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
 
 ## 빠른 시작
 
@@ -20,17 +19,30 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 | `agy` (기본) | agy CLI | `agy`에서 로그인한 뒤 `agy models` |
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
-| `grok` | [Grok Build CLI](https://docs.x.ai/build/overview) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
+| `grok` | [Grok 지원 조건](#grok-지원-조건) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
 
 Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 재개 모두에서 지원하는 최신 버전을, Claude Code는
 `--safe-mode`를 지원하는 2.1.169 이상을 쓰세요.
 
 패널은 페이지를 보내기 전에 로그인과 CLI 호환성을 확인합니다.
-버전이 맞지 않으면 CLI를 업데이트한 뒤 다시 확인하세요.
+버전이 맞지 않으면 아래 지원 조건에 맞는 CLI를 설치한 뒤 다시 확인하세요.
 실행 중 인증이 만료되면 연결은 유지되지만 해당 CLI가
 로그인 필요 상태로 바뀝니다. 다시 로그인한 뒤 패널에서
 상태를 확인하세요.
+
+#### Grok 지원 조건
+
+[Grok Build CLI](https://github.com/xai-org/grok-build#installing-the-released-binary)
+**1.0.45 (`c33bff361a6f`)**만 지원합니다. 설치 스크립트에서 버전을
+`1.0.45`로 지정하고, `grok --version`으로 버전과 빌드가 일치하는지
+확인하세요. 다른 버전이나 빌드는 더 최신이어도 브리지가 실행하지 않습니다.
+
+브리지는 첫 요청 전에 해당 ACP 세션의 모델 도구 목록이 비어 있는지
+확인합니다. 이 빌드는 턴의 텍스트와 도구 이벤트를 보낸 뒤
+`_x.ai/session/prompt_complete` 알림을 보냅니다. 브리지는 같은 세션과
+요청의 완료 알림과 `end_turn` 응답을 모두 받은 뒤에만 액션을 넘깁니다.
+그 전에 CLI 도구 이벤트가 들어오면 턴을 폐기합니다.
 
 ### 브리지 실행
 
@@ -107,7 +119,7 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
-| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`). `grok`을 지정하면 미지원으로 표시됩니다. |
+| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
 | `AGY_PATH` | 자동 탐색 | `agy` 실행 파일 경로 |
 | `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. |
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |

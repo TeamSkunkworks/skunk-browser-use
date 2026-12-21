@@ -17,6 +17,10 @@ const chunk = (text, sessionUpdate = 'agent_message_chunk', sessionId = SESSION)
   params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } },
 });
 const complete = (requestId) => ({ method: 'test/turn_complete', params: { sessionId: SESSION, requestId } });
+const grokComplete = (frame, overrides) => ({
+  method: '_x.ai/session/prompt_complete',
+  params: { sessionId: SESSION, promptId: frame.params._meta.promptId, stopReason: 'end_turn', ...overrides },
+});
 const verifiedBackend = createGrokBackend({
   supportsCli: () => true,
   effectiveTools: (session) => session.testEffectiveTools,
@@ -24,7 +28,11 @@ const verifiedBackend = createGrokBackend({
     frame.params?.sessionId === sessionId && frame.params?.requestId === requestId,
 });
 
-async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], availableCommandTools, exitBeforeInitialize = false, keepPipesOpenOnExit = false, onPrompt, onCancel, stallPromptWrite = false } = {}) {
+async function fixture(t, {
+  apiKey, authMethods, authError, effectiveTools = [], availableCommandTools, foreignCommandTools,
+  version = 'grok 1.0.45 (c33bff361a6f) [stable]', versionExitCode = 0,
+  exitBeforeInitialize = false, keepPipesOpenOnExit = false, onPrompt, onCancel, stallPromptWrite = false,
+} = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const launches = [];
@@ -49,6 +57,14 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
       proc.stdin = new PassThrough();
       proc.stdout = new PassThrough();
       proc.stderr = new PassThrough();
+      if (args[0] === '--version') {
+        queueMicrotask(() => {
+          proc.stdout.end(`${version}\r\n`);
+          proc.stderr.end();
+          proc.emit('close', versionExitCode);
+        });
+        return proc;
+      }
       const frames = [];
       const launch = { args, options, frames, killed: false, proc };
       launches.push(launch);
@@ -103,10 +119,11 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
               emit(authError ? { id, error: authError } : { id, result: {} });
               break;
             case 'session/new':
-              if (availableCommandTools !== undefined) {
+              for (const [sessionId, tools] of [[SESSION, availableCommandTools], ['another-session', foreignCommandTools]]) {
+                if (tools === undefined) continue;
                 emit({
                   method: 'session/update',
-                  params: { sessionId: SESSION, update: { sessionUpdate: 'available_commands_update', _meta: { tools: availableCommandTools } } },
+                  params: { sessionId, update: { sessionUpdate: 'available_commands_update', _meta: { tools } } },
                 });
               }
               emit({ id, result: {
@@ -148,14 +165,59 @@ test('Grok rejects unverified CLI versions before starting the process', async (
   await transport.close();
 });
 
-test('Default grokBackend verifies empty tools from available_commands_update and completes on end_turn', { timeout: 5000 }, async (t) => {
+test('Grok rejects a custom protocol without a turn completion function before probing the CLI', async () => {
+  const backend = createGrokBackend({
+    supportsCli() { assert.fail('Incomplete protocol probed the CLI'); },
+  });
+  const cli = { spawn() { assert.fail('Incomplete protocol started the CLI'); } };
+  const status = await backend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
+
+  const transport = backend.createTransport({ cli });
+  try {
+    await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
+  } finally {
+    await transport.close();
+  }
+});
+
+test('Default Grok classifies version probe timeouts as timeout without opening ACP', async () => {
+  const cli = { spawn() { assert.fail('ACP started after a version timeout'); } };
+  for (const error of [
+    Object.assign(new Error('Version probe timed out'), { code: 'timeout' }),
+    new DOMException('Status check timed out', 'TimeoutError'),
+  ]) {
+    const status = await grokBackend.checkStatus({
+      cli,
+      async run(args, { timeoutMs }) {
+        assert.deepEqual(args, ['--version']);
+        assert.equal(timeoutMs, 5_000);
+        throw error;
+      },
+    });
+    assert.deepEqual(status, { installed: true, loggedIn: false, reason: 'timeout', error: error.message });
+  }
+});
+
+test('Default Grok waits for the matching completion and end_turn in either order', { timeout: 5000 }, async (t) => {
+  let turns = 0;
+  const earlyFrames = Promise.withResolvers();
+  const finishTurn = Promise.withResolvers();
   const { cli, launches } = await fixture(t, {
     availableCommandTools: [],
+    foreignCommandTools: ['foreign-tool'],
     onPrompt({ emit, frame }) {
-      emit(
-        chunk('{"action":"done"}'),
-        { id: frame.id, result: { stopReason: 'end_turn' } },
-      );
+      const result = { id: frame.id, result: { stopReason: 'end_turn' } };
+      if (++turns === 1) {
+        emit(chunk('{"action":'), chunk('"done"}'), grokComplete(frame), result);
+        return;
+      }
+      emit(chunk('{"action":"done"'), result, grokComplete(frame, { sessionId: 'another-session' }),
+        grokComplete(frame, { promptId: 'browser-bridge-4' }), grokComplete(frame, { stopReason: 'cancelled' }));
+      earlyFrames.resolve();
+      void finishTurn.promise.then(() => emit(chunk('}'), grokComplete(frame)));
     },
   });
 
@@ -165,20 +227,51 @@ test('Default grokBackend verifies empty tools from available_commands_update an
     availableModels: ['grok-build'],
   });
   const transport = grokBackend.createTransport({ cli });
-  const response = await transport.request('page text');
-  assert.deepEqual(response, { text: '{"action":"done"}' });
-  await transport.close();
+  t.after(() => transport.close());
+  assert.deepEqual(await transport.request('page text'), { text: '{"action":"done"}' });
+  let delivered = false;
+  const response = transport.request('next page').then((value) => {
+    delivered = true;
+    return value;
+  });
+  await earlyFrames.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    assert.equal(delivered, false);
+  } finally {
+    finishTurn.resolve();
+  }
+  assert.deepEqual(await response, { text: '{"action":"done"}' });
   assert.equal(launches.length, 2);
 });
 
-test('Default grokBackend rejects non-empty tools in available_commands_update', { timeout: 5000 }, async (t) => {
-  const { cli } = await fixture(t, { availableCommandTools: ['run_terminal_command'] });
+test('Default Grok requires an empty registry from its own session', { timeout: 5000 }, async (t) => {
+  for (const availableCommandTools of [undefined, ['run_terminal_command']]) {
+    const { cli } = await fixture(t, { availableCommandTools, foreignCommandTools: [] });
+    const status = await grokBackend.checkStatus({ cli });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, false);
+    assert.equal(status.reason, 'unsupported');
+    assert.match(status.error, /empty effective tool list/);
+  }
+});
 
-  const status = await grokBackend.checkStatus({ cli });
-  assert.equal(status.installed, true);
-  assert.equal(status.loggedIn, false);
-  assert.equal(status.reason, 'unsupported');
-  assert.match(status.error, /empty effective tool list/);
+test('Default Grok never opens ACP for an unverified version or failed version command', { timeout: 5000 }, async (t) => {
+  for (const options of [
+    { version: 'grok 1.0.104 (c886b8920efa) [stable]' },
+    { version: 'grok 1.0.45 (unknown) [stable]' },
+    { version: 'grok 1.0.45-rc.1 (c33bff361a6f)' },
+    { versionExitCode: 1 },
+  ]) {
+    const { cli, launches } = await fixture(t, options);
+    const status = await grokBackend.checkStatus({ cli });
+    assert.equal(status.reason, 'unsupported');
+    assert.match(status.error, /1\.0\.45 \(c33bff361a6f\)/);
+    const transport = grokBackend.createTransport({ cli });
+    await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
+    await transport.close();
+    assert.deepEqual(launches, []);
+  }
 });
 
 test('Default grokBackend reports a startup failure before initialize', { timeout: 5000 }, async (t) => {
@@ -302,10 +395,10 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.deepEqual(await transport.request('continue'), { text: 'second turn' });
   assert.deepEqual(frames.filter((frame) => frame.method === 'session/prompt'), [
     withRpc({ id: 4, method: 'session/prompt', params: {
-      sessionId: SESSION, prompt: [{ type: 'text', text: longPrompt }], _meta: { verbatim: true },
+      sessionId: SESSION, prompt: [{ type: 'text', text: longPrompt }], _meta: { verbatim: true, promptId: 'browser-bridge-4' },
     } }),
     withRpc({ id: 5, method: 'session/prompt', params: {
-      sessionId: SESSION, prompt: [{ type: 'text', text: 'continue' }], _meta: { verbatim: true },
+      sessionId: SESSION, prompt: [{ type: 'text', text: 'continue' }], _meta: { verbatim: true, promptId: 'browser-bridge-5' },
     } }),
   ]);
   assertReply(frames, 'ask-permission', { result: { outcome: { outcome: 'cancelled' } } });
@@ -491,18 +584,19 @@ test('Grok abort before the prompt write flushes discards immediately and never 
   assert.equal(launches[0].killed, true);
 });
 
-test('Grok discards the action and ACP session when tool notifications arrive', { timeout: 5000 }, async (t) => {
+test('Default Grok discards the action and ACP session when tool notifications arrive before completion', { timeout: 5000 }, async (t) => {
   for (const sessionUpdate of ['tool_call', 'tool_call_update']) {
     await t.test(sessionUpdate, async (t) => {
       const { cli, launches } = await fixture(t, {
+        availableCommandTools: [],
         onPrompt({ emit, frame }) {
-          const update = chunk('', sessionUpdate, 'another-session');
+          const update = chunk('', sessionUpdate, sessionUpdate === 'tool_call' ? SESSION : 'another-session');
           const result = { id: frame.id, result: { stopReason: 'end_turn' } };
-          emit(chunk('{"action":"done"}'), result, complete(frame.id + 1));
-          setImmediate(() => emit(sessionUpdate === 'tool_call' ? update : { ...update, id: 'agent-request' }, complete(frame.id)));
+          emit(chunk('{"action":"done"}'), result);
+          setImmediate(() => emit(update, grokComplete(frame)));
         },
       });
-      const transport = verifiedBackend.createTransport({ cli });
+      const transport = grokBackend.createTransport({ cli });
       t.after(() => transport.close());
       await assert.rejects(transport.request('Prompt'), /emitted a tool event/);
       assert.equal(launches[0].killed, true);
@@ -531,6 +625,7 @@ test('Grok checkStatus bounds cleanup and releases owned resources when pipes st
   const fastCloseBackend = createGrokBackend({
     supportsCli: () => true,
     effectiveTools: (session) => session.testEffectiveTools,
+    isTurnComplete: () => false,
     closeTimeoutMs: 80,
   });
 
