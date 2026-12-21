@@ -352,6 +352,37 @@ function loadPanelFunctions(fixture, names) {
   runInNewContext(functions.join('\n'), fixture);
 }
 
+for (const [kind, replayPath, resultSchema] of [
+  ['replay path', { steps: [] }, null],
+  ['result schema', null, { type: 'object', properties: { count: { type: 'number' } } }],
+]) {
+  test(`reusing the same history goal drops the shortcut ${kind} until the shortcut is selected again`, async () => {
+    const { fixture, queries } = submitFixture();
+    const goal = fixture.promptInput.value;
+    fixture.chrome.tabs.query = async () => [{ id: 1 }];
+    fixture.promptInput.setRangeText = (text) => { fixture.promptInput.value = text; };
+    fixture.collectReplayInputs = () => ({});
+    loadPanelFunctions(fixture, ['insertSlashPrompt']);
+    const reuseGoal = runInNewContext(source.match(/^  onReuseGoal: (\(goal\) => \{[\s\S]*?^  \}),$/m)[1], fixture);
+    const selectShortcut = () => fixture.insertSlashPrompt(
+      goal, { start: 0, end: fixture.promptInput.value.length }, { replayPath, resultSchema },
+    );
+
+    selectShortcut();
+    reuseGoal(goal);
+    assert.equal(await fixture.handleUserSubmit(), true);
+    assert.equal(queries[0].goal, goal);
+    assert.equal(queries[0].replayPath, undefined);
+    assert.equal(queries[0].resultSchema, null);
+
+    selectShortcut();
+    assert.equal(await fixture.handleUserSubmit(), true);
+    assert.equal(queries[1].goal, goal);
+    assert.deepEqual(queries[1].replayPath, replayPath ?? undefined);
+    assert.deepEqual(queries[1].resultSchema, resultSchema);
+  });
+}
+
 function tabPickerFixture() {
   const { fixture, queries } = submitFixture();
   Object.assign(fixture, {
