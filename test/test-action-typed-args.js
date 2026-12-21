@@ -216,6 +216,8 @@ test('browser preamble explains javascript result limits and when to use other a
 
 for (const { name, maxLength, expectedLength, truncated } of [
   { name: 'default', expectedLength: 4000, truncated: true },
+  { name: 'default for an empty string', maxLength: '', expectedLength: 4000, truncated: true },
+  { name: 'default for a whitespace-only string', maxLength: '   ', expectedLength: 4000, truncated: true },
   { name: 'above maximum', maxLength: 30000, expectedLength: 20000, truncated: true },
   { name: 'below minimum', maxLength: 0, expectedLength: 200, truncated: true },
   { name: 'explicit larger budget', maxLength: 18000, expectedLength: 16011, truncated: false },
