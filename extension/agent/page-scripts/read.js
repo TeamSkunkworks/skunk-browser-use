@@ -1,4 +1,5 @@
-import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../snapshot/dom-snapshot.js';
+import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { maskingHelpersSource } from '../snapshot/snapshot-masking.js';
 import { createInteractionScope } from '../snapshot/interaction-scope.js';
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
@@ -425,8 +426,8 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };
       }
-      const masked = fieldValue ? text : maskSensitivePlainText(text);
-      return { ok: true, text: masked, source: 'ref ${cleanRef}', fieldValue: fieldValue };
+      const body = redactSensitiveBodyText(text);
+      return { ok: true, text: fieldValue ? body : maskSensitivePlainText(body), source: 'ref ${cleanRef}', fieldValue: fieldValue };
     })()`;
   }
   return `(() => {
@@ -478,9 +479,9 @@ export function buildExtractTableScript(ref, options = {}) {
     const PAGE_BUDGET = ${pageBudget};
     const TABLE_CACHE_TTL_MS = 30000;
     const TABLE_CACHE_MAX_PLACEMENTS = 200000;
-    ${pageModalHelpersSource()}
+    ${pageModalHelpersSource({ includeTraversalHelpers: false })}
     ${textHelpersSource()}
-    ${stripPrivateUse.toString()}
+    ${maskingHelpersSource([])}
     ${locateRef}
     const styleOf = styleFor(tableDoc);
     const activeModals = activeModalsIn(tableDoc, styleOf);
@@ -521,13 +522,52 @@ export function buildExtractTableScript(ref, options = {}) {
         if (existingCache && !existingCache.dirty && existingCache.doc === tableDoc && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
       }
     } catch (e) { cacheStore = null; cacheHit = null; cacheHeaderSnaps = null; cacheBodySnaps = null; }
+    const tableSensitive = isSensitiveValueControl(el) || hasInheritedSensitiveAncestor(el);
+    let filteredNodes;
+    if (!tableSensitive) {
+      for (const control of el.querySelectorAll?.('input, textarea, select, [contenteditable], [role], meter, progress') || []) {
+        if (!isSensitiveValueControl(control)) continue;
+        filteredNodes ??= new WeakMap();
+        filteredNodes.set(control, true);
+        for (let node = control.parentElement; node && node !== el && !filteredNodes.has(node); node = node.parentElement) {
+          filteredNodes.set(node, false);
+        }
+      }
+    }
+    function cellSource(node) {
+      if (filteredNodes?.get(node)) return '';
+      if (!filteredNodes?.has(node)) return node.innerText ?? node.textContent ?? '';
+      const visible = !['hidden', 'collapse'].includes(styleOf(node).visibility);
+      let text = '';
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) {
+          if (visible) text += child.textContent;
+          continue;
+        }
+        if (child.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(child.tagName)) continue;
+        const style = styleOf(child);
+        if (hiddenStyle(style)) continue;
+        if (child.tagName === 'BR') {
+          if (visible) text += ' ';
+          continue;
+        }
+        const part = cellSource(child);
+        const block = style.display !== 'contents' && !style.display.startsWith('inline');
+        text += block ? ' ' + part + ' ' : part;
+      }
+      return text;
+    }
     let columnsBounded = false;
-    const cellText = (node, rendered) => {
-      const plain = node.textContent;
-      const source = rendered
-        ? (node.innerText ?? plain ?? '')
-        : (plain != null ? plain : (node.innerText || ''));
-      const text = stripPrivateUse(String(source)).replace(/\\s+/g, ' ').trim();
+    const cellText = (node) => {
+      if (tableSensitive) return { text: '', clipped: false };
+      if (filteredNodes) {
+        for (let parent = node.parentElement; parent && parent !== el; parent = parent.parentElement) {
+          if (filteredNodes.get(parent)) return { text: '', clipped: false };
+        }
+      }
+      const source = cellSource(node);
+      const normalized = stripPrivateUse(source).replace(/\\s+/g, ' ').trim();
+      const text = maskSensitivePlainText(redactSensitiveBodyText(normalized));
       if (text.length <= MAX_CELL_CHARS) return { text, clipped: false };
       return { text: clipText(text, MAX_CELL_CHARS), clipped: true };
     };
@@ -674,7 +714,7 @@ export function buildExtractTableScript(ref, options = {}) {
         if (!entry.node || entry.rendered) return entry;
         let shown = shownTexts.get(entry);
         if (!shown) {
-          const rendered = cellText(entry.node, true);
+          const rendered = cellText(entry.node);
           shown = { text: rendered.text, clipped: rendered.clipped };
           shownTexts.set(entry, shown);
         }
@@ -757,7 +797,7 @@ export function buildExtractTableScript(ref, options = {}) {
           const entry = snap[c];
           if (!entry || !entry.node || seen.has(entry)) continue;
           seen.add(entry);
-          const rendered = cellText(entry.node, true);
+          const rendered = cellText(entry.node);
           if (rendered.text !== entry.text || rendered.clipped !== entry.clipped) return false;
         }
         return true;
@@ -838,7 +878,7 @@ export function buildExtractTableScript(ref, options = {}) {
         const rowSpan = rawRowSpan === 0 ? groupRemaining : Math.min(rawRowSpan, groupRemaining);
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
-        const keyed = cellText(cell, true);
+        const keyed = cellText(cell);
         const entry = { id: r + ':' + col, text: keyed.text, clipped: keyed.clipped, node: cell, rendered: true };
         cachePlacements += 1;
         mix(entry.id);

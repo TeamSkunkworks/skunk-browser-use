@@ -7940,6 +7940,26 @@ run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFr
 const tableRows = (detail) => detail.split('\n').slice(1).map((line) => line.split('\t'));
 const endsTable = (detail) => / end(\n|$)/.test(detail.split('\n')[0]);
 
+run('#2054: 메인 문서 읽기와 표 추출에서 민감 정보를 가린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const bearer = 'abcdefghijklmnopqrstuvwx';
+    const card = '4111 1111 1111 1111';
+    const fieldValue = 'unlabeled-editor-value';
+    await page.setContent(`<table>
+<thead><tr><th>Bearer ${bearer}</th><th>메모</th></tr></thead>
+<tbody><tr><td>카드 ${card}</td><td>유지 <span contenteditable aria-label="Passphrase">${fieldValue}</span><span hidden>숨김</span></td></tr></tbody>
+</table>`);
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const read = await ctl.readText(TAB_ID);
+    const table = await ctl.extractTable(TAB_ID, { format: 'json' });
+    for (const text of [snapshot.visibleText, read.download.text, table.download.body]) {
+      assert.match(text, /Bearer \(filled, 24 chars\)/);
+      assert.match(text, /카드 \(filled, 19 chars\)/);
+      for (const secret of [bearer, card, fieldValue]) assert.equal(text.includes(secret), false);
+    }
+    assert.deepEqual(JSON.parse(table.download.body).rows, [['카드 (filled, 19 chars)', '유지']]);
+  }));
+
 run('표 추출: 숨은 셀 문구를 제외하고 빈 셀의 위치를 유지한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<table>

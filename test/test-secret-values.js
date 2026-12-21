@@ -1458,6 +1458,26 @@ test('read(ref) field-scrubs contenteditable values, including inherited editabi
   }
 });
 
+test('extractTable masks plaintext credentials in returned headers and cells', async () => {
+  const secrets = [
+    'abcdefghijklmnopqrstuvwx',
+    'sk-example0123456789abcd',
+    'eyJheader0123456.eyJpayload012345.signature1234567',
+    '4111 1111 1111 1111',
+  ];
+  const echoedText = `Keep Bearer ${secrets[0]} | ${secrets.slice(1).join(' | ')}`;
+  const { controller } = createObservationHarness({ failIsolatedWorld: true, echoedText });
+  controller.storedSecretsByTab.clear();
+
+  const table = await controller.extractTable(1, { format: 'json' });
+  assert.equal(table.ok, true);
+  const { headers, rows } = JSON.parse(table.download.body);
+  for (const text of [headers[0], rows[0][0], table.detail]) {
+    assert.match(text, /Keep Bearer \(filled, 24 chars\)/);
+    for (const secret of secrets) assert.equal(text.includes(secret), false);
+  }
+});
+
 test('observation scrubbing masks stored values that look like length markers', async () => {
   const secret = '(filled, 5 chars)';
   const selfMaskingSecret = '(filled, 18 chars)';

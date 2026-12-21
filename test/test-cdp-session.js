@@ -5,6 +5,7 @@ import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp/cdp
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
 
 test('main document reports same-document fragment changes without changing its ID', async () => {
   const controller = new CdpController();
@@ -171,6 +172,93 @@ test('recent downloads track attached popups without accepting events from other
   emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'canceled' });
   assert.equal(controller.downloadDetail(), 'completed report.pdf https://popup.example/report');
   assert.equal(controller.downloads[0].received, 10);
+});
+
+test('session network, WebSocket, download and popup dialog results redact secrets before truncation', async (t) => {
+  let emit;
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, method, _params, callback) => {
+        if (method !== 'Runtime.evaluate') callback({});
+      },
+      onEvent: { addListener: (listener) => { emit = listener; }, removeListener() {} },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  const registered = 'vault-route-value-not-for-the-model-12345';
+  controller.secretVault = createSecretVault([{ name: 'route', value: registered }]);
+  await controller.beginSession(1);
+  await controller.attachPopupTab(2, 1, controller.session);
+
+  const paths = ['https://example.test/request/', 'https://example.test/response/',
+    'wss://example.test/socket/', 'https://example.test/download/', 'https://popup.test/dialog/']
+    .map((prefix) => {
+      const path = `${prefix.padEnd(149, 'x')}/`;
+      return { raw: `${path}${registered}/end?status=private`, safe: `${path}{{secret:route}}/end` };
+    });
+  const [request, response, socket, download, dialog] = paths;
+  const { target } = controller.session;
+  emit(target, 'Network.requestWillBeSent', {
+    requestId: 'request', type: 'Fetch', request: { method: 'GET', url: request.raw },
+  });
+  emit(target, 'Network.responseReceived', {
+    requestId: 'response', type: 'XHR', response: { status: 204, url: response.raw },
+  });
+  emit(target, 'Network.webSocketCreated', { requestId: 'ws', url: socket.raw });
+  emit(target, 'Network.webSocketHandshakeResponseReceived', { requestId: 'ws', response: { status: 101 } });
+  emit(target, 'Page.downloadWillBegin', { guid: 'download', url: download.raw, suggestedFilename: 'report.txt' });
+
+  assert.equal(controller.networkDetail(), `GET ${request.safe}\n204 ${response.safe}\nWS 101 ${socket.safe}`);
+  assert.equal(controller.downloadDetail(), `inProgress report.txt ${download.safe}`);
+
+  const sensitive = [
+    ['Bearer ', 'AbCdEfGh1234567890'],
+    ['', 'sk-AbCdEfGh1234567890'],
+    ['', 'eyJAbCdEfGh1234.eyJAbCdEfGh5678.Signature1234'],
+    ['', '4111 1111 1111 1111'],
+    ['client_secret: ', 'privateValue123'],
+  ];
+  const revealed = sensitive.map(([label, value]) => `${label}${value}`).join('\n');
+  const masked = sensitive.map(([label, value]) => `${label}(filled, ${value.length} chars)`).join('\n');
+  const prefix = `Session verification\n${revealed}\n`.padEnd(DIALOG_MESSAGE_CAP - 8, '.');
+  const message = `${prefix}${registered}${'.'.repeat(100)}`;
+  const checkMessage = (value) => {
+    assert.ok(value.includes(`Session verification\n${masked}\n`));
+    assert.match(value, /\[truncated: showing/);
+    assert.ok(!value.includes(registered.slice(0, 8)));
+  };
+
+  const pending = controller.sendCommand(target, 'Runtime.evaluate');
+  emit({ tabId: 2 }, 'Page.javascriptDialogOpening', { type: 'alert', message, url: dialog.raw });
+  await assert.rejects(pending, (error) => {
+    const outcome = controller.dialogOutcome(error);
+    checkMessage(error.message);
+    checkMessage(outcome.detail);
+    assert.equal(outcome.url, dialog.safe);
+    return true;
+  });
+  const blocked = await controller.withSession(1, (sessionTarget) => controller.sendCommand(sessionTarget, 'Runtime.evaluate'));
+  assert.equal(blocked.reason, 'dialog_open');
+  checkMessage(blocked.detail);
+  assert.equal(blocked.url, dialog.safe);
+
+  const observed = controller.blockingDialogFields(target);
+  checkMessage(observed.dialogMessage);
+  assert.equal(observed.blockingDialog.url, dialog.safe);
+
+  controller.pendingDialog = { tabId: 2, type: 'alert', message, url: dialog.raw };
+  const observedRawDialog = controller.blockingDialogFields(target);
+  checkMessage(observedRawDialog.dialogMessage);
+  assert.equal(observedRawDialog.blockingDialog.url, dialog.safe);
 });
 
 test('unattributed OOPIF WebSockets remain in ordinary logs but not MCP observations', async (t) => {
@@ -646,6 +734,47 @@ test('attach rejected by another debugger is not recorded as an attached session
   });
   assert.equal(controller.session, null);
   assert.deepEqual(changes, []);
+});
+
+test('saved PDFs and files redact the tab URL before truncation', async (t) => {
+  const registered = 'vault-route-value-not-for-the-model-12345';
+  const prefix = `${'https://example.test/report/'.padEnd(149, 'x')}/`;
+  const rawURL = `${prefix}${registered}/end?status=private`;
+  const safeURL = `${prefix}{{secret:route}}/end`;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  globalThis.chrome = {
+    runtime: {},
+    tabs: { get: async () => ({ url: rawURL, title: 'Report' }) },
+    debugger: {
+      sendCommand: (_target, method, _params, callback) => callback(
+        method === 'Page.printToPDF' ? { stream: 'pdf' }
+          : method === 'IO.read' ? { data: '%PDF-1.7\n', eof: true } : {},
+      ),
+    },
+  };
+  globalThis.document = {
+    createElement: () => ({ click() {}, remove() {} }),
+    body: { appendChild() {} },
+  };
+  t.after(() => {
+    t.mock.timers.tick(10000);
+    globalThis.chrome = previousChrome;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+
+  const controller = new CdpController();
+  const target = { tabId: 42 };
+  controller.withSession = (_tabId, work) => work(target);
+  controller.secretVault = createSecretVault([{ name: 'route', value: registered }]);
+
+  const pdf = await controller.savePdf(target.tabId, { filename: 'report.pdf' });
+  assert.equal(pdf.detail, `unconfirmed report.pdf (1 page) ${safeURL}`);
+  const md = await controller.saveDownload(target.tabId, { filename: 'report.md', content: '# Report', format: 'md' });
+  assert.equal(md.detail, `unconfirmed report.md ${safeURL}`);
+  assert.equal(controller.downloadDetail(), `${pdf.detail}\n${md.detail}`);
 });
 
 test('savePdf closes a stream returned after the print command times out', async (t) => {
