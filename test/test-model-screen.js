@@ -61,12 +61,17 @@ test('screen frames are numbered by the session, never by the client step, and c
     session.dir = dir;
     session.proc = {};
     session.writeAgentDefinition();
-    session.exchange = async () => ({});
     const url = 'https://example.test/';
-    const frame = (text) => ({ mimeType: 'image/jpeg', data: Buffer.from(text).toString('base64') });
+    const frame = (text, mimeType = 'image/jpeg') => ({ mimeType, data: Buffer.from(text).toString('base64') });
+    const first = { step: '../../outside', url, history: [], screenshot: frame('one', 'image/png') };
+    session.exchange = async () => { throw new Error('write failed'); };
+    await assert.rejects(session.turn(first), /write failed/);
+    assert.equal(session.screenFrames, 0);
 
-    await session.turn({ step: '../../outside', url, history: [], screenshot: frame('one') });
-    const shot = frame('two');
+    session.exchange = async (_parts, _signal, onWritten) => { onWritten(); };
+    await session.turn(first);
+    assert.equal(session.screenFrames, 1);
+    const shot = frame('two', 'image/webp');
     await session.turn({ step: 2, url, history: [], screenshot: shot });
     await session.turn({ step: 2, url, history: [], previousError: 'retry', screenshot: shot });
     assert.equal(session.screenFrames, 2, 'a retried turn with the same frame is not counted again');
@@ -79,9 +84,9 @@ test('screen frames are numbered by the session, never by the client step, and c
     );
     const files = fs.readdirSync(dir).filter((name) => name.startsWith('screen-'));
     assert.equal(files.length, MODEL_SCREEN_MAX_FRAMES_PER_RUN);
-    assert.ok(files.every((name) => /^screen-\d+\.jpg$/.test(name)), `unexpected files: ${files}`);
-    assert.equal(fs.readFileSync(path.join(dir, 'screen-1.jpg')).toString(), 'one');
-    assert.equal(fs.readFileSync(path.join(dir, 'screen-2.jpg')).toString(), 'two');
+    assert.equal(fs.readFileSync(path.join(dir, 'screen-1.png')).toString(), 'one');
+    assert.equal(fs.readFileSync(path.join(dir, 'screen-2.webp')).toString(), 'two');
+    assert.equal(fs.readFileSync(path.join(dir, 'screen-3.jpg')).toString(), '3');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

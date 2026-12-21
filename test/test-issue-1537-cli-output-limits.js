@@ -319,11 +319,12 @@ test('agy receives a usable MCP schema with a large host list', async () => {
   const agyPath = writeFakeAgyScript(dir, `
     import { createInterface } from 'node:readline';
     const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);
-    const { action, url } = schema.properties;
+    const { action } = schema.properties;
+    const { pattern } = schema.then.properties.url;
     const input = createInterface({ input: process.stdin });
     input.once('line', (line) => {
       const ready = action.enum.includes('navigate') && !action.enum.includes('javascript')
-        && 'HTTP://example.com/'.match(url.pattern) && !'ftp://example.com/'.match(url.pattern)
+        && 'HTTP://example.com/'.match(pattern) && !'ftp://example.com/'.match(pattern)
         && line.includes(${JSON.stringify(hosts.join(', '))});
       console.log(JSON.stringify({
         event: 'result',
@@ -342,7 +343,7 @@ test('agy receives a usable MCP schema with a large host list', async () => {
       assert.ok(Buffer.byteLength(args[args.indexOf('--json-schema') + 1]) <= 32 * 1024);
       const smallSession = new AgySession({ agyPath, mcpAllowedHosts: ['example.com'] });
       const smallArgs = smallSession.args();
-      const { pattern } = JSON.parse(smallArgs[smallArgs.indexOf('--json-schema') + 1]).properties.url;
+      const { pattern } = JSON.parse(smallArgs[smallArgs.indexOf('--json-schema') + 1]).then.properties.url;
       assert.match('https://EXAMPLE.com/', new RegExp(pattern));
       assert.doesNotMatch('https://other.example/', new RegExp(pattern));
     } finally {

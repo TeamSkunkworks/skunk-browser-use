@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
 import { processTree } from '../scripts/measure-agy-session.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
 
 const script = fileURLToPath(new URL('../scripts/measure-agy-session.js', import.meta.url));
 
@@ -20,6 +21,26 @@ function runNode(args, options = {}) {
     });
   });
 }
+
+test('agy success and error both exclude the init wait from model time', async (t) => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  for (const success of [true, false]) {
+    now = 100;
+    const session = new AgySession({ agyPath: 'agy' });
+    session.sendTurn = async (_parts, _signal, onWritten) => {
+      onWritten();
+      session.initAt = 140;
+      now = 165;
+      return { result: success ? { structured_output: { action: 'done', message: 'ok' } } : { status: 'ERROR' }, event: 'result' };
+    };
+    if (success) {
+      assert.equal((await session.exchange([], null, null)).modelMs, 25);
+    } else {
+      await assert.rejects(session.exchange([], null, null), { code: 'MODEL_ERROR', modelMs: 25 });
+    }
+  }
+});
 
 describe('measure-agy-session CLI options', { concurrency: 3 }, () => {
   for (const option of ['--timeout-ms', '--settle-ms']) {

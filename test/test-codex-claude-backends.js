@@ -227,7 +227,8 @@ test('strict Codex schemas require every property for all scopes and MCP allowli
   const mcp = strictActionSchemaFor('browser', ['example.com']);
   assertStrictObject(mcp);
   assert.equal(mcp.properties.args, undefined);
-  assert.match(mcp.properties.url.anyOf[0].pattern, /^\^/);
+  assert.deepEqual(mcp.properties.url.type, ['string', 'null']);
+  assert.equal(mcp.properties.url.pattern, undefined);
   assert.deepEqual(mcp.properties.format.enum, ['tsv', 'json', null]);
   assert.deepEqual(strictPlanSchema().required, ['action', 'goalSummary', 'expectedHosts', 'estimatedSteps', 'reason']);
   assert.deepEqual(strictPlanSchema().properties.action.enum, ['plan']);

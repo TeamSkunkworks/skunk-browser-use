@@ -3,8 +3,8 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
-import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/backends/agy-client.js';
-import { normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
+import { actionSchemaFor, buildObservation, buildSessionPreamble, extractAndValidateAction } from '../bridge/backends/agy-client.js';
+import { mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 
 function deferred() {
@@ -343,7 +343,19 @@ test('MCP action guidance and schemas distinguish current-tab runs from allowlis
 
 test('MCP destination schema accepts HTTP(S) URLs only at exact allowlisted hosts', () => {
   const hosts = normalizeMcpAllowedHosts(['Example.com', '192.0.2.1', '[2001:db8::1]']);
-  const { pattern } = actionSchemaFor('browser', hosts).properties.url;
+  const schema = actionSchemaFor('browser', hosts);
+  const { pattern } = schema.then.properties.url;
+  assert.deepEqual(schema.if.properties.action.enum, ['navigate', 'new_tab']);
+  assert.equal(schema.properties.url.pattern, undefined);
+  assert.equal(schema.properties.actions.items.properties.url.pattern, undefined);
+  for (const allowedHosts of [hosts, []]) {
+    const wait = extractAndValidateAction({ action: 'wait', url: '/checkout' });
+    assert.equal(wait.url, '/checkout');
+    assert.equal(mcpGoalActionError(wait, { allowedHosts }), '');
+  }
+  for (const action of ['navigate', 'new_tab']) {
+    assert.equal(mcpGoalActionError({ action, url: '/checkout' }, { allowedHosts: hosts }), 'mcp_host_not_allowed');
+  }
   assert.equal(typeof pattern, 'string');
   const urlPattern = new RegExp(pattern);
   for (const url of [
