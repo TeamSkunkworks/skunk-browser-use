@@ -131,7 +131,7 @@ function requestRunStop(req) {
   }
   req.timer = setTimeout(() => {
     if (pending.get(id) === req) isolateMcpPanel(panel);
-  }, timeouts.run_stop || MCP_RUN_STOP_TIMEOUT_MS);
+  }, timeouts.run_stop || MCP_RUN_STOP_TIMEOUT_MS).unref();
 }
 
 export function dispatchMcpTool(name, args, { onProgress, signal } = {}) {
@@ -186,7 +186,7 @@ export function dispatchMcpTool(name, args, { onProgress, signal } = {}) {
         if (shouldIsolate) isolateMcpPanel(ws);
       }
       resolve({ ok: false, error: MCP_TIMEOUT_ERROR });
-    }, timeoutMs);
+    }, timeoutMs).unref();
     pending.set(id, req);
     if (execution) activeRun = req;
     if (!send(ws, { type: 'mcp_request', id, tool: name, args })) {

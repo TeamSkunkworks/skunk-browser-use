@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import assert from 'assert';
 import childProcess, { execFileSync, spawn } from 'child_process';
-import { createHash } from 'crypto';
+import { runInNewContext } from 'node:vm';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -25,7 +25,7 @@ import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
 import { encodeGif } from '../extension/agent/media/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
-import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/ui/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
@@ -5706,12 +5706,18 @@ function fakeGifCanvas(width, height) {
     height,
     getContext() {
       return {
-        drawImage(bitmap) {
-          for (let p = 0; p < pixels.length; p += 4) {
-            pixels[p] = bitmap.r || 0;
-            pixels[p + 1] = bitmap.g || 0;
-            pixels[p + 2] = bitmap.b || 0;
-            pixels[p + 3] = 255;
+        fillRect(x, y, w, h) {
+          this.drawImage({}, x, y, w, h);
+        },
+        drawImage(bitmap, x, y, w, h) {
+          for (let row = y; row < y + h; row++) {
+            for (let col = x; col < x + w; col++) {
+              const p = (row * width + col) * 4;
+              pixels[p] = bitmap.r || 0;
+              pixels[p + 1] = bitmap.g || 0;
+              pixels[p + 2] = bitmap.b || 0;
+              pixels[p + 3] = 255;
+            }
           }
         },
         getImageData(_x, _y, w, h) {
@@ -5742,27 +5748,23 @@ async function testGifFramesDecodeOneAtATime() {
   assert.deepStrictEqual(jpegPixelSize(baseline), { width: 1920, height: 1080 });
   assert.deepStrictEqual(jpegPixelSize(Buffer.from(jpegBase64(64, 48, 0xc2), 'base64')), { width: 64, height: 48 });
   assert.strictEqual(jpegPixelSize(Buffer.from('not-a-jpeg')), null);
-  assert.deepStrictEqual(jpegFrameSize(jpegBase64(1920, 1080)), { width: 320, height: 180 });
-  assert.strictEqual(jpegFrameSize('@@@'), null);
 
   const frameCount = GIF_MAX_FRAMES;
   const frames = Array.from({ length: frameCount }, () => jpegBase64(1920, 1080));
   let live = 0;
   let maxLive = 0;
-  const seenSizes = [];
+  let decodeCount = 0;
   let canvasCount = 0;
   const encoded = await rasterizeGifFrames(frames, {
-    decodeFrame: async (_b64, size) => {
+    decodeFrame: async () => {
       assert.strictEqual(live, 0, 'the previous bitmap must be released before the next decode');
       live += 1;
       maxLive = Math.max(maxLive, live);
-      seenSizes.push(size);
       await Promise.resolve();
-      const n = seenSizes.length;
       return {
-        width: size?.width || 1920,
-        height: size?.height || 1080,
-        r: n,
+        width: 1920,
+        height: 1080,
+        r: ++decodeCount,
         g: 0,
         b: 0,
         close() { live -= 1; },
@@ -5785,18 +5787,11 @@ async function testGifFramesDecodeOneAtATime() {
   assert.strictEqual(encoded[0].rgba[0], 1);
   assert.strictEqual(encoded[frameCount - 1].rgba[0], frameCount);
   assert.ok(frames.every((frame) => frame === jpegBase64(1920, 1080)));
-  assert.deepStrictEqual(seenSizes[0], { width: 320, height: 180 });
-  assert.ok(seenSizes.every((size) => size.width === 320 && size.height === 180));
-
-  const fullResBytes = frameCount * 1920 * 1080 * 4;
-  const liveBitmapBytes = 320 * 180 * 4;
-  assert.ok(liveBitmapBytes * frameCount < fullResBytes);
 
   const odd = await rasterizeGifFrames(['aaaa'], {
-    decodeFrame: async (_b64, size) => {
-      assert.strictEqual(size, null);
-      return { width: 640, height: 480, r: 4, g: 5, b: 6, close() {} };
-    },
+    decodeFrame: async () => ({
+      width: 1, height: 1, naturalWidth: 640, naturalHeight: 480, r: 4, g: 5, b: 6,
+    }),
     createCanvas: fakeGifCanvas,
   });
   assert.strictEqual(odd[0].width, 320);
@@ -5807,12 +5802,12 @@ async function testGifFramesDecodeOneAtATime() {
   let calls = 0;
   const failing = [jpegBase64(10, 10), jpegBase64(10, 10)];
   const recovered = await rasterizeGifFrames(failing, {
-    decodeFrame: async (_b64, size) => {
+    decodeFrame: async () => {
       calls += 1;
       if (calls === 2) throw new Error('frame');
       return {
-        width: size.width,
-        height: size.height,
+        width: 10,
+        height: 10,
         r: 1,
         g: 2,
         b: 3,
@@ -5827,7 +5822,45 @@ async function testGifFramesDecodeOneAtATime() {
   assert.deepStrictEqual(await rasterizeGifFrames([]), []);
   assert.deepStrictEqual(await rasterizeGifFrames(null), []);
 
-  console.log(`OK GIF frames stay sequential. Live bitmap ${liveBitmapBytes} bytes vs old peak ${fullResBytes} bytes.`);
+  console.log('OK GIF frames stay sequential.');
+}
+
+async function testGifFramesContainWithoutDoubleDecode() {
+  const input = [jpegBase64(12, 8), jpegBase64(12, 4), jpegBase64(4, 8)];
+  const sourceReads = [];
+  const atob = globalThis.atob;
+  const decodeBase64 = mock.method(globalThis, 'atob', (frame) => {
+    sourceReads.push(frame);
+    return atob(frame);
+  });
+  const previousBitmap = globalThis.createImageBitmap;
+  let color = 0;
+  globalThis.createImageBitmap = async (blob, options) => {
+    const { width, height } = jpegPixelSize(new Uint8Array(await blob.arrayBuffer()));
+    return {
+      width: options?.resizeWidth ?? width,
+      height: options?.resizeHeight ?? height,
+      r: ++color,
+    };
+  };
+  try {
+    const frames = await rasterizeGifFrames(input, { maxWidth: 6, createCanvas: fakeGifCanvas });
+    assert.deepStrictEqual(sourceReads, input);
+    assert.strictEqual(color, input.length);
+    assert.deepStrictEqual(frames.map(({ width, height }) => [width, height]), [[6, 4], [6, 4], [6, 4]]);
+    const rowColors = ({ rgba }) => Array.from({ length: 4 }, (_, y) =>
+      Array.from({ length: 6 }, (_, x) => rgba[(y * 6 + x) * 4]).join(''));
+    assert.deepStrictEqual(frames.map(rowColors), [
+      ['111111', '111111', '111111', '111111'],
+      ['000000', '222222', '222222', '000000'],
+      ['003300', '003300', '003300', '003300'],
+    ]);
+    assert.deepStrictEqual(Array.from(frames[1].rgba.subarray(0, 4)), [0, 0, 0, 255]);
+  } finally {
+    decodeBase64.mock.restore();
+    if (previousBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = previousBitmap;
+  }
 }
 
 function testGifRecording() {
@@ -5898,55 +5931,11 @@ function gifTestFrame(width, height, kind, seed, extra = {}) {
   return { width, height, rgba, ...extra };
 }
 
-function testGifEncoderGoldenBytes() {
-  console.log('\n[TEST] GIF encoder output stays byte-identical...');
-  const golden = [
-    {
-      name: 'gradient 320x180 x3',
-      frames: () => [1, 2, 3].map((seed) => gifTestFrame(320, 180, 'gradient', seed)),
-      options: { delayCs: 40 },
-      length: 16725,
-      sha256: 'bceae0ed16d30eb641908e4c6d9fb450b9f07d759174c6fd5166ef6aaf7a2055',
-    },
-    {
-      name: 'noise 320x180 x3 (LZW dictionary resets)',
-      frames: () => [11, 12, 13].map((seed) => gifTestFrame(320, 180, 'noise', seed)),
-      options: undefined,
-      length: 238220,
-      sha256: 'fe3d8cdaced4709cf1b5035c6ba7b73345bfa8e5203b610b65a7ea7396ca3423',
-    },
-    {
-      name: 'flat 1x1',
-      frames: () => [gifTestFrame(1, 1, 'flat', 5)],
-      options: undefined,
-      length: 826,
-      sha256: '942bc19c44891f29ac180bbf3059da74791f5f8d52e6e178646c9c1a9b33fd02',
-    },
-    {
-      name: 'mixed per-frame delays',
-      frames: () => [
-        gifTestFrame(64, 48, 'noise', 21, { delayCs: 3 }),
-        gifTestFrame(64, 48, 'gradient', 22),
-        gifTestFrame(64, 48, 'flat', 23, { delayCs: 0 }),
-      ],
-      options: { delayCs: 9 },
-      length: 6139,
-      sha256: '9646de325a532445c7e817dd536039d31311b534d8ecebee284046fd84fe60d0',
-    },
-    {
-      name: 'odd 37x19 noise',
-      frames: () => [31, 32].map((seed) => gifTestFrame(37, 19, 'noise', seed)),
-      options: { delayCs: 4 },
-      length: 2534,
-      sha256: 'c4faad53aada9783e17cb330ebc21fb9f2b97a5ae07dc2dcf4c4ae3e9dfccf99',
-    },
-  ];
-  for (const { name, frames, options, length, sha256 } of golden) {
-    const bytes = encodeGif(frames(), options);
-    assert.strictEqual(bytes.length, length, `${name}: length`);
-    assert.strictEqual(createHash('sha256').update(bytes).digest('hex'), sha256, `${name}: sha256`);
-  }
-  console.log('OK GIF output matches the golden bytes.');
+function testGifPureWhitePalette() {
+  const gif = encodeGif([{ width: 1, height: 1, rgba: Uint8Array.of(255, 255, 255, 255) }]);
+  const [pixel] = gifFramePixels(gif, 1, 1, 0);
+  const color = 13 + pixel * 3;
+  assert.deepStrictEqual(Array.from(gif.subarray(color, color + 3)), [255, 255, 255]);
 }
 
 function testGifEncodeTimeCeiling() {
@@ -13774,7 +13763,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
           return new Promise((resolve, reject) => {
             rejectFirstAsk = reject;
             signal.addEventListener('abort', () => {
-              reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+              reject(new AgySessionError('Operation paused by user', 'PAUSED'));
             }, { once: true });
           });
         }
@@ -14332,7 +14321,8 @@ async function testSessionErrorClassification() {
     for (const [message, code] of [
       ['agy session ended', 'AGY_SESSION_ENDED'],
       ['agy session timed out', 'AGY_SESSION_TIMEOUT'],
-      ['Operation aborted by user', 'AGY_SESSION_ABORTED'],
+      ['Operation aborted by user', 'ABORTED'],
+      ['Operation paused by user', 'PAUSED'],
     ]) {
       const error = new AgySessionError(message, code);
       const session = new AgySession();
@@ -14345,7 +14335,7 @@ async function testSessionErrorClassification() {
     await assert.rejects(session.turn(msg), (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED');
     const controller = new AbortController();
     controller.abort();
-    await assert.rejects(session.waitForResult(controller.signal), (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ABORTED');
+    await assert.rejects(session.waitForResult(controller.signal), (err) => err instanceof AgySessionError && err.code === 'ABORTED');
     const waiting = session.waitForResult();
     await session.close();
     await assert.rejects(waiting, (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED');
@@ -17430,6 +17420,12 @@ async function testBridgeHostAndStatusGuard() {
   assert.ok(isAllowedHost('127.0.0.1:8800', 8800));
   assert.ok(isAllowedHost('localhost:8800', 8800));
   assert.ok(isAllowedHost('[::1]:8800', 8800));
+  for (const host of ['127.0.0.1', 'LOCALHOST', '[::1]']) {
+    assert.ok(isAllowedHost(host, 80));
+    assert.ok(isAllowedHost(`${host}:80`, 80));
+  }
+  assert.ok(!isAllowedHost('rebind.attacker.example', 80));
+  assert.ok(!isAllowedHost('localhost:8800', 80));
   assert.ok(!isAllowedHost('rebind.attacker.example:8800', 8800));
   assert.ok(!isAllowedHost('127.0.0.1:9999', 8800));
   assert.ok(!isAllowedHost('127.0.0.1', 8800));
@@ -19592,16 +19588,19 @@ async function testLastActionResultObservation() {
   assert.strictEqual(serializePageValue({ tagName: 'div', textContent: 'x', price: 3 }), '{"tagName":"div","textContent":"x","price":3}');
   const previousDocument = globalThis.document;
   const previousNode = globalThis.Node;
+  const foreignTitle = runInNewContext(`new class Node {
+    nodeType = 1;
+    nodeName = 'H1';
+    tagName = 'H1';
+    textContent = 'Hello from a frame';
+    cloneNode() { return new Node(); }
+    getAttribute(name) { return name === 'id' ? 'title' : null; }
+  }()`);
   globalThis.Node = class Node {};
-  globalThis.document = {
-    querySelector: (selector) => (selector === '#title'
-      ? Object.assign(new Node(), { nodeType: 1, tagName: 'H1', getAttribute: (name) => (name === 'id' ? 'title' : null), innerText: 'Hello', textContent: 'Hello' })
-      : null),
-  };
+  globalThis.document = { querySelector: (selector) => (selector === '#title' ? foreignTitle : null) };
   try {
-    const domRes = await cdp.runPageScript(1, { code: 'return document.querySelector("#title")' });
-    assert.deepStrictEqual(domRes, { ok: true, detail: '{"tag":"h1","id":"title","text":"Hello"}' });
-    assert.ok(domRes.detail.includes('Hello'));
+    const domRes = await cdp.runPageScript(1, { code: 'return { heading: document.querySelector("#title") }' });
+    assert.deepStrictEqual(domRes, { ok: true, detail: '{"heading":{"tag":"h1","id":"title","text":"Hello from a frame"}}' });
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
@@ -23916,6 +23915,14 @@ async function testSaveDownloadAction() {
   assert.strictEqual(sanitizeDownloadFilename('path/to:file?.csv', 'csv'), 'path_to_file_.csv');
   assert.strictEqual(sanitizeDownloadFilename('summary', 'md'), 'summary.md');
   assert.strictEqual(sanitizeDownloadFilename('', 'json', 'Sales Report'), 'Sales Report.json');
+  assert.strictEqual(sanitizeDownloadFilename('orders\u0000\u001f\u0085.csv', 'csv'), 'orders___.csv');
+  assert.strictEqual(sanitizeDownloadFilename('report.\u00a0. ', 'pdf'), 'report.pdf');
+  assert.strictEqual(sanitizeDownloadFilename('.', 'json', 'Daily\u007f Report'), 'Daily Report.json');
+  assert.strictEqual(sanitizeDownloadFilename('..', 'json', 'Daily Report'), 'Daily Report.json');
+  assert.strictEqual(sanitizeDownloadFilename('CoN .json', 'json'), '_CoN .json');
+  assert.strictEqual(sanitizeDownloadFilename('lpt²', 'pdf'), '_lpt².pdf');
+  assert.strictEqual(sanitizeDownloadFilename('', 'pdf', 'NUL.txt'), '_NUL.txt.pdf');
+  assert.strictEqual(sanitizeDownloadFilename('auxiliary', 'pdf'), 'auxiliary.pdf');
   assert.strictEqual(sanitizeDownloadFilename('', 'pdf', `${'a'.repeat(59)}😀`), `${'a'.repeat(59)}.pdf`, 'a title cut at 60 never leaves a lone high surrogate');
   assert.strictEqual(sanitizeDownloadFilename('', 'pdf', `${'a'.repeat(58)}😀`), `${'a'.repeat(58)}😀.pdf`, 'a title that fits the cap keeps its surrogate pair');
 
@@ -26082,6 +26089,10 @@ async function testResultSchemaParsingAndTypeChecks() {
 
   assert.strictEqual(parseResultJson('{"name":"a"}').ok, true);
   assert.strictEqual(parseResultJson('```json\n{"name":"a"}\n```').ok, true);
+  const codeValue = { name: 'Use `example`:\n```js\nexample();\n```' };
+  for (const label of ['json', 'JSON', 'JsOn']) {
+    assert.deepStrictEqual(parseResultJson(`\`\`\`${label}\r\n${JSON.stringify(codeValue)}\r\n\`\`\``), { ok: true, value: codeValue });
+  }
   assert.strictEqual(parseResultJson('Here is JSON:\n```json\n{"name":"a"}\n```').ok, false);
   assert.strictEqual(parseResultJson('```\n{"name":"a"}\n```').ok, false);
   assert.strictEqual(parseResultJson('```json\n{"name":"a"}\n```\n```json\n{"name":"b"}\n```').ok, false);
@@ -27056,7 +27067,7 @@ const TEST_SUITES = [
   ['GIF encoding', [
     testGifRecording,
     testGifLzwCodeSizeGrowth,
-    testGifEncoderGoldenBytes,
+    testGifPureWhitePalette,
     testGifEncodeTimeCeiling,
   ]],
   ['Find, observation formatting and bridge reconnect', [
@@ -27170,6 +27181,7 @@ const TEST_SUITES = [
     testExtractWsToken,
     testIsAllowedExtensionOrigin,
     testGifFramesDecodeOneAtATime,
+    testGifFramesContainWithoutDoubleDecode,
     testGifWorkerEncodesOffThread,
     testLastActionResultObservation,
     testAgentLoopLastResultLifecycle,

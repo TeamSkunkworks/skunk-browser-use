@@ -281,20 +281,18 @@ export function dropAimSource() {
 }
 
 export function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(139, 92, 246, 0.6)', durationMs = 600) {
-  const boxCss = boxShadow ? `el.style.boxShadow = ${JSON.stringify(boxShadow)};` : '';
+  const style = { outline: `3px solid ${outlineColor}`, ...(boxShadow ? { boxShadow } : {}) };
   return `
     function highlight(el) {
       if (!el) return;
       const key = Symbol.for('agy.highlight');
-      const saved = el[key] || (el[key] = { outline: el.style.outline, boxShadow: el.style.boxShadow });
-      clearTimeout(saved.timer);
-      el.style.outline = '3px solid ${outlineColor}';
-      ${boxCss}
-      saved.timer = setTimeout(() => {
-        el.style.outline = saved.outline;
-        el.style.boxShadow = saved.boxShadow;
-        delete el[key];
-      }, ${durationMs});
+      el[key]?.cancel();
+      const style = ${JSON.stringify(style)};
+      const animation = el.animate([style, style], ${durationMs});
+      el[key] = animation;
+      animation.onfinish = () => {
+        if (el[key] === animation) delete el[key];
+      };
     }
   `;
 }

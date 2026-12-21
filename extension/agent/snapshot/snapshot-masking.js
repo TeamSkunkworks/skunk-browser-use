@@ -285,45 +285,25 @@ function svgTitle(node) {
   return node?.localName === 'title' && node?.namespaceURI === 'http://www.w3.org/2000/svg';
 }
 
-export function computedStyleOf(node) {
-  const cache = computedStyleOf.cache || (computedStyleOf.cache = new WeakMap());
-  if (cache.has(node)) return cache.get(node);
-  let style = null;
+export function computedStyleOf(node, pseudo) {
   try {
-    if (typeof getComputedStyle === 'function') style = getComputedStyle(node);
-    else {
-      const win = node?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
-      if (win && typeof win.getComputedStyle === 'function') style = win.getComputedStyle(node);
-    }
+    const win = node?.ownerDocument?.defaultView;
+    if (typeof win?.getComputedStyle === 'function') return win.getComputedStyle(node, pseudo);
+    if (typeof getComputedStyle === 'function') return getComputedStyle(node, pseudo);
   } catch {}
-  if (node && typeof node === 'object') cache.set(node, style);
-  return style;
+  return null;
 }
 
 function pseudoTextOf(node, pseudo) {
-  const cache = pseudoTextOf.cache || (pseudoTextOf.cache = new WeakMap());
-  let entry = node && typeof node === 'object' ? cache.get(node) : null;
-  if (entry && pseudo in entry) return entry[pseudo];
-  let text = '';
-  try {
-    const win = node?.ownerDocument?.defaultView;
-    const style = win?.getComputedStyle(node, pseudo);
-    if (style && style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility)) {
-      const match = /^(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/.exec(style.content);
-      if (match) {
-        text = asText((match[1] ?? match[2]).replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
-          if (!hex) return char;
-          const code = parseInt(hex, 16);
-          return String.fromCodePoint(code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
-        }));
-      }
-    }
-  } catch {}
-  if (node && typeof node === 'object') {
-    if (!entry) cache.set(node, (entry = { __proto__: null }));
-    entry[pseudo] = text;
-  }
-  return text;
+  const style = computedStyleOf(node, pseudo);
+  if (!style || style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility)) return '';
+  const match = /^(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/.exec(style.content);
+  if (!match) return '';
+  return asText((match[1] ?? match[2]).replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
+    if (!hex) return char;
+    const code = parseInt(hex, 16);
+    return String.fromCodePoint(code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
+  }));
 }
 
 export function hiddenElement(node) {

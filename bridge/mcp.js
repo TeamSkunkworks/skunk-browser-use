@@ -8,6 +8,8 @@ import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
 import { rpcError } from '../extension/mcp/mcp-shared.js';
 
 const CONNECT_TIMEOUT_MS = 5000;
+const RPC_RESPONSE_LIMIT = 4 * 1024 * 1024;
+const RPC_RESPONSE_LIMIT_ERROR = '브리지 응답이 크기 상한을 초과했습니다.';
 const STDIO_WRITE_MAX_STALLS = 100;
 export const STDIO_BODY_LIMIT = 65536;
 export const STDIO_HEADER_LIMIT = 8192;
@@ -417,6 +419,7 @@ export function postRpc(token, message, onNotification = () => {}, {
           }
           res.setEncoding('utf8');
           let buffer = '';
+          let bufferedBytes = 0;
           let response = null;
           let malformed = false;
           const token = message.params?._meta?.progressToken;
@@ -435,11 +438,17 @@ export function postRpc(token, message, onNotification = () => {}, {
           };
           res.on('data', (chunk) => {
             buffer += chunk;
+            bufferedBytes += Buffer.byteLength(chunk);
             let match;
             while ((match = /\r?\n\r?\n/.exec(buffer))) {
-              consume(buffer.slice(0, match.index));
+              const event = buffer.slice(0, match.index);
+              const frameBytes = Buffer.byteLength(event) + match[0].length;
+              if (frameBytes > RPC_RESPONSE_LIMIT) return expire(RPC_RESPONSE_LIMIT_ERROR);
+              consume(event);
               buffer = buffer.slice(match.index + match[0].length);
+              bufferedBytes -= frameBytes;
             }
+            if (bufferedBytes > RPC_RESPONSE_LIMIT) expire(RPC_RESPONSE_LIMIT_ERROR);
           });
           res.on('end', () => {
             if (buffer.trim()) consume(buffer);
@@ -448,9 +457,14 @@ export function postRpc(token, message, onNotification = () => {}, {
           });
         } else {
           const chunks = [];
-          res.on('data', (chunk) => chunks.push(chunk));
+          let bytes = 0;
+          res.on('data', (chunk) => {
+            if (chunk.length > RPC_RESPONSE_LIMIT - bytes) return expire(RPC_RESPONSE_LIMIT_ERROR);
+            bytes += chunk.length;
+            chunks.push(chunk);
+          });
           res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
+            const text = Buffer.concat(chunks, bytes).toString('utf8');
             if (!text.trim()) {
               finish(respond ? rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.') : null);
               return;

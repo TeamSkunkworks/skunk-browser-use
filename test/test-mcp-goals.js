@@ -388,6 +388,17 @@ test('MCP action guidance and schemas distinguish current-tab runs from allowlis
   assert.ok(actionSchemaFor('browser').properties.actions.items.properties.action.enum.includes('upload'));
 });
 
+test('MCP schemas omit local writes and shell arguments even in full scope', () => {
+  for (const hosts of [[], ['example.com']]) {
+    const { properties } = actionSchemaFor('full', hosts);
+    for (const fields of [properties, properties.actions.items.properties]) {
+      for (const key of ['content', 'command', 'cwd']) assert.equal(fields[key], undefined, key);
+    }
+  }
+  const { properties } = actionSchemaFor('full');
+  for (const key of ['content', 'command', 'cwd']) assert.equal(properties[key].type, 'string', key);
+});
+
 test('MCP destination schema accepts HTTP(S) URLs only at exact allowlisted hosts', () => {
   const hosts = normalizeMcpAllowedHosts(['Example.com', '192.0.2.1', '[2001:db8::1]']);
   const schema = actionSchemaFor('browser', hosts);

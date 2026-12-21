@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/backends/agy-session.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
@@ -47,8 +48,8 @@ test('paused agy query discards late action but attributes 40 then 30 tokens on 
 
   const pauseCtrl = new AbortController();
   const pausedPromise = session.sendTurn([{ kind: 'message', text: 'paused' }], pauseCtrl.signal);
-  pauseCtrl.abort('pause');
-  await assert.rejects(pausedPromise, { code: 'AGY_SESSION_ABORTED' });
+  pauseCtrl.abort(PAUSE_ABORT_REASON);
+  await assert.rejects(pausedPromise, { code: 'PAUSED' });
 
   session.consumeLine(resultLine(140, { type: 'click', index: 99 }));
   assert.equal(lateUsages.length, 1);
@@ -72,8 +73,8 @@ test('paused agy query resolves abort immediately without late usage and attribu
 
   const pauseCtrl = new AbortController();
   const pausedPromise = session.sendTurn([{ kind: 'message', text: 'paused' }], pauseCtrl.signal);
-  pauseCtrl.abort('pause');
-  await assert.rejects(pausedPromise, { code: 'AGY_SESSION_ABORTED' });
+  pauseCtrl.abort(PAUSE_ABORT_REASON);
+  await assert.rejects(pausedPromise, { code: 'PAUSED' });
   assert.equal(lateUsages.length, 0);
 
   session.runId = 'run-other';
@@ -234,7 +235,7 @@ test('aborted sendTurn invokes pre-registered onDiscardedUsage even when discard
     null,
     { runId: 'run-delayed', step: 3 },
   );
-  pauseCtrl.abort('pause');
+  pauseCtrl.abort(PAUSE_ABORT_REASON);
 
   session.consumeLine(resultLine(45, { type: 'click', index: 5 }));
   assert.equal(lateUsages.length, 1);
@@ -243,7 +244,7 @@ test('aborted sendTurn invokes pre-registered onDiscardedUsage even when discard
   assert.equal(lateUsages[0].step, 3);
 
   finishWrite?.();
-  await assert.rejects(pausedPromise, { code: 'AGY_SESSION_ABORTED' });
+  await assert.rejects(pausedPromise, { code: 'PAUSED' });
 });
 
 test('AgentLoop.recordLateUsage attributes late usage to original step even when next step is active', () => {
@@ -427,8 +428,8 @@ test('AgySession.ask preserves client queryId separately from server requestId f
     { revives: 1 },
   );
   await new Promise((r) => setTimeout(r, 0));
-  ac.abort('paused');
-  await assert.rejects(askPromise, { code: 'AGY_SESSION_ABORTED' });
+  ac.abort(PAUSE_ABORT_REASON);
+  await assert.rejects(askPromise, { code: 'PAUSED' });
 
   session.consumeLine(resultLine(45, { type: 'done', message: 'ok' }));
 

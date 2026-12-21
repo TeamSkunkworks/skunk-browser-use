@@ -405,6 +405,35 @@ test('support log computes and caches versions only when preparing its first ent
   assert.deepEqual(second.versions, first.versions);
 });
 
+test('support log remains usable with unavailable revisions and an unsafe kind', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-missing-versions-'));
+  const file = path.join(dir, 'support.jsonl');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import crypto from 'node:crypto';
+
+    const createHash = crypto.createHash;
+    crypto.createHash = () => { throw new Error('revision unavailable'); };
+    const { devLog, effectiveDevLogFilePath, flushDevLog } = await import(
+      ${JSON.stringify(new URL('../bridge/core/dev-log.js', import.meta.url).href)}
+    );
+    const file = ${JSON.stringify(file)};
+    const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+    devLog({ kind: 'untrusted kind with private content', toConsole: false }, '', undefined, env);
+    crypto.createHash = createHash;
+    await flushDevLog();
+    assert.equal(effectiveDevLogFilePath(env, { warn: false }), file);
+    devLog({ kind: 'action', toConsole: false }, '', undefined, env);
+    await flushDevLog();
+  `], { encoding: 'utf8', timeout: 4000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(entries.map((entry) => entry.kind), ['log', 'action']);
+  for (const { versions } of entries) assert.deepEqual(Object.keys(versions).sort(), ['contract', 'node']);
+});
+
 test('support log preparation failure does not report a drop on the next drain', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-prepare-'));
   const file = path.join(dir, 'dev.jsonl');
@@ -518,6 +547,13 @@ test('support log drains in order after slow rotation and reports dropped lines'
   const releaseRotation = Promise.withResolvers();
   const rename = fs.promises.rename;
   const warnings = t.mock.method(console, 'warn', () => {});
+  const byteLength = Buffer.byteLength;
+  t.mock.method(Buffer, 'byteLength', (value, encoding) => {
+    const bytes = byteLength(value, encoding);
+    return typeof value === 'string' && value.includes('"kind":"oversized.fixture"')
+      ? bytes + 4 * 1024 * 1024
+      : bytes;
+  });
   t.mock.method(fs.promises, 'rename', async (...args) => {
     rotationStarted.resolve();
     await releaseRotation.promise;
@@ -525,8 +561,7 @@ test('support log drains in order after slow rotation and reports dropped lines'
   });
   resetDevLog();
   try {
-    const oversizedKind = 'x'.repeat(4 * 1024 * 1024);
-    const logOversized = () => devLog({ kind: oversizedKind, toConsole: false }, '', undefined, env);
+    const logOversized = () => devLog({ kind: 'oversized.fixture', toConsole: false }, '', undefined, env);
     logOversized();
     assert.equal(warnings.mock.calls[0]?.arguments[0], '[Bridge][dev] Dropped 1 support log line (write queue byte limit)');
     log(0, '100000', unreadBody);

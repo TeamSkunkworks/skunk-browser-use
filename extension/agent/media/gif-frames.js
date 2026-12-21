@@ -59,16 +59,6 @@ export function jpegPixelSize(bytes) {
   return null;
 }
 
-export function jpegFrameSize(b64, maxWidth = GIF_MAX_WIDTH) {
-  try {
-    const natural = jpegPixelSize(bytesFromBase64(b64));
-    if (!natural) return null;
-    return gifFrameSize(natural.width, natural.height, maxWidth);
-  } catch {
-    return null;
-  }
-}
-
 export function releaseBitmap(bitmap) {
   if (!bitmap) return;
   if (typeof bitmap.close === 'function') {
@@ -87,13 +77,14 @@ function loadDataImage(src) {
   });
 }
 
-export async function decodeGifFrame(b64, size) {
+export async function decodeGifFrame(b64, maxWidth = GIF_MAX_WIDTH) {
   if (typeof createImageBitmap === 'function') {
-    const blob = new Blob([bytesFromBase64(b64)], { type: 'image/jpeg' });
-    const options = gifBitmapOptions(size);
-    if (!options) return createImageBitmap(blob);
+    const bytes = bytesFromBase64(b64);
+    const blob = new Blob([bytes], { type: 'image/jpeg' });
+    const natural = jpegPixelSize(bytes);
+    if (!natural || natural.width <= maxWidth) return createImageBitmap(blob);
     try {
-      return await createImageBitmap(blob, options);
+      return await createImageBitmap(blob, gifBitmapOptions(gifFrameSize(natural.width, natural.height, maxWidth)));
     } catch {
       return createImageBitmap(blob);
     }
@@ -120,21 +111,29 @@ export async function rasterizeGifFrames(frames, {
   let ctx = null;
   const encoded = [];
   for (const b64 of frames) {
-    const frameSize = size ?? jpegFrameSize(b64, maxWidth);
     let bitmap;
     try {
-      bitmap = await decodeFrame(b64, frameSize);
+      bitmap = await decodeFrame(b64, maxWidth);
     } catch {
       continue;
     }
     try {
-      size ??= frameSize ?? gifFrameSize(bitmap.width, bitmap.height, maxWidth);
+      const sourceWidth = bitmap.naturalWidth || bitmap.width;
+      const sourceHeight = bitmap.naturalHeight || bitmap.height;
+      size ??= gifFrameSize(sourceWidth, sourceHeight, maxWidth);
       if (!ctx) {
         const canvas = createCanvas(size.width, size.height);
         ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) throw new Error('frame');
       }
-      ctx.drawImage(bitmap, 0, 0, size.width, size.height);
+      const scale = Math.min(size.width / sourceWidth, size.height / sourceHeight);
+      const width = Math.max(1, Math.round(sourceWidth * scale));
+      const height = Math.max(1, Math.round(sourceHeight * scale));
+      if (width !== size.width || height !== size.height) {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, size.width, size.height);
+      }
+      ctx.drawImage(bitmap, Math.floor((size.width - width) / 2), Math.floor((size.height - height) / 2), width, height);
       encoded.push({
         width: size.width,
         height: size.height,

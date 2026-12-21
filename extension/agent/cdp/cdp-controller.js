@@ -4267,7 +4267,7 @@ export class CdpController extends CdpSessionManager {
       const stopping = [];
       for (const watch of watches.values()) {
         if (watch.cleanup) {
-          stopping.push(this.evaluate(watch.target, stop, { timeoutMs: Math.max(1, remaining) }).catch(logIgnored));
+          stopping.push(this.evaluate(watch.target, stop, { timeoutMs: remaining > 0 ? remaining : 250 }).catch(logIgnored));
         }
       }
       if (remaining > 0 && stopping.length) await Promise.all(stopping);

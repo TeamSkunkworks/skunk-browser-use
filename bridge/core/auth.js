@@ -403,7 +403,7 @@ export function extractWsToken(req) {
 export function isAllowedHost(hostHeader, port) {
   if (typeof hostHeader !== 'string' || !hostHeader) return false;
   const host = hostHeader.toLowerCase();
-  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${port}`);
+  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${port}` || (port === 80 && host === name));
 }
 
 export function isLoopbackAddress(remoteAddr) {

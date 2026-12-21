@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { listWindowsProcesses } from '../bridge/backends/agy-client.js';
@@ -171,6 +175,50 @@ function installWindowsSpawn(t) {
     },
   };
 }
+
+test('Windows shell uses SystemRoot PowerShell and never overwrites an existing temp script', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const previousRoot = process.env.SystemRoot;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-script-test-'));
+  const script = path.join(dir, 'local-shell-script-id.ps1');
+  const invocation = Promise.withResolvers();
+  t.mock.method(os, 'tmpdir', () => dir);
+  t.mock.method(crypto, 'randomUUID', () => 'script-id');
+  const spawn = t.mock.method(childProcess, 'spawn', (executable) => {
+    const child = fakeProc(PARENT_PID);
+    invocation.resolve({ executable, child });
+    return child;
+  });
+  syncBuiltinESMExports();
+  process.env.SystemRoot = 'R:\\System Windows';
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform);
+    if (previousRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = previousRoot;
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const action = { action: 'shell', command: 'echo test' };
+  fs.writeFileSync(script, 'existing script');
+  await assert.rejects(runLocalAction(action, { scope: 'full' }), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(script, 'utf8'), 'existing script');
+  assert.equal(spawn.mock.callCount(), 0);
+
+  fs.unlinkSync(script);
+  const pending = runLocalAction(action, { scope: 'full' });
+  const { executable, child } = await invocation.promise;
+  try {
+    assert.equal(executable, 'R:\\System Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    if (platform.value !== 'win32') assert.equal(fs.statSync(script).mode & 0o777, 0o600);
+    assert.match(fs.readFileSync(script, 'utf8'), /^\ufeffecho test/);
+  } finally {
+    child.emit('close', 0, null);
+    await pending;
+  }
+  assert.equal(fs.existsSync(script), false);
+});
 
 test('cancelling a shell whose spawn failed closes its pipes without signalling a missing PID', async (t) => {
   const controller = new AbortController();

@@ -420,6 +420,44 @@ test('Codex status and isolated execution use the selected auth store and keyrin
   }
 });
 
+test('Codex on Windows uses case-insensitive CODEX_HOME and prefers USERPROFILE over the shell home', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+
+  const root = await mkdtemp(path.join(cwd, 'codex-windows-home-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const home = path.join(root, 'shell-home');
+  const override = path.join(root, 'explicit-home');
+  for (const [dir, store] of [
+    [path.join(profile, '.codex'), 'keyring'],
+    [path.join(home, '.codex'), 'file'],
+    [override, 'ephemeral'],
+  ]) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'config.toml'), `cli_auth_credentials_store = "${store}"\n`);
+  }
+
+  for (const [env, store] of [
+    [{ hOmE: home, UserProfile: profile }, 'keyring'],
+    [{ hOmE: home, UserProfile: profile, codex_home: override }, 'ephemeral'],
+  ]) {
+    const cli = fakeCli([
+      { stderr: 'Logged in' }, codexExecHelp, codexResumeHelp, codexCatalogProbe(), codexTurn('Configured'),
+    ], env);
+    assert.equal((await codexBackend.checkStatus({ cli })).loggedIn, true);
+    const transport = codexBackend.createTransport({ cli, cwd });
+    try {
+      await transport.request('Use the configured login');
+      assert.ok(cli.calls[0].args.includes(`cli_auth_credentials_store="${store}"`));
+      assert.ok(cli.calls[4].args.includes(`cli_auth_credentials_store="${store}"`));
+    } finally {
+      await transport.close();
+    }
+  }
+});
+
 test('Codex rejects images outside its session directory before launching the CLI', async () => {
   const cli = fakeCli([codexTurn('Attached')]);
   const sessionDir = path.join(cwd, 'codex-session');
@@ -1019,6 +1057,19 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   const dir = await mkdtemp(path.join(cwd, 'test-claude-backend-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a16cAAAAASUVORK5CYII=';
+  const action = { action: 'done', message: 'Looked up the result', reason: 'Finished' };
+  const plan = { action: 'plan', goalSummary: 'Read the page', expectedHosts: ['example.com'], estimatedSteps: 2, reason: 'Read only' };
+  const toolCall = { type: 'tool_use', name: 'StructuredOutput', id: 'toolu_output', input: action };
+  const resumedTurn = claudeTurn({
+    result: '', structured_output: action,
+    usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 60, output_tokens: 2 },
+    modelUsage: { 'claude-sonnet': { inputTokens: 11, outputTokens: 14 } },
+  }, [
+    { type: 'stream_event', event: { type: 'content_block_start', content_block: { ...toolCall, input: {} } } },
+    { type: 'assistant', message: { content: [toolCall] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: toolCall.id, content: 'Structured output provided successfully' }] } },
+  ]);
+  resumedTurn.events[0].tools = ['StructuredOutput'];
   const cli = fakeCli([
     claudeTurn({ result: '{"action":"snapshot"}', usage: {
       input_tokens: 7, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 12,
@@ -1028,16 +1079,16 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
         { type: 'thinking', thinking: 'Find a browser action.', signature: 'opaque' },
       ], usage: { input_tokens: 7, output_tokens: 1 } } },
     ]),
-    claudeTurn({
-      result: '', structured_output: { action: 'done' },
-      usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 60, output_tokens: 2 },
-      modelUsage: { 'claude-sonnet': { inputTokens: 11, outputTokens: 14 } },
-    }),
+    resumedTurn,
+    claudeTurn({ result: '', structured_output: plan }),
   ], {
     CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key', agy_bridge_token: 'fake-bridge-token',
     CODEX_API_KEY: 'other-provider-key', UNRELATED_SECRET: 'private',
   });
-  const transport = claudeBackend.createTransport({ cli, cwd: dir, model: 'sonnet', effort: 'high' });
+  const transport = claudeBackend.createTransport({
+    cli, cwd: dir, model: 'sonnet', effort: 'high', scope: 'browser', mcpAllowedHosts: ['example.com'],
+  });
+  t.after(() => transport.close());
   let activity = 0;
   const first = await transport.request(PROMPT, { images: [{ mimeType: 'image/png', data: image }], onActivity() { activity += 1; } });
   assert.equal(claudeBackend.supportsImages, true);
@@ -1046,9 +1097,17 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   assert.deepEqual(first.usage, { inputTokens: 7, uncachedInputTokens: 7, cacheReadTokens: 30, outputTokens: 12, cacheWriteTokens: 20, totalInputTokens: 57, totalTokens: 69 });
   assert.equal(activity, 4);
   const second = await transport.request('Continue');
-  assert.deepEqual(second.structuredOutput, { action: 'done' });
+  assert.deepEqual(second.structuredOutput, action);
   assert.deepEqual(second.usage, { inputTokens: 4, uncachedInputTokens: 4, cacheReadTokens: 60, outputTokens: 2, cacheWriteTokens: 0, totalInputTokens: 64, totalTokens: 66 });
-  const [initial, resumed] = cli.calls;
+  const preview = await transport.request('Plan', { planOnly: true });
+  assert.deepEqual(preview.structuredOutput, plan);
+  const [initial, resumed, previewCall] = cli.calls;
+  const actionSchema = valueAfter(initial.args, '--json-schema');
+  const { properties } = JSON.parse(actionSchema);
+  assert.ok(properties.action.enum.includes('snapshot'));
+  assert.ok(!properties.action.enum.includes('call_tool'));
+  assert.equal(valueAfter(resumed.args, '--json-schema'), actionSchema);
+  assert.deepEqual(JSON.parse(valueAfter(previewCall.args, '--json-schema')), strictPlanSchema());
   const input = JSON.parse(initial.input);
   assert.equal(input.type, 'user');
   assert.equal(input.message.role, 'user');
@@ -1088,7 +1147,7 @@ test('Claude sessions attach images and model frames without writing image files
   t.after(() => session.close());
   await session.start();
   const canceled = AbortSignal.abort();
-  await assert.rejects(session.ask({ ...page, screenshot }, canceled), { code: 'AGY_SESSION_ABORTED' });
+  await assert.rejects(session.ask({ ...page, screenshot }, canceled), { code: 'ABORTED' });
   await assert.rejects(session.ask({
     ...page, screenshot: { ...screenshot, data: 'AAAA'.repeat(Math.floor(MODEL_SCREEN_MAX_BYTES / 3) + 1) },
   }), { code: 'AGY_SCREEN_TOO_LARGE' });
@@ -1137,6 +1196,12 @@ test('Claude rejects unverified sessions and tool events without resuming the af
     ['external plugin', [{ ...init, plugins: [{ path: path.join(cwd, 'external'), source: 'external@marketplace' }] }, result], /external plugins/],
     ['assistant tool use', [init, { type: 'assistant', message: { content: [{ type: 'tool_use' }] } }, result], /emitted a tool event/],
     ['user tool result', [init, { type: 'user', message: { content: [{ type: 'tool_result' }] } }, result], /emitted a tool event/],
+    ['unknown structured output result', [
+      { ...init, tools: ['StructuredOutput'] },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', id: 'toolu_output' }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_unknown' }] } },
+      result,
+    ], /emitted a tool event/],
     ['streaming tool use', [init, { type: 'stream_event', event: {
       type: 'content_block_start', content_block: { type: 'tool_use' },
     } }, result], /emitted a tool event/],

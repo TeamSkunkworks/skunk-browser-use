@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import {
   assertLocalLookupPath,
@@ -26,6 +28,27 @@ function mockFilesystem(t, entries) {
     return link;
   });
 }
+
+test('Windows drive detection invokes PowerShell from SystemRoot', async (t) => {
+  const previousRoot = process.env.SystemRoot;
+  process.env.SystemRoot = 'R:\\System Windows';
+  const calls = [];
+  const execFile = childProcess.execFile;
+  childProcess.execFile = (file, args, options, callback) => {
+    calls.push(file);
+    callback(null, { stdout: 'C:3\n' });
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    if (previousRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = previousRoot;
+    childProcess.execFile = execFile;
+    syncBuiltinESMExports();
+  });
+  const { readDriveType } = await import('../bridge/local/remote-share.js?test-systemroot');
+  assert.equal(await readDriveType('C'), 3);
+  assert.deepEqual(calls, ['R:\\System Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe']);
+});
 
 test('POSIX accepts local directory link chains through a macOS-style /tmp alias', async (t) => {
   mockFilesystem(t, [

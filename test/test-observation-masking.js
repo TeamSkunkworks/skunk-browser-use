@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { frameTextBlock, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
+import { runInNewContext } from 'node:vm';
+import { frameTextBlock, labelHelpersSource, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 import { findChrome, startChrome } from './observation-chrome.js';
 
@@ -137,6 +138,36 @@ test('Chrome startup timeout removes the temporary profile', async (t) => {
     /Chrome did not expose a DevTools port/,
   );
   assert.deepEqual(fs.readdirSync(profileRoot), []);
+});
+
+test('snapshot visibility and pseudo-element names use fresh styles from the node document', () => {
+  let display = 'inline-block';
+  let content = 'Current name';
+  const button = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    childNodes: [],
+    getAttribute: () => null,
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle(_node, pseudo) {
+          if (pseudo) return { display: 'inline', content: pseudo === '::before' ? JSON.stringify(content) : 'none' };
+          return { display };
+        },
+      },
+    },
+  };
+  const { hiddenElement, accessibleName } = runInNewContext(`${labelHelpersSource()}\n({ hiddenElement, accessibleName })`, {
+    getComputedStyle: () => ({ display: 'none', visibility: 'hidden' }),
+  });
+  assert.equal(hiddenElement(button), false);
+  assert.equal(accessibleName(button), 'Current name');
+  display = 'none';
+  assert.equal(hiddenElement(button), true);
+  display = 'inline-block';
+  content = 'Updated name';
+  assert.equal(hiddenElement(button), false);
+  assert.equal(accessibleName(button), 'Updated name');
 });
 
 test('sensitiveFieldFlags masks Korean/Japanese password labels and skips encryption labels', () => {

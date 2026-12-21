@@ -752,12 +752,13 @@ function copyLabel(entry, key, value) {
 }
 
 function supportEntry(base, context, body, usageUnit) {
-  versions ??= {
-    bridge: bridgeRevision(),
-    contract: MESSAGE_CONTRACT_ID,
-    extensionSource: extensionSourceRevision(),
-    node: process.version,
-  };
+  if (!versions) {
+    versions = { contract: MESSAGE_CONTRACT_ID, node: process.version };
+    const bridge = bridgeRevision();
+    if (bridge !== null) versions.bridge = bridge;
+    const extensionSource = extensionSourceRevision();
+    if (extensionSource !== null) versions.extensionSource = extensionSource;
+  }
   const entry = {
     ...base,
     versions,
@@ -1481,7 +1482,7 @@ function formatTitleFromContext(context) {
     case 'error':
       return `step ${context.aborted ? 'aborted' : 'failed'} (step ${step})`;
     default:
-      return context.kind || 'log';
+      return supportLabel(context.kind) ?? 'log';
   }
 }
 
@@ -1525,7 +1526,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
 
   if (!configuredSupportPath && !rawPath) return;
 
-  const kind = context.kind || inferKind(title);
+  const kind = supportLabel(context.kind || inferKind(title)) ?? 'log';
   const base = {
     ts: new Date().toISOString(),
     runId: supportId(context.runId),

@@ -28,8 +28,8 @@ function palette256() {
     const ri = (i >> 5) & 7;
     const gi = (i >> 2) & 7;
     const bi = i & 3;
-    pal[i * 3] = ri * 36;
-    pal[i * 3 + 1] = gi * 36;
+    pal[i * 3] = Math.round(ri * 255 / 7);
+    pal[i * 3 + 1] = Math.round(gi * 255 / 7);
     pal[i * 3 + 2] = bi * 85;
   }
   return pal;

@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, cleanupStaleDirs, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
-import { checkAgyStatus, extractAndValidateAction, findAgyPath, parseAvailableModels, parseStreamLine } from '../bridge/backends/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, findAgyPath, parseAvailableModels, parseStreamLine, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from '../bridge/backends/agy-client.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
@@ -210,6 +210,74 @@ test('invalidating agent status discards the queued refresh from the old entry',
   assert.equal((await getAgentStatus('codex')).loggedIn, true);
   assert.equal(check.mock.callCount(), 2);
 });
+
+test('external status serves a stale login while one refresh runs, and force waits for a new probe', async (t) => {
+  invalidateAgentStatus('codex');
+  const background = Promise.withResolvers();
+  const forcedProbe = Promise.withResolvers();
+  t.after(() => {
+    background.resolve({ loggedIn: true });
+    forcedProbe.resolve({ loggedIn: true });
+    invalidateAgentStatus('codex');
+  });
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const probes = [{ loggedIn: true, availableModels: ['old-model'] }, background.promise, forcedProbe.promise];
+  const check = t.mock.method(codexBackend, 'checkStatus', () => probes.shift() ?? assert.fail('Unexpected probe'));
+  const nextTick = () => new Promise((resolve) => setImmediate(resolve, null));
+
+  const original = await getAgentStatus('codex');
+  now += STATUS_CACHE_TTL_MS - 1;
+  assert.equal(await getAgentStatus('codex'), original);
+  assert.equal(check.mock.callCount(), 1);
+
+  now += 1;
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(await Promise.race([getAgentStatus('codex'), nextTick()]), original);
+  }
+  assert.equal(check.mock.callCount(), 2);
+
+  const forced = getAgentStatus('codex', { force: true });
+  const duplicate = getAgentStatus('codex', { force: true });
+  assert.equal(await Promise.race([forced, nextTick()]), null);
+  assert.equal(check.mock.callCount(), 2);
+  background.resolve({ loggedIn: true, availableModels: ['background-model'] });
+  assert.equal(await Promise.race([forced, nextTick()]), null);
+  assert.equal(check.mock.callCount(), 3);
+  assert.equal(check.mock.calls[2].arguments[0].force, true);
+  assert.equal(await Promise.race([getAgentStatus('codex'), nextTick()]), original);
+
+  forcedProbe.resolve({ loggedIn: true, availableModels: ['new-model'] });
+  const updated = await forced;
+  assert.deepEqual(updated.availableModels, ['new-model']);
+  assert.equal(await duplicate, updated);
+  assert.equal(await getAgentStatus('codex'), updated);
+});
+
+for (const { loggedIn, elapsed } of [
+  { loggedIn: false, elapsed: STATUS_CACHE_TTL_MS },
+  { loggedIn: true, elapsed: STATUS_STALE_MAX_MS },
+]) {
+  test(`external status waits for a new probe when the cached ${loggedIn ? 'login is too old' : 'failed login expires'}`, async (t) => {
+    invalidateAgentStatus('codex');
+    const refresh = Promise.withResolvers();
+    t.after(() => {
+      refresh.resolve({ loggedIn: true });
+      invalidateAgentStatus('codex');
+    });
+    let now = 100;
+    t.mock.method(Date, 'now', () => now);
+    const probes = [{ loggedIn }, refresh.promise];
+    t.mock.method(codexBackend, 'checkStatus', () => probes.shift() ?? assert.fail('Unexpected probe'));
+
+    assert.equal((await getAgentStatus('codex')).loggedIn, loggedIn);
+    now += elapsed;
+    const status = getAgentStatus('codex');
+    assert.equal(await Promise.race([status, new Promise((resolve) => setImmediate(resolve, null))]), null);
+    refresh.resolve({ loggedIn: true, availableModels: ['fresh-model'] });
+    assert.deepEqual((await status).availableModels, ['fresh-model']);
+  });
+}
 
 test('a status caller between probe completion and queued refresh gets the refreshed result', async (t) => {
   invalidateAgentStatus('codex');

@@ -17,6 +17,8 @@ import { clickNameSkeletons, latinSkeletons, mixesLatinWithCyrillicOrGreek } fro
 test('parseAllowedHosts splits, lowercases, punycodes, and rejects non-hostnames', () => {
   assert.deepEqual(parseAllowedHosts('Example.COM, shop.test localhost'), ['example.com', 'shop.test', 'localhost']);
   assert.deepEqual(parseAllowedHosts('한국.kr'), ['xn--3e0b707e.kr']);
+  assert.deepEqual(parseAllowedHosts('Example.COM., example.com 한국.kr.'), ['example.com', 'xn--3e0b707e.kr']);
+  assert.throws(() => parseAllowedHosts('example.com..'), /호스트/);
   assert.deepEqual(parseAllowedHosts(''), []);
   assert.throws(() => parseAllowedHosts('https://example.com'), /호스트/);
   assert.throws(() => parseAllowedHosts('*.example.com'), /호스트/);
@@ -92,6 +94,20 @@ test('explicit allowedHosts allows only exact hostnames and ignores subdomains',
   });
   assert.equal(sub?.kind, 'new_origin');
   assert.equal(sub?.targetHost, 'www.example.com');
+});
+
+test('per-run allowed hosts match only the exact observed hostname with or without a trailing dot', () => {
+  const currentUrl = 'https://start.test/';
+  for (const allowedHost of ['example.com', 'example.com.']) {
+    const state = createRiskyState({ allowedHosts: [allowedHost], initialUrl: currentUrl });
+    const observe = (host) => classifyRiskyAction({
+      action: { action: 'observe_origin', url: `https://${host}/items` }, currentUrl, state,
+    });
+    for (const suffix of ['', '.']) {
+      assert.equal(observe(`example.com${suffix}`), null);
+      assert.equal(observe(`www.example.com${suffix}`)?.kind, 'new_origin');
+    }
+  }
 });
 
 test('isPayment and isIdentity inputs trigger confirmation while password and normal inputs do not', () => {

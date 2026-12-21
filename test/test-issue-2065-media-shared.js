@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
+import { decodeGifFrame, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
 import { countPdfPages } from '../extension/agent/page-tools.js';
 import { agentSettingKey } from '../extension/shared/agent-backend.js';
@@ -21,6 +21,28 @@ for (const mode of ['postMessage', 'messageerror']) {
     assert.equal(terminations, 1);
   });
 }
+
+test('GIF retries at original size when bitmap resize options are rejected', async (t) => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 1, 224, 2, 128, 0]);
+  const original = { width: 640, height: 480 };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'createImageBitmap', previous);
+    else delete globalThis.createImageBitmap;
+  });
+  const createBitmap = t.mock.fn(async (_blob, ...options) => {
+    if (options.length) throw new TypeError('resize options not supported');
+    return original;
+  });
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, value: createBitmap });
+
+  assert.equal(await decodeGifFrame(jpeg.toString('base64')), original);
+  const calls = createBitmap.mock.calls.map(({ arguments: args }) => args);
+  assert.equal(calls.length, 2);
+  const [[blob, options], retry] = calls;
+  assert.deepEqual(options, { resizeWidth: 320, resizeHeight: 240, resizeQuality: 'low' });
+  assert.deepEqual(retry, [blob]);
+});
 
 test('GIF keeps valid frames in order without mutating the input', async () => {
   const input = Object.freeze(['broken-start', 'first', 'broken-middle', 'second']);
