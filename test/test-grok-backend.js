@@ -511,6 +511,25 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.equal(await readFile(loginCache, 'utf8'), cachedToken);
 });
 
+test('Grok status reports nullish startup failures and waits for cleanup', { timeout: 5000 }, async (t) => {
+  for (const failure of [null, undefined]) {
+    await t.test(String(failure), async (t) => {
+      const { cli, launches } = await fixture(t);
+      const backend = createGrokBackend({
+        supportsCli: () => true,
+        effectiveTools() { throw failure; },
+        isTurnComplete: () => false,
+      });
+      assert.deepEqual(await backend.checkStatus({ cli }), {
+        installed: true, loggedIn: false, reason: 'exited', error: undefined,
+      });
+      const [launch] = launches;
+      assert.equal(launch.killed, true);
+      await assert.rejects(readdir(launch.options.env.GROK_HOME), { code: 'ENOENT' });
+    });
+  }
+});
+
 test('Grok status uses the API key only through the process environment without sending a prompt', { timeout: 5000 }, async (t) => {
   const { cli, launches } = await fixture(t, {
     apiKey: 'fake-api-key', authMethods: [{ id: 'xai.api_key' }, { id: 'cached_token' }],

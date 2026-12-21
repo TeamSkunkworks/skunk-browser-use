@@ -438,24 +438,22 @@ export function createGrokBackend(protocol) {
     async checkStatus({ cli, signal, run }) {
       if (!protocol) return { installed: Boolean(cli), loggedIn: false, reason: 'unsupported', error: UNSUPPORTED };
       const transport = createTransport({ cli, run }, protocol);
-      let status;
       try {
         const timeoutSignal = AbortSignal.timeout(STATUS_TIMEOUT_MS);
         const startSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
         const availableModels = await transport.start({ signal: startSignal });
-        status = { installed: true, loggedIn: true, availableModels };
+        return { installed: true, loggedIn: true, availableModels };
       } catch (error) {
-        const reason = (error.name === 'TimeoutError' || error.code === 'timeout') ? 'timeout'
-          : ['notLoggedIn', 'unsupported'].includes(error.code) ? error.code
-            : ['notInstalled', 'ENOENT', 'EACCES'].includes(error.code) ? 'notInstalled' : 'exited';
-        status = { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error.message };
+        const code = error?.code;
+        const reason = (error?.name === 'TimeoutError' || code === 'timeout') ? 'timeout'
+          : ['notLoggedIn', 'unsupported'].includes(code) ? code
+            : ['notInstalled', 'ENOENT', 'EACCES'].includes(code) ? 'notInstalled' : 'exited';
+        return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error?.message };
+      } finally {
+        await transport.close().catch((err) => {
+          throw err?.code === 'cliCleanupFailed' ? err : cleanupError(err);
+        });
       }
-      try {
-        await transport.close();
-      } catch (err) {
-        throw err?.code === 'cliCleanupFailed' ? err : cleanupError(err);
-      }
-      return status;
     },
   };
 }
