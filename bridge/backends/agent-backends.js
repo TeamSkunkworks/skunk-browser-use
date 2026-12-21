@@ -34,7 +34,14 @@ export async function getAgentStatus(backend, { force = false } = {}) {
   }
   if (backend === 'agy') return { ...(await getAgyStatus({ force })), backend, supportsImages: true };
   const cached = statusCache.get(backend);
-  if (cached?.pending || (!force && cached && Date.now() < cached.expiresAt)) return cached.promise;
+  if (cached?.pending) {
+    if (cached.refresh) return cached.refresh;
+    if (!force) return cached.promise;
+    const refresh = () => getAgentStatus(backend, { force: true });
+    cached.refresh = cached.promise.then(refresh, refresh);
+    return cached.refresh;
+  }
+  if (!force && cached && Date.now() < cached.expiresAt) return cached.promise;
   const adapter = externalBackends[backend];
   const cli = findAgentCli(backend);
   const scope = createAgentProcessScope(cli, os.tmpdir(), backend);
@@ -43,7 +50,7 @@ export async function getAgentStatus(backend, { force = false } = {}) {
   entry.promise = (async () => {
     const base = { backend, supportsImages: adapter.supportsImages, availableModels: [], cliPath: cli?.path };
     try {
-      return { ...base, ...(await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run })) };
+      return { ...base, ...(await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run, force })) };
     } catch (err) {
       if (err?.code === 'cliCleanupFailed' || statusShuttingDown) cleanupError = err;
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
@@ -101,7 +108,10 @@ export async function closeAgentStatusChecks({ timeoutMs = STATUS_SHUTDOWN_TIMEO
 
 export function invalidateAgentStatus(backend) {
   if (backend === 'agy') invalidateAgyStatusCache();
-  else statusCache.delete(backend);
+  else {
+    statusCache.delete(backend);
+    externalBackends[backend]?.invalidateStatus?.();
+  }
 }
 
 export function createAgentSession(backend, options) {
