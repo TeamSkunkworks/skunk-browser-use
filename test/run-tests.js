@@ -13090,13 +13090,13 @@ async function testAgyPathIgnoresDirectoriesAndCwdFiles() {
     fs.mkdirSync(path.join(local, 'agy', 'bin', 'agy.exe'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.agy', 'bin', 'agy'), { recursive: true });
     if (process.platform === 'win32') fs.mkdirSync(path.join(bin, 'agy.exe'));
-    fs.writeFileSync(executable, 'path executable');
+    fs.writeFileSync(executable, 'path executable', { mode: 0o755 });
     os.homedir = () => dir;
     process.chdir(dir);
     const env = { AGY_PATH: path.join(dir, 'agy'), LOCALAPPDATA: local, PATH: bin };
-    assert.strictEqual(findAgyPath(env), executable);
+    assert.throws(() => findAgyPath(env), { code: 'EACCES' });
     fs.rmSync(path.join(dir, 'agy'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'agy'), 'cwd file');
+    fs.writeFileSync(path.join(dir, 'agy'), 'cwd file', { mode: 0o755 });
     assert.strictEqual(findAgyPath(env), path.join(dir, 'agy'), 'an explicit file override remains supported');
     assert.strictEqual(findAgyPath({ ...env, AGY_PATH: '' }), executable, 'implicit cwd files never override PATH');
   } finally {
@@ -13251,7 +13251,8 @@ async function testWindowsCmdShimSpawn() {
       LOCALAPPDATA: path.join(dir, 'missing-local'),
       AGY_PATH: '',
     });
-    assert.strictEqual(found, shim);
+    if (process.platform === 'win32') assert.strictEqual(found, shim);
+    else assert.notStrictEqual(found, shim);
     const exe = agyLaunch(path.join(dir, 'agy.exe'), ['models'], 'win32');
     assert.strictEqual(exe.shell, false);
     assert.strictEqual(exe.command, path.join(dir, 'agy.exe'));

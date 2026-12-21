@@ -153,6 +153,11 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let termination;
     let groupExit;
     let rejectExit;
+    function closePipes() {
+      proc.stdin.destroy();
+      proc.stdout.destroy();
+      proc.stderr.destroy();
+    }
     function reapGroup() {
       if (terminating) return;
       const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS && proc.pid
@@ -176,12 +181,11 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
           throw cleanupError();
         }
       };
-      termination = groupExit ? groupExit.finally(() => {
-        proc.stdin.destroy();
-        proc.stdout.destroy();
-        proc.stderr.destroy();
-      }) : fallback();
-      termination?.catch((error) => rejectExit?.(error));
+      termination = (groupExit ?? fallback()).finally(closePipes);
+      termination.catch((error) => {
+        rejectExit?.(error);
+        if (pausing) finish(error);
+      });
     }
     const exit = pendingExits && new Promise((resolveExit, reject) => {
       rejectExit = reject;
@@ -217,7 +221,14 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       }
       pausing = true;
       clearTimeout(timer);
-      timer = setTimeout(() => finish(PAUSE_ABORT_REASON), EXIT_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        if (WINDOWS && proc.pid) {
+          finish(cleanupError());
+          closePipes();
+        } else {
+          finish(PAUSE_ABORT_REASON);
+        }
+      }, EXIT_TIMEOUT_MS);
       stop();
     };
     signal?.addEventListener('abort', abort, { once: true });
@@ -256,6 +267,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       });
     } else {
       proc.stdout.setEncoding('utf8').on('data', (text) => {
+        if (settled) return;
         stdout += text;
         if (stdout.length > OUTPUT_LIMIT) finish(new Error('CLI output exceeded the status limit'));
       });

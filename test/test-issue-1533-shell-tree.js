@@ -171,6 +171,59 @@ function installWindowsSpawn(t) {
   };
 }
 
+test('cancelling a shell whose spawn failed closes its pipes without signalling a missing PID', async (t) => {
+  const controller = new AbortController();
+  const child = fakeProc(undefined);
+  const destroyed = new Set();
+  child.stdout.destroy = () => destroyed.add('stdout');
+  child.stderr.destroy = () => destroyed.add('stderr');
+  const spawn = t.mock.method(childProcess, 'spawn', () => {
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' })));
+    controller.abort();
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  await assert.rejects(runLocalAction({ action: 'shell', command: 'echo test' }, { scope: 'full', signal: controller.signal }), {
+    message: 'Operation aborted by user',
+  });
+  assert.deepEqual([...destroyed].sort(), ['stderr', 'stdout']);
+});
+
+test('cancelling a shell with an invalid PID closes its pipes but reports unconfirmed cleanup', async (t) => {
+  let child;
+  const spawn = t.mock.method(childProcess, 'spawn', () => child);
+  const signalProcess = t.mock.method(process, 'kill', () => { throw new Error('unexpected signal'); });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  for (const pid of [0, -1, 1.5, '4242']) {
+    const controller = new AbortController();
+    const destroyed = new Set();
+    child = fakeProc(pid);
+    child.stdout.destroy = () => destroyed.add('stdout');
+    child.stderr.destroy = () => destroyed.add('stderr');
+    spawn.mock.mockImplementation(() => {
+      controller.abort();
+      return child;
+    });
+
+    await assert.rejects(runLocalAction({ action: 'shell', command: 'echo test' }, { scope: 'full', signal: controller.signal }), {
+      code: 'localCleanupFailed',
+      message: 'shell cleanup was not confirmed',
+    });
+    assert.deepEqual([...destroyed].sort(), ['stderr', 'stdout']);
+  }
+  assert.equal(spawn.mock.callCount(), 4);
+  assert.equal(signalProcess.mock.callCount(), 0);
+});
+
 async function assertUnconfirmed(pending) {
   await assert.rejects(pending, (err) => {
     assert.equal(err.message, 'shell cleanup was not confirmed');

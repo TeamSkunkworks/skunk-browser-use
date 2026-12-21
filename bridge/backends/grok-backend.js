@@ -269,6 +269,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
       throw grokError(UNSUPPORTED, 'unsupported');
     }
     root = await mkdtemp(path.join(sessionRoot || os.tmpdir(), 'browser-bridge-grok-'));
+    await writeFile(path.join(root, '.owner-pid'), String(process.pid));
     const { cwd, env, profile, hasApiKey, apiKeyDisabled } = await prepareGrok(root, cli.env);
     signal?.throwIfAborted();
     if (failure) throw failure;
@@ -334,12 +335,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     try {
       if (child) {
         child.stdin?.destroy();
-        const stopped = await (
-          cliGroupCleanup.stop(child)
-          ?? killProcessTree(child, 'SIGKILL')
-          ?? (process.platform === 'win32' && child.pid ? killWindowsProcessDescendants(child.pid, spawnedAt) : undefined)
-        );
+        const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child, 'SIGKILL'));
         if (stopped === false) throw cleanupError();
+        if (process.platform === 'win32' && child.pid && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
+          throw cleanupError();
+        }
         let timer;
         const closed = await Promise.race([
           exited.then(() => true),
@@ -347,9 +347,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
             timer = setTimeout(() => resolve(false), closeWaitMs);
           }),
         ]).finally(() => clearTimeout(timer));
-        const descendantsCleaned = process.platform !== 'win32' || !child.pid
-          || await killWindowsProcessDescendants(child.pid, spawnedAt);
-        if (!closed || !descendantsCleaned) throw cleanupError();
+        if (!closed) throw cleanupError();
       }
     } catch (error) {
       processError = error;

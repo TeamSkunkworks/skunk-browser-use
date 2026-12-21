@@ -7,8 +7,8 @@ import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
-import { AgySession, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
-import { extractAndValidateAction, parseAvailableModels, parseStreamLine } from '../bridge/backends/agy-client.js';
+import { AgySession, cleanupStaleDirs, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
+import { checkAgyStatus, extractAndValidateAction, findAgyPath, parseAvailableModels, parseStreamLine } from '../bridge/backends/agy-client.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
@@ -26,7 +26,7 @@ after(() => {
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { closeAllSessions, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
-const { enqueueMessage, SESSION_IDLE_LIMIT_MS, sessions } = await import('../bridge/core/session-registry.js');
+const { askSession, enqueueMessage, SESSION_IDLE_LIMIT_MS, sessions } = await import('../bridge/core/session-registry.js');
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
 const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
@@ -43,6 +43,106 @@ function reply(ws, message) {
     ws.send(JSON.stringify(message));
   });
 }
+
+test('AGY discovery validates explicit paths without falling back to an installed CLI', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-path-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => root);
+  const executable = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  const missing = path.join(root, 'missing');
+  const env = { PATH: root, LOCALAPPDATA: root };
+  fs.writeFileSync(executable, '', { mode: 0o755 });
+  assert.equal(findAgyPath(env), executable);
+  assert.equal(findAgyPath({ ...env, AGY_PATH: executable }), executable);
+  assert.throws(() => findAgyPath({ ...env, AGY_PATH: missing }), { code: 'ENOENT' });
+  assert.throws(() => findAgyPath({ ...env, AGY_PATH: root }), { code: 'EACCES' });
+  const previous = process.env.AGY_PATH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previous;
+  });
+  process.env.AGY_PATH = missing;
+  const status = await checkAgyStatus();
+  assert.equal(status.agyPath, missing);
+  assert.equal(status.reason, 'notInstalled');
+  assert.equal(status.installed, false);
+});
+
+test('AGY status preserves discovery errors without an AGY_PATH override', async (t) => {
+  const previous = process.env.AGY_PATH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previous;
+  });
+  const discoveryError = new Error('home directory unavailable');
+  t.mock.method(os, 'homedir', () => { throw discoveryError; });
+
+  for (const override of [undefined, '']) {
+    if (override === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = override;
+    const status = await checkAgyStatus();
+    assert.equal(status.agyPath, 'agy');
+    assert.equal(status.reason, 'notInstalled');
+    assert.equal(status.installed, false);
+    assert.equal(status.error, discoveryError.message);
+  }
+});
+
+test('POSIX AGY discovery ignores nonexecutable files and implicit Windows shims', { skip: process.platform === 'win32' }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-posix-path-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => root);
+  const userBin = path.join(root, '.agy', 'bin');
+  fs.mkdirSync(userBin, { recursive: true });
+  fs.writeFileSync(path.join(userBin, 'agy.exe'), '', { mode: 0o755 });
+  for (const name of ['agy.cmd', 'agy.bat', 'agy.exe']) {
+    fs.writeFileSync(path.join(root, name), '', { mode: 0o755 });
+  }
+  const notExecutable = path.join(root, 'agy');
+  fs.writeFileSync(notExecutable, '', { mode: 0o644 });
+  const env = { PATH: root, LOCALAPPDATA: root };
+  assert.equal(findAgyPath(env), 'agy');
+  assert.throws(() => findAgyPath({ ...env, AGY_PATH: notExecutable }), { code: 'EACCES' });
+  const executable = path.join(userBin, 'agy');
+  fs.writeFileSync(executable, '', { mode: 0o755 });
+  assert.equal(findAgyPath(env), executable);
+});
+
+test('a missing AGY executable does not revive the session', { timeout: 5000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-missing-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => root);
+  const ws = {};
+  let launches = 0;
+  setSessionFactory((msg) => {
+    launches += 1;
+    return new AgySession({ ...msg, agyPath: path.join(root, 'missing-agy') });
+  });
+  try {
+    await assert.rejects(askSession(ws, { ...page, backend: 'agy', runId: 'missing-agy', goal: 'Open page' }), { code: 'ENOENT' });
+    assert.equal(launches, 1);
+    assert.equal(sessions.has(ws), false);
+    assert.deepEqual(fs.readdirSync(root), []);
+  } finally {
+    resetSessionFactory();
+    await closeAllSessions();
+  }
+});
+
+test('stale session cleanup removes abandoned AGY and Grok directories but preserves live owners', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-agent-dirs-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => root);
+  for (const prefix of ['agy-browser-', 'browser-bridge-grok-']) {
+    fs.mkdirSync(path.join(root, `${prefix}stale`));
+    const live = path.join(root, `${prefix}live`);
+    fs.mkdirSync(live);
+    fs.writeFileSync(path.join(live, '.owner-pid'), String(process.pid));
+  }
+  fs.mkdirSync(path.join(root, 'unrelated'));
+  cleanupStaleDirs();
+  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-live', 'browser-bridge-grok-live', 'unrelated']);
+});
 
 test('action extraction only unwraps payloads without an action', () => {
   const done = { action: 'done', message: 'ok', response: 'ok' };
