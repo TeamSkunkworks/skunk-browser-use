@@ -3833,7 +3833,10 @@ async function runBatchShortcut(item, rows, options = {}) {
                 totalRows: rows.length,
                 input: secretVault.redact(row.input),
               },
-              onComplete: (info) => { reply = info; },
+              onComplete: (info) => {
+                reply = info;
+                batchTabTracker.clearCurrentTabId();
+              },
               onRefused: (reason) => { refusedReason = reason; },
               onSaved: (thread) => { savedThread = thread; },
               onAccepted: () => { batchViewStarted = true; },
