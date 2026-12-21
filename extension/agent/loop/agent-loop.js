@@ -893,8 +893,18 @@ export class AgentLoop {
     return note;
   }
 
-  restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
+  restoreStepState(backup, { lastResults, attachments, userNote, keepReplay = false } = {}) {
     this.currentStep = backup.currentStep;
+    if (!keepReplay) {
+      this.activeReplay = backup.activeReplay;
+      this.replayRecordingInvalid = backup.replayRecordingInvalid || Boolean(this.pendingUserNote);
+      this.replayPending = backup.replayPending;
+      if (this.replayPending) this.replayPending.after = backup.replayAfter;
+      if (backup.replayInterruption) {
+        const index = this.history.indexOf(backup.replayInterruption);
+        if (index !== -1) this.history.splice(index, 1);
+      }
+    }
     const restoredStepMetric = this.stepMetric;
     const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => (metric?.usage || metric?.tokenTotalMissing || metric?.pendingTokenQueries > 0) && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
@@ -995,7 +1005,10 @@ export class AgentLoop {
       sent: false,
       response: undefined,
       step: this.currentStep,
+      stepMetric,
       settle,
+      missingAbortedUsage: false,
+      lateResponse: null,
       options: {
         signal,
         onSent: (queryId = '') => {
@@ -1011,9 +1024,9 @@ export class AgentLoop {
           onSent?.(queryId);
         },
         onAbortedResult: (msg) => {
-          query.response = msg;
+          query.response = query.lateResponse ? { ...msg, ...query.lateResponse } : msg;
           if (msg && typeof msg === 'object') settle();
-          this.recordAbortedQueryMetrics(stepMetric, msg);
+          this.recordAbortedQueryMetrics(stepMetric, msg, query);
         },
       },
     };
@@ -1064,14 +1077,19 @@ export class AgentLoop {
     return unavailable && !await this.confirmUnmeteredContinuation(unavailable) ? unavailable : '';
   }
 
-  recordAbortedQueryMetrics(stepMetric, msg) {
+  recordAbortedQueryMetrics(stepMetric, msg, query) {
     if (!stepMetric || !msg || typeof msg !== 'object') return;
     const { confirmed } = this.queryTokenAccounting(msg);
     const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || confirmed !== null;
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
     if (!queryId && (hasUsage ? stepMetric.usage : stepMetric.tokenTotalMissing)) return;
+    const missingReports = stepMetric.missingTokenReports ?? 0;
     accumulateBridgeMetrics(stepMetric, msg);
+    if (query && stepMetric.missingTokenReports > missingReports) {
+      query.missingAbortedUsage = true;
+      this.reconcileLateQuery(query);
+    }
     if (!stepMetric.usage && confirmed === null && !stepMetric.tokenTotalMissing) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
@@ -1082,26 +1100,31 @@ export class AgentLoop {
     this.syncFinalMetrics();
   }
 
+  reconcileLateQuery(query) {
+    if (this.queryTokenTotal(query.lateResponse) === null) return;
+    query.settle();
+    if (!query.missingAbortedUsage) return;
+    query.missingAbortedUsage = false;
+    query.stepMetric.tokenTotalMissing = --query.stepMetric.missingTokenReports > 0;
+  }
+
   recordLateUsage(usage, step = null, queryId = null) {
     if (!usage || typeof usage !== 'object') return;
-    if (typeof queryId === 'string' && queryId) {
-      const trackedQuery = this.trackedQueriesById.get(queryId);
-      if (trackedQuery) {
-        const previousResponse = trackedQuery.response && typeof trackedQuery.response === 'object'
-          ? trackedQuery.response
-          : {};
-        trackedQuery.response = { ...previousResponse, usage };
-      }
+    const trackedQuery = this.trackedQueriesById.get(queryId);
+    if (trackedQuery) {
+      trackedQuery.lateResponse = { usage };
+      trackedQuery.response = { ...trackedQuery.response, usage };
+      this.reconcileLateQuery(trackedQuery);
     }
     const { confirmed } = this.queryTokenAccounting({ usage });
-    let stepMetric = null;
-    if (Number.isInteger(step) && step > 0) {
+    let stepMetric = trackedQuery?.stepMetric;
+    if (!stepMetric && Number.isInteger(step) && step > 0) {
       if (this.stepMetric?.step === step) {
         stepMetric = this.stepMetric;
       } else {
         stepMetric = this.stepMetrics.find((metric) => metric?.step === step) || createStepMetric(step);
       }
-    } else {
+    } else if (!stepMetric) {
       stepMetric = this.stepMetric
         || this.stepMetrics[this.stepMetrics.length - 1]
         || createStepMetric(this.currentStep || 1);
@@ -1117,9 +1140,7 @@ export class AgentLoop {
       this.totalTokens += confirmed;
     }
     this.emitMetrics();
-    if (this.finalMetricsRef) {
-      Object.assign(this.finalMetricsRef, this.runMetrics());
-    }
+    this.syncFinalMetrics();
   }
 
   async timeAction(field, run) {
@@ -1339,6 +1360,10 @@ export class AgentLoop {
           observeFailures: this.observeFailures,
           observeFailureReason: this.observeFailureReason,
           lastElements: this.lastElements,
+          activeReplay: this.activeReplay,
+          replayRecordingInvalid: this.replayRecordingInvalid,
+          replayPending: this.replayPending,
+          replayAfter: this.replayPending?.after,
         };
         this.currentStep++;
         const restoredStepMetric = this.restoredStepMetric?.step === this.currentStep ? this.restoredStepMetric : null;
@@ -1596,11 +1621,30 @@ export class AgentLoop {
             const reason = observationVerified
               ? '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.'
               : '페이지를 충분히 관찰하지 못해 재생을 검증할 수 없어 일반 에이전트로 전환했습니다.';
-            this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
-            this.onStatusChange({ status: 'running', text: observationVerified ? '재생 불일치 · 일반 에이전트로 전환' : '재생 검증 불가 · 일반 에이전트로 전환' });
+            stepBackup.replayInterruption = { step: this.currentStep, action: 'replay', status: 'interrupted', reason };
+            this.history.push(stepBackup.replayInterruption);
           }
         }
-        if (this.needsPlanApproval) {
+        const needsPlanApproval = this.needsPlanApproval;
+        const modelFrame = replayAction || needsPlanApproval || this.isStopped || this.pauseRequested ? undefined : await this.captureModelFrame({
+          skipCapture: Boolean(this.observeFailureReason),
+        });
+        if (document && (!needsPlanApproval || stepBackup.activeReplay) && !(await this.observationDocumentMatches(document))) {
+          if (await discardObservation()) throw new Error(DOCUMENT_CHANGE_LIMIT_REASON);
+          if (this.isStopped) break;
+          this.restoreStepState(stepBackup);
+          continue;
+        }
+        if (this.isStopped) break;
+        if (this.pauseRequested) {
+          this.restoreStepState(stepBackup);
+          await this.enterPause();
+          continue;
+        }
+        if (stepBackup.replayInterruption) {
+          this.onStatusChange({ status: 'running', text: observationVerified ? '재생 불일치 · 일반 에이전트로 전환' : '재생 검증 불가 · 일반 에이전트로 전환' });
+        }
+        if (needsPlanApproval) {
           const budgetReason = this.tokenBudgetReason();
           if (budgetReason) return this.stopForTokenBudget(snapshot, budgetReason);
           discardedObservations = 0;
@@ -1614,27 +1658,12 @@ export class AgentLoop {
           if (!this.planApproved && !this.pauseRequested && !planFailure?.paused) {
             throw new Error('실행 전 계획 승인이 필요합니다.');
           }
-          this.restoreStepState(stepBackup);
+          this.restoreStepState(stepBackup, { keepReplay: this.planApproved && !this.pauseRequested });
           if (planFailure?.paused) {
             const unavailable = await this.pauseAfterQuery(snapshot, planFailure.abortedQuery, planFailure.error);
             if (this.isStopped) break;
             if (unavailable) return this.failStepQuery(snapshot, unavailable);
           }
-          continue;
-        }
-        const modelFrame = replayAction || this.isStopped || this.pauseRequested ? undefined : await this.captureModelFrame({
-          skipCapture: Boolean(this.observeFailureReason),
-        });
-        if (document && !(await this.observationDocumentMatches(document))) {
-          if (await discardObservation()) throw new Error(DOCUMENT_CHANGE_LIMIT_REASON);
-          if (this.isStopped) break;
-          this.restoreStepState(stepBackup);
-          continue;
-        }
-        if (this.isStopped) break;
-        if (this.pauseRequested) {
-          this.restoreStepState(stepBackup);
-          await this.enterPause();
           continue;
         }
         this.assertRunTimeRemaining();

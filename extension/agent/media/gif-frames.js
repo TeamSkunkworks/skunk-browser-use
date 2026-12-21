@@ -113,19 +113,22 @@ export async function rasterizeGifFrames(frames, {
   decodeFrame = decodeGifFrame,
   createCanvas = createGifCanvas,
   releaseFrame = releaseBitmap,
+  onFrame,
 } = {}) {
   if (!frames?.length) return [];
-  let size = jpegFrameSize(frames[0], maxWidth);
+  let size = null;
   let ctx = null;
   const encoded = [];
-  for (let i = 0; i < frames.length; i++) {
-    let b64 = frames[i];
-    frames[i] = '';
-    let bitmap = null;
+  for (const b64 of frames) {
+    const frameSize = size ?? jpegFrameSize(b64, maxWidth);
+    let bitmap;
     try {
-      bitmap = await decodeFrame(b64, size);
-      b64 = '';
-      if (!size) size = gifFrameSize(bitmap.width, bitmap.height, maxWidth);
+      bitmap = await decodeFrame(b64, frameSize);
+    } catch {
+      continue;
+    }
+    try {
+      size ??= frameSize ?? gifFrameSize(bitmap.width, bitmap.height, maxWidth);
       if (!ctx) {
         const canvas = createCanvas(size.width, size.height);
         ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -138,9 +141,9 @@ export async function rasterizeGifFrames(frames, {
         rgba: ctx.getImageData(0, 0, size.width, size.height).data,
         delayCs: GIF_FRAME_DELAY_CS,
       });
+      onFrame?.(b64);
     } finally {
-      b64 = '';
-      if (bitmap) releaseFrame(bitmap);
+      releaseFrame(bitmap);
     }
   }
   return encoded;

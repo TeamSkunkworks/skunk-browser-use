@@ -76,7 +76,10 @@ export function accumulateBridgeMetrics(metric, response) {
   metric.modelMs += finiteOr(timings?.modelMs);
   metric.retries = finiteOr(metric.retries) + finiteOr(response?.retries);
   const normalized = normalizeBridgeUsage(response);
-  if (normalized.tokenTotalMissing) metric.tokenTotalMissing = true;
+  if (normalized.tokenTotalMissing) {
+    metric.missingTokenReports = (metric.missingTokenReports ?? 0) + 1;
+    metric.tokenTotalMissing = true;
+  }
   if (!normalized.usage) return;
   const total = metric.usage ||= {};
   addUsage(total, normalized.usage);

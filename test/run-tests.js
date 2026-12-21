@@ -5784,7 +5784,7 @@ async function testGifFramesDecodeOneAtATime() {
   assert.strictEqual(encoded[0].rgba.length, 320 * 180 * 4);
   assert.strictEqual(encoded[0].rgba[0], 1);
   assert.strictEqual(encoded[frameCount - 1].rgba[0], frameCount);
-  assert.ok(frames.every((frame) => frame === ''));
+  assert.ok(frames.every((frame) => frame === jpegBase64(1920, 1080)));
   assert.deepStrictEqual(seenSizes[0], { width: 320, height: 180 });
   assert.ok(seenSizes.every((size) => size.width === 320 && size.height === 180));
 
@@ -5806,7 +5806,7 @@ async function testGifFramesDecodeOneAtATime() {
   let closed = 0;
   let calls = 0;
   const failing = [jpegBase64(10, 10), jpegBase64(10, 10)];
-  await assert.rejects(() => rasterizeGifFrames(failing, {
+  const recovered = await rasterizeGifFrames(failing, {
     decodeFrame: async (_b64, size) => {
       calls += 1;
       if (calls === 2) throw new Error('frame');
@@ -5820,7 +5820,8 @@ async function testGifFramesDecodeOneAtATime() {
       };
     },
     createCanvas: fakeGifCanvas,
-  }), /frame/);
+  });
+  assert.strictEqual(recovered.length, 1);
   assert.strictEqual(calls, 2);
   assert.strictEqual(closed, 1);
   assert.deepStrictEqual(await rasterizeGifFrames([]), []);

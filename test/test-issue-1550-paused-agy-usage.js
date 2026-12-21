@@ -297,6 +297,53 @@ test('AgentLoop.recordLateUsage updates tracked query response so pauseAfterQuer
   assert.equal(loop.totalTokens, 55);
 });
 
+for (const abortedResult of ['before', 'after', 'never']) {
+  test(`late complete usage settles finalized metrics when aborted result arrives ${abortedResult}`, () => {
+    const loop = new AgentLoop();
+    loop.currentStep = 1;
+    const metric = loop.stepMetric = {
+      step: 1, usage: { totalTokens: 10 }, queueMs: 0, sessionMs: 0, modelMs: 0,
+    };
+    loop.stepMetrics = [metric];
+    loop.totalTokens = 10;
+    const query = loop.trackQueryAbort(new AbortController().signal);
+    query.options.onSent('paused');
+    const abortResult = () => query.options.onAbortedResult({ id: 'paused', usage: { incomplete: true } });
+    if (abortedResult === 'before') abortResult();
+    const finalMetrics = loop.finalMetricsRef = loop.runMetrics();
+    assert.equal(finalMetrics.tokenUsageStatus, 'partial');
+
+    loop.recordLateUsage({ totalTokens: 45 }, 1, 'paused');
+    if (abortedResult === 'after') abortResult();
+
+    assert.equal(loop.totalTokens, 55);
+    assert.equal(metric.pendingTokenQueries, 0);
+    assert.equal(loop.queryTokenTotal(query.response), 45);
+    assert.equal(finalMetrics.totalTokens, 55);
+    assert.equal(finalMetrics.tokenUsageStatus, 'complete');
+    assert.equal(Object.hasOwn(finalMetrics, 'tokenTotalIncomplete'), false);
+  });
+}
+
+test('late usage only clears the missing report for its own query', () => {
+  const loop = new AgentLoop();
+  loop.currentStep = 1;
+  const metric = loop.stepMetric = { step: 1, usage: null, queueMs: 0, sessionMs: 0, modelMs: 0 };
+  loop.stepMetrics = [metric];
+  for (const id of ['first', 'second']) {
+    const query = loop.trackQueryAbort(new AbortController().signal);
+    query.options.onSent(id);
+    query.options.onAbortedResult({ id, usage: { incomplete: true } });
+  }
+  loop.finalMetricsRef = loop.runMetrics();
+
+  loop.recordLateUsage({ totalTokens: 30 }, 1, 'second');
+  assert.equal(loop.finalMetricsRef.tokenUsageStatus, 'partial');
+  loop.recordLateUsage({ totalTokens: 25 }, 1, 'first');
+  assert.equal(loop.finalMetricsRef.tokenUsageStatus, 'complete');
+  assert.equal(loop.finalMetricsRef.totalTokens, 55);
+});
+
 test('AgySession.ask preserves client queryId separately from server requestId for late_usage', async () => {
   const session = new AgySession({ runId: 'run_client_id' });
   session.proc = { exitCode: null, stdin: { writable: true } };
