@@ -1679,13 +1679,15 @@ run('대기열: 바로 안내를 보내면 현재 턴에만 표시한다', () =>
     const finish = await first.promise;
     await page.fill('#promptInput', '직접 추가');
     await page.click('#btnSteer');
+    await submitGoal(page, '대기열에서 추가');
     const overLimit = 'x'.repeat(495);
     await page.fill('#promptInput', overLimit);
     await page.click('#btnSteer');
     await waitForText(page, '#attachmentHint', '아직 반영하지 않은 안내와 합치면 500자를 넘어요.');
     assert.equal(await page.inputValue('#promptInput'), overLimit);
-    await submitGoal(page, '대기열에서 추가');
     await page.getByRole('button', { name: '1번 요청: 현재 작업에 안내 추가' }).click();
+    await page.locator('#submitQueueList li').waitFor({ state: 'detached' });
+    assert.equal(await isHidden(page, 'attachmentHint'), true);
     finish();
     await waitForText(page, '.turn-answer', '안내 반영 완료');
     assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [GOAL]);
@@ -1694,6 +1696,41 @@ run('대기열: 바로 안내를 보내면 현재 턴에만 표시한다', () =>
     const trace = page.locator('.step-list').first();
     assert.match(await trace.textContent(), /직접 추가/);
     assert.match(await trace.textContent(), /대기열에서 추가/);
+  });
+});
+
+run('대기열: 이전 실행의 안내 실패를 새 대화에 표시하지 않는다', () => {
+  const first = Promise.withResolvers();
+  return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
+    first.resolve(() => ws.send(JSON.stringify({
+      type: 'action_result', id: msg.id, success: true,
+      action: { action: 'done', message: '실행 완료' },
+    })));
+  }) }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    const finish = await first.promise;
+    await page.fill('#promptInput', '직접 추가');
+    const pending = await page.evaluateHandle(async () => {
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      const { promise, resolve } = Promise.withResolvers();
+      const steer = AgentLoop.prototype.steer;
+      AgentLoop.prototype.steer = () => promise;
+      try {
+        return { result: document.getElementById('btnSteer').onclick(), resolve };
+      } finally {
+        AgentLoop.prototype.steer = steer;
+      }
+    });
+    finish();
+    await waitForText(page, '.turn-answer', '실행 완료');
+    await page.click('#btnNewChat');
+    assert.equal(await page.locator('.user-msg').count(), 0);
+    await pending.evaluate(async ({ resolve, result }) => {
+      resolve('unavailable');
+      await result;
+    });
+    assert.equal(await isHidden(page, 'attachmentHint'), true);
   });
 });
 

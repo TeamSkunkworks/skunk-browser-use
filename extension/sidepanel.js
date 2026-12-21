@@ -2320,13 +2320,15 @@ async function steerCurrentExecution(note) {
     setAttachmentHint(t('queue.textOnly'));
     return false;
   }
+  const loop = currentAgentLoop;
   steering = true;
   let result;
   try {
-    result = await currentAgentLoop.steer(text);
+    result = await loop.steer(text);
   } finally {
     steering = false;
   }
+  if (currentAgentLoop !== loop) return false;
   if (result !== 'accepted') {
     setAttachmentHint(result === 'limitExceeded'
       ? t('queue.steerLimitExceeded', { limit: USER_NOTE_LIMIT })
@@ -2335,6 +2337,7 @@ async function steerCurrentExecution(note) {
   }
   if (fromComposer && revision === promptRevision && prompt === promptInput.value
     && !pendingImages.length && !preparingImageCount) clearQueuedComposerDraft();
+  else setAttachmentHint('');
   return true;
 }
 
