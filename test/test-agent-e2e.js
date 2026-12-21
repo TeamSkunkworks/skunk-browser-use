@@ -4135,8 +4135,9 @@ async function runStructuredCorrection(replaceDuringRetry) {
   let documentId = 'original';
   cdp.readMainDocument = async () => ({ id: documentId, url });
   cdp.takeSnapshot = async () => ({ url, visibleText: documentId, interactiveElements: [] });
+  await chrome.storage.local.set({ secretValues: [{ name: 'KEY', value: 'private-value-123', domains: [] }] });
   const bridge = new MockBridgeClient([
-    { action: 'done', message: '이전 문서 답변' },
+    { action: 'done', message: '이전 문서 답변: private-value-123' },
     { action: 'done', message: '{"answer":"이전 문서에서 고친 답변"}' },
     { action: 'done', message: '{"answer":"새 문서 답변"}' },
   ]);
@@ -4162,8 +4163,9 @@ test('structured done correction completes from the same document after one retr
 
   assert.equal(result.success, true);
   assert.deepEqual(result.structured, { ok: true, value: { answer: '이전 문서에서 고친 답변' } });
-  assert.deepEqual(bridge.queries.map(({ snapshotText }) => snapshotText), ['original', 'original']);
+  assert.deepEqual(bridge.queries.map(({ snapshotText }) => snapshotText), ['original', undefined]);
   assert.deepEqual(bridge.queries.map((query) => Boolean(query.resultSchemaError)), [false, true]);
+  assert.equal(bridge.queries[1].resultSchemaPreviousAnswer, '이전 문서 답변: {{secret:KEY}}');
   assert.equal(loop.totalTokens, 20);
   assert.equal(result.metrics.totalTokens, 20);
 });
@@ -4174,7 +4176,7 @@ test('structured done correction is discarded when the document changes during t
   assert.equal(result.success, true);
   assert.deepEqual(result.structured, { ok: true, value: { answer: '새 문서 답변' } });
   assert.deepEqual(JSON.parse(result.message), { answer: '새 문서 답변' });
-  assert.deepEqual(bridge.queries.map(({ snapshotText }) => snapshotText), ['original', 'original', 'replacement']);
+  assert.deepEqual(bridge.queries.map(({ snapshotText }) => snapshotText), ['original', undefined, 'replacement']);
   assert.deepEqual(bridge.queries.map((query) => Boolean(query.resultSchemaError)), [false, true, false]);
   assert.deepEqual(bridge.queries.map(({ step }) => step), [1, 1, 1]);
   assert.equal(loop.totalTokens, 30);

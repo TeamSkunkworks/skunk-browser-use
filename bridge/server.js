@@ -851,7 +851,8 @@ wss.on('connection', (ws) => {
           }
           rememberRunImages(ws, msg.runId, attachments.images);
           const images = runImagesFor(ws, msg.runId);
-          if ((msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
+          if (typeof msg.resultSchemaPreviousAnswer !== 'string'
+            && (msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
             throw Object.assign(new Error('이미지 첨부를 복구하지 못해 현재 실행을 중단했습니다. 이미지를 다시 첨부해 새 실행을 시작해 주세요.'), {
               attachmentsMissing: true,
             });
@@ -887,9 +888,6 @@ wss.on('connection', (ws) => {
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
           rememberClientRunModel(ws, msg.runId, runLogMeta(ws, msg.runId, slot, msg));
-          if (finished) {
-            forgetRunImages(ws, msg.runId);
-          }
 
           untrackQuery(ws, abortCtrl);
 
@@ -919,30 +917,26 @@ wss.on('connection', (ws) => {
             }));
           }
           devLog('query succeeded', '', { ...queryLog, kind: 'query.result', data: { success: true, done: finished } });
-          const keepsConversation = Boolean(msg.conversationId) && slot.get(ws)?.conversationId === msg.conversationId;
-          if (finished && !keepsConversation) {
-            await closeSession(ws, slot, Boolean(msg.conversationId));
-          } else {
-            armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
-            armRunImagesIdle(ws, msg.runId);
-            const activeSession = slot.get(ws);
-            if (!finished
-              && !restriction
-              && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
-              && activeSession?.turns >= REANCHOR_TURN_LIMIT - 1) {
-              armStandbySession(ws, {
-                backend: msg.backend,
-                model: msg.model,
-                effort: msg.effort,
-                scope: msg.scope,
-                conversationId: msg.conversationId,
-                screenToModel: msg.screenToModel,
-                runId: msg.runId,
-                goal: msg.goal,
-                threadContext: msg.threadContext,
-                reanchored: true,
-              });
-            }
+          armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
+          armRunImagesIdle(ws, msg.runId);
+          const activeSession = slot.get(ws);
+          if (!finished
+            && phase !== 'correction'
+            && !restriction
+            && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
+            && activeSession?.turns >= REANCHOR_TURN_LIMIT - 1) {
+            armStandbySession(ws, {
+              backend: msg.backend,
+              model: msg.model,
+              effort: msg.effort,
+              scope: msg.scope,
+              conversationId: msg.conversationId,
+              screenToModel: msg.screenToModel,
+              runId: msg.runId,
+              goal: msg.goal,
+              threadContext: msg.threadContext,
+              reanchored: true,
+            });
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
-import { AgySession } from '../bridge/backends/agy-session.js';
+import { AgySession, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
@@ -23,7 +23,7 @@ after(() => {
 });
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
-const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
+const { closeAllSessions, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
 const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
@@ -186,7 +186,7 @@ test('result schema is sent in full only when the model needs it', async () => {
   const session = new CliSession({ backend: 'codex', goal: 'First goal' }, adapter, {});
   const recovered = new CliSession({ backend: 'codex', goal: 'Next goal', revived: true }, adapter, {});
   const query = { ...page, resultSchema: schema };
-  const correction = { ...query, resultSchemaError: invalid.reason };
+  const correction = { ...query, resultSchemaError: invalid.reason, resultSchemaPreviousAnswer: '{}' };
   try {
     await session.start();
     await session.ask(query);
@@ -632,6 +632,103 @@ test('execution timeout aborts the active query and closes conversation sessions
     assert.deepEqual(closed, ['active-timeout', 'idle-timeout']);
   } finally {
     client.ws?.close();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
+  }
+});
+
+test('isolated done candidates keep run resources until completion or cancellation', { timeout: 5000 }, async () => {
+  isolateTempDir();
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  const image = { mimeType: 'image/png', data: 'AAAA' };
+  const resultSchema = { fields: { count: { type: 'number', required: true } } };
+  const previousAnswer = 'There are 37 items.';
+  const correctedAnswer = '{"count":37}';
+  const resultSchemaError = validateStructuredAnswer(previousAnswer, resultSchema).reason;
+  const requests = [];
+  const sessions = [];
+  const closes = [];
+  const correctionStarted = Promise.withResolvers();
+  setSessionFactory((msg, options) => {
+    const session = new CliSession({ ...msg, ...options }, {
+      supportsImages: true,
+      createTransport: () => ({
+        async request(prompt, { images, signal }) {
+          requests.push({ session, prompt, images });
+          if (!prompt.includes('Format correction only')) {
+            if (msg.runId === 'reanchor') session.turns = REANCHOR_TURN_LIMIT - 1;
+            return { text: JSON.stringify({ action: 'done', message: previousAnswer }) };
+          }
+          if (msg.runId === 'cancel') {
+            await new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+              correctionStarted.resolve();
+            });
+          }
+          if (prompt.includes(previousAnswer)) {
+            return { text: JSON.stringify({ action: 'done', message: correctedAnswer }) };
+          }
+          throw new Error('Missing previous answer');
+        },
+        async close() { closes.push(session); },
+      }),
+    }, {});
+    sessions.push(session);
+    return session;
+  });
+  const endRun = (runId, outcome) => new Promise((resolve) => {
+    const receive = (data) => {
+      const msg = JSON.parse(data);
+      if (msg.type !== 'end_run_ack' || msg.runId !== runId) return;
+      ws.off('message', receive);
+      resolve();
+    };
+    ws.on('message', receive);
+    ws.send(JSON.stringify({ type: 'end_run', runId, outcome }));
+  });
+
+  try {
+    await once(ws, 'open');
+    const serverWs = [...wss.clients].at(-1);
+    for (const runId of ['reuse', 'reanchor', 'cancel']) {
+      const context = { runId, backend: 'claude', scope: 'local-read', resultSchema };
+      const query = (id, fields) => reply(ws, { type: 'query_action', id, ...buildQueryActionPayload({ ...context, ...fields }) });
+      const first = await query('initial', { ...page, attachments: [image] });
+      assert.equal(first.action.message, previousAnswer);
+      const original = requests.at(-1);
+      assert.deepEqual(original.images, [image]);
+      assert.deepEqual(runImagesFor(serverWs, runId), [image]);
+      assert.ok(!closes.includes(original.session));
+
+      const correction = query('correction', {
+        ...page, lastResults: [{ detail: 'Large previous page result' }],
+        resultSchemaError, resultSchemaPreviousAnswer: previousAnswer,
+      });
+      if (runId === 'cancel') {
+        await correctionStarted.promise;
+        const ended = endRun(runId, 'stopped');
+        assert.equal((await correction).aborted, true);
+        await ended;
+      } else {
+        assert.equal((await correction).action.message, correctedAnswer);
+        assert.deepEqual(runImagesFor(serverWs, runId), [image]);
+        await endRun(runId, 'done');
+      }
+      const corrected = requests.at(-1);
+      assert.equal(corrected.session !== original.session, runId === 'reanchor');
+      assert.ok(corrected.prompt.includes(previousAnswer));
+      assert.ok(corrected.prompt.includes(resultSchemaError));
+      assert.ok(corrected.prompt.includes(JSON.stringify(resultSchema)));
+      assert.doesNotMatch(corrected.prompt, /A product page|Large previous page result/);
+      assert.equal(corrected.images, undefined);
+      assert.deepEqual(runImagesFor(serverWs, runId), []);
+      assert.ok(closes.includes(corrected.session));
+    }
+    assert.equal(sessions.length, 4);
+  } finally {
+    ws.terminate();
     await closeAllSessions();
     await new Promise((resolve) => bridge.server.close(resolve));
     resetSessionFactory();

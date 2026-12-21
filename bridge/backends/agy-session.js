@@ -457,6 +457,14 @@ export class AgentSession {
   async turn(params, signal, meta, { bypassReuse: forceFullObservation = false } = {}) {
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
+    if (typeof params?.resultSchemaPreviousAnswer === 'string') {
+      try {
+        return await this.exchange([{ kind: 'observation', text: buildObservation(params) }], signal, null, meta);
+      } catch (err) {
+        if (err?.code === 'AGY_SESSION_ABORTED') this.abortedTurnWritten = true;
+        throw err;
+      }
+    }
     let screenFile = '';
     if (params?.screenshot) {
       if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
@@ -542,7 +550,7 @@ export class AgentSession {
         kind: 'preamble',
         text: buildSessionPreamble({
           goal: this.goal,
-          threadContext: this.threadContext,
+          threadContext: params.threadContext ?? this.threadContext,
           sessionNote,
           scope: this.scope,
           mcpAllowedHosts: this.mcpAllowedHosts,

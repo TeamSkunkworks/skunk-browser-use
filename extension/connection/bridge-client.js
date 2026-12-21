@@ -47,6 +47,7 @@ const QUERY_ACTION_FIELDS = [
   'remainingTokenBudget',
   'resultSchema',
   'resultSchemaError',
+  'resultSchemaPreviousAnswer',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;

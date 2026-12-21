@@ -926,7 +926,8 @@ export class AgentLoop {
 
   async queryBridgeAction(params, options = {}, { forceAttachments = false } = {}) {
     const bridgeClient = this.bridgeClient;
-    const tracksConnection = this.runAttachments.length > 0
+    const usesAttachments = typeof params.resultSchemaPreviousAnswer !== 'string' && this.runAttachments.length > 0;
+    const tracksConnection = usesAttachments
       && typeof bridgeClient?.connect === 'function'
       && Number.isInteger(bridgeClient.connectionGeneration);
     let queryParams = params;
@@ -953,7 +954,7 @@ export class AgentLoop {
       },
     });
     this.preQueryFailure = null;
-    if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
+    if (!response?.attachmentsMissing || forceAttachments || !usesAttachments) {
       return response;
     }
     return this.queryBridgeAction(params, options, { forceAttachments: true });
@@ -1709,7 +1710,7 @@ export class AgentLoop {
                 }
               }
               try {
-                retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, checked.validation, stepQueryOptions);
+                retried = await this.retryStructuredDone(snapshot, answer, checked.validation);
               } catch (e) {
                 if (e instanceof RunTimeLimitError) throw e;
                 if (this.isStopped) break;
@@ -2400,7 +2401,7 @@ export class AgentLoop {
     return validateResultAgainstSchema(keysRedacted, this.resultSchema);
   }
 
-  async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {
+  async retryStructuredDone(snapshot, initialAnswer, initialValidation) {
     const fallback = {
       answer: initialAnswer,
       structured: { ok: false, reason: initialValidation.reason, errors: initialValidation.errors },
@@ -2414,10 +2415,10 @@ export class AgentLoop {
     const queryStartedAt = Date.now();
     const query = this.trackQueryAbort(queryAbortController.signal);
     const queryPromise = this.queryBridgeAction(
-      this.buildActionQuery(snapshot, logs, repeatNote, {
-        ...stepQueryOptions,
-        screenshot: undefined,
+      this.secretVault.redact({
+        ...this.actionQueryContext(snapshot),
         resultSchemaError: initialValidation.reason,
+        resultSchemaPreviousAnswer: initialAnswer,
       }),
       query.options,
     );
@@ -2470,22 +2471,11 @@ export class AgentLoop {
     };
   }
 
-  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
-    const readResultArchive = this.readResultArchiveSummary();
-    return this.secretVault.redact({
+  actionQueryContext(snapshot) {
+    return {
       goal: this.goal,
-      attachments,
       url: snapshot.url,
-      title: snapshot.title,
-      snapshotText: snapshot.visibleText,
-      overflowNote: snapshot.blockingDialog?.reason
-        ? [snapshot.overflowNote, `A dialog is open outside the MCP target scope (${snapshot.blockingDialog.reason}). Ask the user to handle it.`].filter(Boolean).join('\n')
-        : snapshot.overflowNote,
-      dialogMessage: snapshot.dialogMessage,
-      interactiveElements: snapshot.interactiveElements,
       step: this.currentStep,
-      history: this.history,
-      threadContext: this.threadContext,
       backend: this.backend,
       model: this.model,
       effort: this.effort,
@@ -2493,6 +2483,29 @@ export class AgentLoop {
       scope: this.scope,
       runId: this.runId,
       conversationId: this.conversationId,
+      screenToModel: this.screenToModel,
+      mcp: this.mcp ? true : undefined,
+      mcpGoal: this.mcpGoal ? true : undefined,
+      allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
+      userInstructions: this.userInstructions,
+      resultSchema: this.resultSchema || undefined,
+    };
+  }
+
+  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly }) {
+    const readResultArchive = this.readResultArchiveSummary();
+    return this.secretVault.redact({
+      ...this.actionQueryContext(snapshot),
+      attachments,
+      title: snapshot.title,
+      snapshotText: snapshot.visibleText,
+      overflowNote: snapshot.blockingDialog?.reason
+        ? [snapshot.overflowNote, `A dialog is open outside the MCP target scope (${snapshot.blockingDialog.reason}). Ask the user to handle it.`].filter(Boolean).join('\n')
+        : snapshot.overflowNote,
+      dialogMessage: snapshot.dialogMessage,
+      interactiveElements: snapshot.interactiveElements,
+      history: this.history,
+      threadContext: this.threadContext,
       consoleText: logs.consoleText,
       networkText: logs.networkText,
       downloadText: snapshot.downloadText || '',
@@ -2502,18 +2515,11 @@ export class AgentLoop {
       siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
       ...(readResultArchive ? { readResultArchive } : {}),
-      screenToModel: this.screenToModel,
       screenshot,
       screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
-      mcp: this.mcp ? true : undefined,
-      mcpGoal: this.mcpGoal ? true : undefined,
-      allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
-      userInstructions: this.userInstructions,
       siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
-      resultSchema: this.resultSchema || undefined,
-      resultSchemaError: resultSchemaError || undefined,
     });
   }
 
