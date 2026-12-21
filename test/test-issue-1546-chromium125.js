@@ -93,9 +93,24 @@ test('하한 통합 검사는 지정한 경로에 실행 파일이 없으면 다
   assert.match(integrated.stdout, /executable doesn't exist at .*missing-chromium/);
 });
 
-test('디버거 자동 연결은 모든 세션에서 iframe과 워커를 명시적으로 포함한다', () => {
+test('기본 자동 연결 두 곳은 공통 필터를 쓰고 프레임 읽기용 자동 연결은 iframe만 포함한다', () => {
   const controller = fs.readFileSync(path.join(ROOT, 'extension', 'agent', 'cdp', 'cdp-session-manager.js'), 'utf8');
-  assert.equal((controller.match(/flatten: true,\s*\n\s*filter:/g) || []).length, 3);
-  assert.match(controller, /\{ type: 'iframe', exclude: false \}/);
-  assert.match(controller, /\{ type: 'service_worker', exclude: false \}/);
+  const filter = controller.match(/const AUTO_ATTACH_TARGET_FILTER = \[([\s\S]*?)\];/)?.[1];
+  assert.ok(filter, 'AUTO_ATTACH_TARGET_FILTER 선언이 없습니다.');
+  assert.deepEqual(filter.trim().split(/\r?\n/).map((line) => line.trim()), [
+    "{ type: 'iframe', exclude: false },",
+    "{ type: 'page', exclude: false },",
+    "{ type: 'worker', exclude: false },",
+    "{ type: 'service_worker', exclude: false },",
+    '{ exclude: true },',
+  ]);
+  const calls = [...controller.matchAll(/this\.sendCommand\((\w+), 'Target\.setAutoAttach', \{([^]*?)\n\s*\}/g)];
+  assert.deepEqual(calls.map(([, owner, options]) => [
+    owner,
+    options.match(/flatten: true,\s*\n\s*filter: (.+),/)?.[1],
+  ]), [
+    ['target', 'AUTO_ATTACH_TARGET_FILTER'],
+    ['child', 'AUTO_ATTACH_TARGET_FILTER'],
+    ['owner', "[{ type: 'iframe' }, { exclude: true }]"],
+  ]);
 });

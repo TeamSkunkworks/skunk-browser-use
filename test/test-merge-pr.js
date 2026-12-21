@@ -197,6 +197,10 @@ test('invalid changes path filter or job condition refuses to choose required ch
     )),
     /chromium-125 작업의 조건식/,
   );
+  assert.throws(
+    () => workflowContract(ci.replace("github.actor != 'dependabot[bot]'", "github.actor == 'dependabot[bot]'")),
+    /coverage-comment 작업의 조건식/,
+  );
 });
 
 test('required checks follow changed paths, including renames', () => {
