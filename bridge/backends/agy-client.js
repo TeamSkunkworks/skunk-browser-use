@@ -5,7 +5,7 @@ import path from 'path';
 import os from 'os';
 import { escapeObservationText, formatObservationEntries, observationEntries } from '../../extension/agent/snapshot/dom-snapshot.js';
 import { elementDeltaText } from './element-delta.js';
-import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText, DIALOG_MESSAGE_CAP, publicPageUrl } from '../../extension/agent/page-tools.js';
+import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText, DIALOG_MESSAGE_CAP, JAVASCRIPT_RESULT_MAX, JAVASCRIPT_RESULT_MIN, javascriptResultCap, publicPageUrl } from '../../extension/agent/page-tools.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../../extension/settings/user-instructions.js';
 import { normalizeSiteNotePayload } from '../../extension/settings/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, READ_ONLY_ACTIONS, localActionsFor, normalizeExecScope } from '../../extension/shared/exec-scope.js';
@@ -1056,7 +1056,7 @@ const ACTION_PROPERTIES = {
   toX: { type: 'integer' },
   toY: { type: 'integer' },
   cursor: { type: 'string' },
-  maxLength: { type: 'integer' },
+  maxLength: { type: 'integer', description: `Optional result length in characters. For javascript, defaults to ${ACTION_RESULT_CAP} and is clamped to ${JAVASCRIPT_RESULT_MIN}-${JAVASCRIPT_RESULT_MAX}.` },
   all: { type: 'boolean', description: 'save_download only: when true, extract and save all pages internally without returning page text to the model' },
   format: {
     type: 'string',
@@ -1897,7 +1897,8 @@ ${tabChanges ? '- navigate { url } url must be an absolute URL (e.g. https://...
 ${tabChanges ? `- switch_tab { tabId } uses the numeric ID without the display prefix "#".
 - new_tab { url } url must be an absolute URL (e.g. https://...)
 - close_tab { tabId? } closes that tab, or the current tab when tabId is omitted
-` : ''}${mcp ? '' : '- javascript { code } runs in the page. Put the value you need in a return statement. The code is the body of an async function.\n'}- read_console
+` : ''}${mcp ? '' : `- javascript { code, maxLength? } runs in the page. Put the value you need in a return statement. The code is the body of an async function. Results are limited to ${ACTION_RESULT_CAP.toLocaleString('en-US')} characters by default. Set maxLength only when needed (clamped to ${JAVASCRIPT_RESULT_MIN}–${JAVASCRIPT_RESULT_MAX.toLocaleString('en-US')} characters). Return only the fields you need, and prefer read for long text or extract_table for tables.
+`}- read_console
 - read_network
 ${mcp ? '' : `- save_pdf { landscape?, printBackground?, filename?, maxBytes? } requests a browser download of the current page as a PDF.
 - save_download { source, format, filename?, all?, ref?, maxRows?, maxLength? } requests a browser download of the last successful extract_table or read result. Use all: true when the user wants only a file: the extension reads every cursor page from the same tab and document and returns counts and statuses, not the extracted text. complete=true confirms extraction only. ref selects the table or text scope; maxRows and maxLength cap each page (up to 1000 rows / 20000 characters). The 2 MiB file limit and rendered_only/clipped-table checks still apply.
@@ -2422,10 +2423,12 @@ export function formatLastActionResult(lastResults) {
     const detail = String(item.detail || '');
     if (action === 'read_file' ? !detail : !detail.trim()) continue;
     const target = oneLine(item.target, RESULT_TARGET_LENGTH);
+    const cap = action === 'javascript' ? javascriptResultCap(item.maxLength)
+      : LOCAL_RESULT_ACTIONS.has(action) ? LOCAL_BATCH_RESULT_CAP : ACTION_RESULT_CAP;
     entries.push({
       action,
       label: target ? `${action} ${target}` : action,
-      detail: ['read', 'read_file', 'extract_table', 'get_read_result'].includes(action) ? detail : capTextOnce(detail, LOCAL_RESULT_ACTIONS.has(action) ? LOCAL_BATCH_RESULT_CAP : ACTION_RESULT_CAP),
+      detail: ['read', 'read_file', 'extract_table', 'get_read_result'].includes(action) ? detail : capTextOnce(detail, cap),
     });
   }
   if (!entries.length) return '';

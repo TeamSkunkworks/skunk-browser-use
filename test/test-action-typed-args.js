@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 test('press_enter accepts only boolean values in every action input format', () => {
   for (const pressEnter of ['false', 'true', 0, 1, [], {}, '   ', '\t', '']) {
@@ -205,6 +208,45 @@ test('tab actions accept the displayed # prefix without relaxing integer validat
   }
   assert.throws(() => extractAndValidateAction('{"action":"click","ref":"#48"}'), /non-negative integer/);
 });
+
+test('browser preamble explains javascript result limits and when to use other actions', () => {
+  const prompt = buildSessionPreamble({ goal: 'Inspect the page', scope: 'browser' });
+  assert.match(prompt, /javascript \{ code, maxLength\? \}.*4,000 characters by default.*200–20,000 characters.*prefer read for long text or extract_table for tables/);
+});
+
+for (const { name, maxLength, expectedLength, truncated } of [
+  { name: 'default', expectedLength: 4000, truncated: true },
+  { name: 'default for an empty string', maxLength: '', expectedLength: 4000, truncated: true },
+  { name: 'default for a whitespace-only string', maxLength: '   ', expectedLength: 4000, truncated: true },
+  { name: 'above maximum', maxLength: 30000, expectedLength: 20000, truncated: true },
+  { name: 'below minimum', maxLength: 0, expectedLength: 200, truncated: true },
+  { name: 'explicit larger budget', maxLength: 18000, expectedLength: 16011, truncated: false },
+]) {
+  test(`javascript result respects its ${name} length through the bridge`, async () => {
+    const cdpController = new CdpController();
+    cdpController.withSession = (tabId, work) => work({ tabId });
+    let pageValue;
+    cdpController.evaluate = async (_target, expression) => {
+      const result = await runInNewContext(expression);
+      pageValue = result.value;
+      return result;
+    };
+    const loop = new AgentLoop({ cdpController, onStepLog() {}, onStatusChange() {} });
+    loop.targetTabId = 1;
+    const code = `return { text: 'x'.repeat(${truncated ? 24000 : 16000}) }`;
+    const action = extractAndValidateAction({ action: 'javascript', code, maxLength });
+    const outcome = await loop.executeAction(action, null);
+    assert.equal(outcome.ok, true);
+    loop.recordSuccess({ url: 'https://example.com/' }, action, '', outcome);
+    const formatted = formatLastActionResult(JSON.parse(JSON.stringify(loop.lastResults)));
+    const expected = truncated
+      ? `{"text":"${'x'.repeat(expectedLength - 9)}\n[truncated: showing ${expectedLength} of 24011 chars]`
+      : JSON.stringify({ text: 'x'.repeat(expectedLength - 11) });
+    assert.equal(pageValue, expected);
+    assert.equal(outcome.detail, expected);
+    assert.equal(formatted, expected);
+  });
+}
 
 test('preambles show parseable JSON examples permitted by their scopes', () => {
   for (const [scope, expected] of [['browser', ['click', 'batch']], ['read-only', ['snapshot']]]) {
