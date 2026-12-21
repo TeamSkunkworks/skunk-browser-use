@@ -82,12 +82,7 @@ let rawQueueFullWarningLogged = false;
 let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
-const versions = {
-  bridge: bridgeRevision(),
-  contract: MESSAGE_CONTRACT_ID,
-  extensionSource: extensionSourceRevision(),
-  node: process.version,
-};
+let versions;
 
 export function isDevMode(env = process.env) {
   return /^(1|true)$/i.test(String(env.AGY_BRIDGE_DEV || '').trim());
@@ -669,6 +664,12 @@ function copyLabel(entry, key, value) {
 }
 
 function supportEntry(base, context, body, usageUnit) {
+  versions ??= {
+    bridge: bridgeRevision(),
+    contract: MESSAGE_CONTRACT_ID,
+    extensionSource: extensionSourceRevision(),
+    node: process.version,
+  };
   const entry = {
     ...base,
     versions,
@@ -1347,7 +1348,6 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       const entry = supportEntry(base, context, body, usageUnit);
       enqueueSupportWrite(configuredSupportPath, `${JSON.stringify(entry)}\n`, maxBytes);
     } catch (err) {
-      supportWriteDroppedLines += 1;
       syncWarningFlags();
       warnOnce(writeWarning, `[Bridge][dev] Failed to prepare support log for ${configuredSupportPath}: ${err?.message || err}`);
       rememberWarningFlags();

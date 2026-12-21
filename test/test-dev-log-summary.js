@@ -283,6 +283,60 @@ test('dev log moves the file to one previous generation once it passes its byte 
   }
 });
 
+test('support log computes and caches versions only when preparing its first entry', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-versions-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const manifest = fileURLToPath(new URL('../extension/manifest.json', import.meta.url));
+  const statSync = fs.statSync;
+  let manifestStats = 0;
+  t.mock.method(fs, 'statSync', (name, ...args) => {
+    if (name === manifest) manifestStats += 1;
+    return statSync(name, ...args);
+  });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const logger = await import('../bridge/core/dev-log.js?test-lazy-versions');
+  assert.equal(manifestStats, 0);
+  const context = { kind: 'action', toConsole: false };
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  logger.devLog(context, '', undefined, { ...env, AGY_BRIDGE_DEV: '0' });
+  logger.devLog(context, '', undefined, { AGY_BRIDGE_DEV: '1' });
+  assert.equal(manifestStats, 0);
+
+  logger.devLog(context, '', undefined, env);
+  assert.equal(manifestStats, 1);
+  logger.devLog(context, '', undefined, env);
+  await logger.flushDevLog();
+  assert.equal(manifestStats, 1);
+
+  const [first, second] = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.match(first.versions.extensionSource, /^[a-f0-9]{12}$/);
+  assert.deepEqual(second.versions, first.versions);
+});
+
+test('support log preparation failure does not report a drop on the next drain', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-prepare-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const context = { kind: 'action', toConsole: false };
+  const warnings = t.mock.method(console, 'warn', () => {});
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const usage = { get incomplete() { throw new Error('invalid usage'); } };
+  devLog({ ...context, step: 1, usage }, '', undefined, env);
+  assert.match(warnings.mock.calls[0]?.arguments[0] ?? '', /Failed to prepare support log.*invalid usage/);
+
+  devLog({ ...context, step: 2 }, '', undefined, env);
+  await flushDevLog();
+  const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(entries.map(({ step }) => step), [2]);
+  assert.equal(warnings.mock.calls.length, 1);
+});
+
 test('support log drains in order after slow rotation and reports dropped lines', { timeout: 5000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-queue-'));
   const file = path.join(dir, 'nested', 'dev.jsonl');
