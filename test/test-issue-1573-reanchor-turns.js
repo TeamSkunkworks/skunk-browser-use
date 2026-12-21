@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AgySession, modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/agy-session.js';
+import { AgySession, modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/backends/agy-session.js';
 
 function scriptedAgySession(responses, { failWrites = [] } = {}) {
   const written = [];
@@ -51,21 +51,20 @@ test('10 valid turns without retries reach the reanchor limit at 10 model turns'
   assert.equal(written.length, REANCHOR_TURN_LIMIT);
 });
 
-test('retries mixed into 5 valid answers reach the limit at 10 model turns', async () => {
-  const responses = Array.from({ length: 5 }, () => [{ action: 'fly' }, { action: 'scroll', direction: 'down' }]).flat();
+test('format retries do not reach the reanchor limit before 10 valid answers', async () => {
+  const responses = Array.from({ length: REANCHOR_TURN_LIMIT }, () => [
+    { action: 'fly' }, { action: 'fly' }, { action: 'scroll', direction: 'down' },
+  ]).flat();
   const { session, written } = scriptedAgySession(responses);
-  for (let step = 1; step <= 5; step++) {
+  for (let step = 1; step <= REANCHOR_TURN_LIMIT; step++) {
     const reply = await askStep(session, step);
     assert.equal(reply.action.action, 'scroll');
-    assert.equal(reply.attempt, 2);
+    assert.equal(reply.attempt, 3);
     assert.equal(session.turns, step);
-    assert.equal(session.modelTurns, step * 2);
-    assert.equal(shouldReanchor(session, { url: 'https://portal.example.com/' }), step * 2 >= REANCHOR_TURN_LIMIT);
+    assert.equal(session.modelTurns, step * 3);
+    assert.equal(shouldReanchor(session, { url: 'https://portal.example.com/' }), step === REANCHOR_TURN_LIMIT);
   }
-  assert.equal(written.length, 10);
-  assert.equal(session.turns, 5);
-  assert.equal(session.modelTurns, 10);
-  assert.equal(shouldReanchor(session, { url: 'https://portal.example.com/' }), true);
+  assert.equal(written.length, REANCHOR_TURN_LIMIT * 3);
 });
 
 test('a request that was never written does not count as a model turn', async () => {
@@ -120,9 +119,12 @@ test('modelTurnCount prefers model turns and falls back to turns for plain sessi
   assert.equal(modelTurnCount({ turns: 4 }), 4);
   assert.equal(modelTurnCount({}), 0);
   assert.equal(modelTurnCount(null), 0);
+});
+
+test('origin changes reanchor only after a prompt has been written', () => {
   assert.equal(shouldReanchor(
-    { modelTurns: REANCHOR_TURN_LIMIT, turns: 2, lastUrl: 'https://example.com/a' },
-    { url: 'https://example.com/a' },
+    { modelTurns: REANCHOR_TURN_LIMIT, turns: 0, lastUrl: 'https://example.com/a' },
+    { url: 'https://other.example.com/b' },
   ), true);
   assert.equal(shouldReanchor(
     { turns: 1, lastUrl: 'https://example.com/a#part' },

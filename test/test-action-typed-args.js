@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { actionSchemaFor, extractAndValidateAction } from '../bridge/agy-client.js';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 test('press_enter accepts only boolean values in every action input format', () => {
   for (const pressEnter of ['false', 'true', 0, 1, [], {}, '   ', '\t', '']) {
@@ -111,7 +114,7 @@ test('a parsed non-action does not hide a later action', () => {
   assert.equal(extractAndValidateAction(`I will pass ["ref"] and then: ${done}`).message, 'hi');
   assert.equal(extractAndValidateAction(`{"note":1} ${done}`).message, 'hi');
   assert.throws(() => extractAndValidateAction('{"note":1}'), /Missing "action" string field/);
-  assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Batch action 1 must be a JSON object/);
+  assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Missing "action" string field/);
 });
 
 test('a parsed batch that fails validation is not replaced by an inner action', () => {
@@ -164,4 +167,112 @@ test('done with an object message and no reason does not copy the object into re
 
 test('unclosed JSON candidates are bounded', () => {
   assert.throws(() => extractAndValidateAction('['.repeat(100000)));
+});
+
+test('single-key action wrappers use the same scope and argument validation as flat actions', () => {
+  assert.deepEqual(extractAndValidateAction('{"click":{"ref":"48"}}'), {
+    action: 'click', ref: '48', reason: 'Perform click',
+  });
+  assert.equal(extractAndValidateAction('{"done":{"message":"안녕"}}', 'read-only').message, '안녕');
+  assert.equal(extractAndValidateAction('{"navigate":{"url":"https://example.com"}}').url, 'https://example.com');
+  assert.throws(() => extractAndValidateAction('{"click":{}}'), /needs/);
+  for (const raw of [
+    '{"click":{"ref":48},"done":{"message":"hi"}}',
+    '{"click":{"ref":48,"action":"done"}}',
+    '{"click":[{"ref":48}]}',
+  ]) {
+    assert.throws(() => extractAndValidateAction(raw), /Missing "action"/);
+  }
+  assert.throws(() => extractAndValidateAction('{"click":{"ref":48}}', 'read-only'), /Missing "action"/);
+});
+
+test('batch type aliases and wrappers preserve order and cannot bypass batch validation', () => {
+  const batch = extractAndValidateAction('{"action":"batch","actions":[{"type":"form_input","ref":"169","text":"DevOps"},{"click":{"ref":"170"}}]}');
+  assert.deepEqual(batch.actions, [
+    { action: 'form_input', ref: '169', text: 'DevOps', reason: 'Perform form_input' },
+    { action: 'click', ref: '170', reason: 'Perform click' },
+  ]);
+  assert.equal(extractAndValidateAction('{"action":"batch","actions":[{"type":"click","ref":170}]}').action, 'click');
+  for (const item of [{ type: 'done', message: 'hi' }, { shell: { command: 'dir' } }, { action: null, type: 'click', ref: 1 }]) {
+    assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [item] }), /Batch action 1/);
+  }
+  assert.throws(() => extractAndValidateAction('{"action":"batch","actions":[{"type":"click"}]}'), /needs/);
+});
+
+test('tab actions accept the displayed # prefix without relaxing integer validation', () => {
+  for (const action of ['switch_tab', 'close_tab']) {
+    assert.equal(extractAndValidateAction({ action, tabId: '#525323010' }).tabId, '525323010');
+    for (const tabId of ['##12', '#-1', '#12x', '#9007199254740992']) {
+      assert.throws(() => extractAndValidateAction({ action, tabId }), /non-negative integer/);
+    }
+  }
+  assert.throws(() => extractAndValidateAction('{"action":"click","ref":"#48"}'), /non-negative integer/);
+});
+
+test('browser preamble explains javascript result limits and when to use other actions', () => {
+  const prompt = buildSessionPreamble({ goal: 'Inspect the page', scope: 'browser' });
+  assert.match(prompt, /javascript \{ code, maxLength\? \}.*4,000 characters by default.*200–20,000 characters.*prefer read for long text or extract_table for tables/);
+});
+
+for (const { name, maxLength, expectedLength, truncated } of [
+  { name: 'default', expectedLength: 4000, truncated: true },
+  { name: 'default for an empty string', maxLength: '', expectedLength: 4000, truncated: true },
+  { name: 'default for a whitespace-only string', maxLength: '   ', expectedLength: 4000, truncated: true },
+  { name: 'above maximum', maxLength: 30000, expectedLength: 20000, truncated: true },
+  { name: 'below minimum', maxLength: 0, expectedLength: 200, truncated: true },
+  { name: 'explicit larger budget', maxLength: 18000, expectedLength: 16011, truncated: false },
+]) {
+  test(`javascript result respects its ${name} length through the bridge`, async () => {
+    const cdpController = new CdpController();
+    cdpController.withSession = (tabId, work) => work({ tabId });
+    let pageValue;
+    cdpController.evaluate = async (_target, expression) => {
+      const result = await runInNewContext(expression);
+      pageValue = result.value;
+      return result;
+    };
+    const loop = new AgentLoop({ cdpController, onStepLog() {}, onStatusChange() {} });
+    loop.targetTabId = 1;
+    const code = `return { text: 'x'.repeat(${truncated ? 24000 : 16000}) }`;
+    const action = extractAndValidateAction({ action: 'javascript', code, maxLength });
+    const outcome = await loop.executeAction(action, null);
+    assert.equal(outcome.ok, true);
+    loop.recordSuccess({ url: 'https://example.com/' }, action, '', outcome);
+    const formatted = formatLastActionResult(JSON.parse(JSON.stringify(loop.lastResults)));
+    const expected = truncated
+      ? `{"text":"${'x'.repeat(expectedLength - 9)}\n[truncated: showing ${expectedLength} of 24011 chars]`
+      : JSON.stringify({ text: 'x'.repeat(expectedLength - 11) });
+    assert.equal(pageValue, expected);
+    assert.equal(outcome.detail, expected);
+    assert.equal(formatted, expected);
+  });
+}
+
+test('preambles show parseable JSON examples permitted by their scopes', () => {
+  for (const [scope, expected] of [['browser', ['click', 'batch']], ['read-only', ['snapshot']]]) {
+    const prompt = buildSessionPreamble({ goal: 'Inspect the page', scope });
+    const examples = Array.from(prompt.matchAll(/^.* Example: (\{.*\})$/gm), ([, json]) => {
+      const example = JSON.parse(json);
+      if (example.action === 'batch') assert.ok(example.actions.every((item) => typeof item.action === 'string'));
+      return extractAndValidateAction(example, scope).action;
+    });
+    assert.deepEqual(examples, expected);
+  }
+});
+
+test('retry prompts explain the specific format rejected by the parser', () => {
+  for (const [input, guidance, exampleAction] of [
+    ['Plain text', /without Markdown or surrounding text/, 'snapshot'],
+    ['{"note":"Plain text"}', /not use the action name as a wrapper key/, 'snapshot'],
+    ['{"action":"batch","actions":[{}]}', /"action" string in each batch item, not "type"/, 'batch'],
+  ]) {
+    assert.throws(() => extractAndValidateAction(input), (error) => {
+      const retry = buildRetryPrompt(error.message);
+      assert.match(retry, guidance);
+      const example = JSON.parse(retry.match(/ Example(?: of valid JSON)?: (\{.*\})/)[1]);
+      assert.equal(example.action, exampleAction);
+      assert.equal(extractAndValidateAction(example).action, exampleAction);
+      return true;
+    });
+  }
 });

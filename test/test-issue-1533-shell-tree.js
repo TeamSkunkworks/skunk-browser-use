@@ -3,7 +3,8 @@ import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
-import { runLocalAction } from '../bridge/local-actions.js';
+import { listWindowsProcesses } from '../bridge/backends/agy-client.js';
+import { runLocalAction } from '../bridge/local/local-actions.js';
 
 const PARENT_PID = 4242;
 const CHILD_PID = 5252;
@@ -44,6 +45,7 @@ function installWindowsSpawn(t) {
   let killCode = 0;
   let killEffect = () => {};
   let listingFails = false;
+  let listingTruncated = false;
   let parentExited = true;
   let lastShell = null;
   let extraRows = [];
@@ -69,6 +71,7 @@ function installWindowsSpawn(t) {
       alive.add(row.pid);
     }
     listingFails = false;
+    listingTruncated = false;
     parentExited = !parentAlive;
     lastShell = null;
     extraRows = [];
@@ -116,9 +119,10 @@ function installWindowsSpawn(t) {
         }
         const now = Date.now();
         const rows = [...ROWS, ...extraRows];
-        const text = rows.filter((row) => alive.has(row.pid))
+        const body = rows.filter((row) => alive.has(row.pid))
           .map((row) => `${row.pid}\t${row.parentPid}\t${row.name}\t${new Date(now + row.offsetMs).toISOString()}`)
           .join('\n') + '\n';
+        const text = listingTruncated ? body : `${body}__AGY_WIN32_PROCESS_END__\n`;
         proc.stdout.emit('data', Buffer.from(text, 'utf8'));
         proc.emit('close', 0, null);
       });
@@ -159,6 +163,7 @@ function installWindowsSpawn(t) {
     remove(pid) { alive.delete(pid); },
     setKillEffect(effect) { killEffect = effect; },
     setListingFails(value) { listingFails = value; },
+    setListingTruncated(value) { listingTruncated = Boolean(value); },
     addListingRow(row) {
       extraRows.push(row);
       alive.add(row.pid);
@@ -359,6 +364,66 @@ test('Windows process listing failures include the failure reason in diagnostic 
   )));
 });
 
+test('Windows process listing fails closed when PowerShell exits 0 without completion marker', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  const fake = installWindowsSpawn(t);
+  const warnings = [];
+  t.mock.method(console, 'warn', (message) => { warnings.push(String(message)); });
+  fake.reset({ parentAlive: false });
+  fake.setListingTruncated(true);
+  const controller = new AbortController();
+  const stopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: controller.signal },
+  );
+  await fake.spawned;
+  controller.abort();
+  await assertUnconfirmed(stopped);
+  assert.ok(warnings.some((message) => (
+    message.includes('Windows process listing failed') && message.includes('before completing process listing')
+  )));
+});
+
+test('Windows process listing bounds queued requests by total deadline without dispatching expired ones', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  let spawnCount = 0;
+  const warnings = [];
+  t.mock.method(console, 'warn', (message) => { warnings.push(String(message)); });
+  const spawn = t.mock.method(childProcess, 'spawn', (_file, args) => {
+    const argsText = (args ?? []).join(' ');
+    assert.ok(argsText.includes('Win32_Process'));
+    spawnCount += 1;
+    const proc = fakeProc(7778);
+    const timer = setTimeout(() => {
+      const text = `${PARENT_PID}\t${UNRELATED_PID}\tpowershell.exe\t${new Date().toISOString()}\n__AGY_WIN32_PROCESS_END__\n`;
+      proc.stdout.emit('data', Buffer.from(text, 'utf8'));
+      proc.emit('close', 0, null);
+    }, 150);
+    proc.kill = () => clearTimeout(timer);
+    return proc;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const started = Date.now();
+  const first = listWindowsProcesses(1000);
+  const second = listWindowsProcesses(40);
+  assert.equal(await second, null);
+  assert.ok(Date.now() - started < 130, `expired queued request took ${Date.now() - started}ms`);
+  assert.ok(warnings.some((message) => message.includes('Windows process listing failed')));
+  const firstResult = await first;
+  assert.ok(Array.isArray(firstResult) && firstResult.length === 1);
+  assert.equal(spawnCount, 1);
+});
+
 test('Windows cleanup refuses to kill children when the root pid has been reused', async (t) => {
   if (process.platform !== 'win32') {
     t.skip();
@@ -433,6 +498,45 @@ test('Windows cleanup failure includes captured output on stop and timeout', asy
   });
 });
 
+for (const survivingMember of [false, true]) {
+  test(`non-Windows shell abort ${survivingMember ? 'fails with a surviving group member' : 'succeeds with only a zombie leader'}`, async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    const shell = fakeProc(PARENT_PID);
+    let markSpawned;
+    const spawned = new Promise((resolve) => { markSpawned = resolve; });
+    t.mock.method(childProcess, 'spawn', () => {
+      markSpawned();
+      return shell;
+    });
+    t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
+      const member = survivingMember ? `${PARENT_PID} S\n` : '';
+      queueMicrotask(() => callback(null, `${PARENT_PID} Z\n${UNRELATED_PID} S\n${member}`));
+    });
+    const originalKill = process.kill;
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid === -PARENT_PID) return true;
+      return originalKill.call(process, pid, signal);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      Object.defineProperty(process, 'platform', platform);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const controller = new AbortController();
+    const pending = runLocalAction({ action: 'shell', command: 'sleep 30' }, {
+      scope: 'full', signal: controller.signal,
+    });
+    await spawned;
+    controller.abort();
+    await assert.rejects(pending, survivingMember
+      ? { code: 'localCleanupFailed' }
+      : { message: 'Operation aborted by user' });
+  });
+}
+
 test('non-Windows stop and timeout still signal the process group', async (t) => {
   if (process.platform === 'win32') {
     t.skip();
@@ -444,6 +548,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
   process.kill = (pid, signal) => {
     if (typeof pid === 'number' && pid < 0) {
       kills.push([pid, signal]);
+      if (signal === 0) throw Object.assign(new Error('process group exited'), { code: 'ESRCH' });
       if (killFails) {
         const err = new Error('operation not permitted');
         err.code = 'EPERM';
@@ -476,7 +581,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
   await spawned;
   controller.abort();
   await assert.rejects(aborted, { message: 'Operation aborted by user' });
-  assert.deepEqual(kills, [[-PARENT_PID, 'SIGKILL']]);
+  assert.deepEqual(kills, [[-PARENT_PID, 'SIGKILL'], [-PARENT_PID, 0]]);
 
   const timedOut = await runLocalAction(
     { action: 'shell', command: 'sleep 30', timeoutMs: 1000 },
@@ -484,7 +589,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
   );
   assert.match(timedOut, /^timed out after 1000 ms/);
   assert.doesNotMatch(timedOut, /shell cleanup was not confirmed/);
-  assert.deepEqual(kills.at(-1), [-PARENT_PID, 'SIGKILL']);
+  assert.deepEqual(kills.slice(-2), [[-PARENT_PID, 'SIGKILL'], [-PARENT_PID, 0]]);
 
   killFails = true;
   const failedController = new AbortController();

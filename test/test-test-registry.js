@@ -33,6 +33,14 @@ const BASE_CI = [
   '      - run: npm run test:chromium',
 ].join('\n');
 
+test('coverage counts as a unit test execution path only without a file override', () => {
+  const packageJson = { scripts: { test: 'node --test test/test-unit.js' } };
+  const full = parseTestGroups(packageJson, 'run: npm run test:coverage 2>&1 | tee unit.log');
+  assert.deepEqual([...full.ciExecuted], ['test/test-unit.js']);
+  const targeted = parseTestGroups(packageJson, 'run: npm run test:coverage -- test/test-other.js');
+  assert.deepEqual([...targeted.ciExecuted], []);
+});
+
 test('repository test files all have a CI execution path or helper exception', () => {
   assert.ok(SHARED_HELPERS.has('test/test-helpers.js'));
   assert.deepStrictEqual(checkTestRegistry(ROOT), []);
@@ -213,7 +221,7 @@ test('commented-out or non-run CI commands do not count as CI execution paths', 
     assert.equal(groups.ciExecuted.size, 0);
 
     assert.deepStrictEqual(checkTestRegistry(dir), [
-      'CI workflow does not run `npm test` for unit tests',
+      'CI workflow does not run `npm test` or `npm run test:coverage` for unit tests',
       'CI workflow does not run `npm run test:chromium` for Chromium tests',
       'unregistered test file without CI execution path: test/test-browser.js',
       'unregistered test file without CI execution path: test/test-lint.js',

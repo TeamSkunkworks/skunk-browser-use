@@ -24,16 +24,17 @@ function loadReconnect() {
     setToken(token) { this.token = token; },
     async connect() {
       calls.connect += 1;
-      if (this.failConnect) throw new Error('down');
+      if (this.failConnect || (this.expectedToken && this.token !== this.expectedToken)) throw new Error('down');
       this.isConnected = true;
       if (this.notifyStatus) context.handleBridgeStatus(true);
     },
   };
   const context = vm.createContext({
     bridgeClient,
-    drawerTokenInput: null,
+    drawerTokenInput: { value: bridgeClient.token },
+    bridgeSettings: { bridgeToken: bridgeClient.token },
     chrome: { storage: { local: { async set() {} } } },
-    fetch: async () => { throw new Error('no token'); },
+    readBridgeTokenFile: async () => null,
     setTimeout(fn, ms) {
       const id = seq++;
       pending.push({ id, fn, ms });
@@ -48,6 +49,7 @@ function loadReconnect() {
     setBridgeIndicator() {},
     setAgyBadge() {},
     setConnectionState() {},
+    diagResult: { classList: { add() {}, remove() {} } },
     announcePanel() {},
     verifyAgentStatus() { calls.verify += 1; },
     t: (key) => key,
@@ -114,6 +116,19 @@ test('a timer that fires after an outside connect resets instead of keeping 30s'
 
   assert.equal(calls.connect, connectsBefore);
   assert.equal(context.readReconnectDelay(), 5000);
+  assert.equal(pending.length, 0);
+});
+
+test('reconnect uses the newly rotated token from the approved file', async () => {
+  const { context, bridgeClient, pending } = loadReconnect();
+  bridgeClient.failConnect = false;
+  bridgeClient.expectedToken = 'rotated-token';
+  context.readBridgeTokenFile = async () => bridgeClient.expectedToken;
+
+  context.handleBridgeStatus(false);
+  await pending.shift().fn();
+
+  assert.equal(bridgeClient.isConnected, true);
   assert.equal(pending.length, 0);
 });
 

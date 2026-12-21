@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { createHistoryView } from '../extension/history-view.js';
-import { setLocale, t } from '../extension/i18n.js';
-import { createSecretVault } from '../extension/secret-values.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { createHistoryView } from '../extension/history/history-view.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
 import {
   HISTORY_INDEX_KEY,
   HISTORY_INDEX_VERSION,
@@ -16,7 +16,7 @@ import {
   searchThreads,
   summarizeThread,
   threadStorageKey,
-} from '../extension/run-history.js';
+} from '../extension/history/run-history.js';
 
 function withStorage(fn, seed = {}) {
   const previous = globalThis.chrome;
@@ -59,9 +59,13 @@ test('summarizeThread keeps the last turn tokens next to the thread total', () =
   });
   assert.equal(multiTurn.totalTokens, 10000);
   assert.equal(multiTurn.lastTurnTokens, 4000);
+  assert.equal(multiTurn.totalTokensPartial, true);
+  assert.equal(multiTurn.lastTurnTokensPartial, true);
 
   const unreported = summarizeThread({ id: 't4', goal: '토큰 없음', turns: [{ goal: '토큰 없음', outcome: 'done', steps: [] }] });
   assert.equal(unreported.lastTurnTokens, null);
+  assert.equal(unreported.totalTokensPartial, false);
+  assert.equal(unreported.lastTurnTokensPartial, false);
 
   const batch = summarizeThread({
     id: 'b1',
@@ -73,6 +77,19 @@ test('summarizeThread keeps the last turn tokens next to the thread total', () =
     },
   });
   assert.equal(batch.lastTurnTokens, 300);
+});
+
+test('summarizeThread keeps the last executed batch row tokens when later rows never start', () => {
+  const summary = summarizeThread({
+    batch: {
+      rows: [
+        { index: 1, input: 'a', status: 'done', totalTokens: 300, hasTokens: true },
+        { index: 2, input: 'b', status: 'not_started', hasTokens: false },
+        { index: 3, input: 'c', status: 'cancelled', hasTokens: false },
+      ],
+    },
+  });
+  assert.equal(summary.lastTurnTokens, 300);
 });
 
 test('summarizeThread stores 80-char result head and up to 8 navigation hosts', () => {
@@ -264,6 +281,38 @@ test('version 3 indexes are rebuilt once to populate result and domains, and sea
     [HISTORY_INDEX_VERSION_KEY]: 3,
     [HISTORY_INDEX_KEY]: [legacySummary],
     [threadStorageKey(thread.id)]: thread,
+  });
+});
+
+test('version 8 indexes recover partial token totals from saved batch children', async () => {
+  const child = {
+    id: 'partial-child',
+    batchMeta: { batchId: 'parent' },
+    turns: [{ metrics: { totals: { totalTokens: 0, tokenReports: 1, tokenTotalReports: 1, steps: 2 } } }],
+  };
+  const parent = {
+    id: 'parent',
+    batch: {
+      rows: [
+        { index: 1, status: 'done', threadId: child.id, totalTokens: 0, hasTokens: true },
+        { index: 2, status: 'done', totalTokens: 20, hasTokens: true },
+      ],
+    },
+  };
+  await withStorage(async (store, data) => {
+    const [summary] = await store.list();
+    assert.equal(data[HISTORY_INDEX_VERSION_KEY], HISTORY_INDEX_VERSION);
+    assert.equal(summary.totalTokens, 20);
+    assert.equal(summary.totalTokensPartial, true);
+    assert.equal(summary.lastTurnTokens, 20);
+    assert.equal(summary.lastTurnTokensPartial, false);
+    const saved = await store.get(parent.id);
+    assert.equal(summarizeThread(saved).totalTokensPartial, true);
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: 8,
+    [HISTORY_INDEX_KEY]: [{ id: parent.id }, { id: child.id }],
+    [threadStorageKey(parent.id)]: parent,
+    [threadStorageKey(child.id)]: child,
   });
 });
 
@@ -525,6 +574,13 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
       this.append(node);
       return node;
     }
+    prepend(...nodes) {
+      for (const node of [...nodes].reverse()) {
+        node.parentElement?.removeChild?.(node);
+        node.parentElement = this;
+        this.children.unshift(node);
+      }
+    }
     removeChild(node) {
       const index = this.children.indexOf(node);
       if (index >= 0) {
@@ -692,12 +748,14 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
 
   return {
     view,
+    doc,
     search,
     outcomeFilter,
     periodFilter,
     dateFrom,
     dateTo,
     listView,
+    list,
     detailView,
     downloads,
     async flushDownloads() {
@@ -891,7 +949,7 @@ test('createHistoryView warns before saving a scaffold that stops at a step', as
   const now = Date.now();
   const guard = { url: 'https://example.com/task', digest: 'a'.repeat(64) };
   const target = (name, context) => ({ role: 'button', name, label: '', region: JSON.stringify(['', context]), type: '', href: '' });
-  const replayPath = { version: 1, steps: [
+  const replayPath = { version: 2, steps: [
     { before: guard, after: guard, action: { action: 'click' }, target: target('확인', null) },
     { before: guard, after: guard, action: { action: 'click' }, target: target('상세 보기', { kind: 'in', text: '' }) },
   ] };
@@ -1004,4 +1062,287 @@ test('history detail keeps the schema failure badge and passed validation in tur
     [HISTORY_INDEX_KEY]: [summarizeThread(thread)],
     [threadStorageKey(thread.id)]: thread,
   });
+});
+
+test('createHistoryView keeps focus on the same delete button across storage refreshes and falls back only when removed', async (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const now = Date.now();
+  const makeThread = (id, goal, updatedAt) => ({
+    id,
+    goal,
+    createdAt: updatedAt - 1000,
+    updatedAt,
+    turns: [{
+      goal,
+      startedAt: updatedAt - 1000,
+      endedAt: updatedAt,
+      durationMs: 1000,
+      outcome: 'done',
+      result: `${goal} 결과`,
+      stepCount: 1,
+      steps: [],
+    }],
+  });
+  const first = makeThread('first', '첫 번째 기록', now - 1000);
+  const second = makeThread('second', '두 번째 기록', now - 2000);
+  const third = makeThread('third', '세 번째 기록', now - 3000);
+  const added = makeThread('added', '다른 패널 추가 기록', now);
+
+  await withStorage(async (store, data) => {
+    const storageListeners = [];
+    globalThis.chrome.storage.onChanged = {
+      addListener(listener) {
+        storageListeners.push(listener);
+      },
+    };
+    const triggerHistoryChange = async () => {
+      for (const listener of storageListeners) {
+        listener({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } }, 'local');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+
+      const deleteSecond = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === second.id);
+      assert.ok(deleteSecond);
+      deleteSecond.focus();
+      assert.equal(harness.doc.activeElement, deleteSecond);
+
+      data[threadStorageKey(added.id)] = added;
+      data[HISTORY_INDEX_KEY] = [added, first, second, third].map(summarizeThread);
+      await triggerHistoryChange();
+
+      const refreshedDeleteSecond = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === second.id);
+      assert.ok(refreshedDeleteSecond);
+      assert.notEqual(refreshedDeleteSecond, deleteSecond);
+      assert.equal(harness.doc.activeElement, refreshedDeleteSecond);
+
+      const openFirst = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === first.id);
+      openFirst.focus();
+      await triggerHistoryChange();
+      assert.equal(harness.doc.activeElement.classList.contains('history-open'), true);
+      assert.equal(harness.doc.activeElement.dataset.threadId, first.id);
+
+      const currentDeleteSecond = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === second.id);
+      currentDeleteSecond.focus();
+      delete data[threadStorageKey(second.id)];
+      data[HISTORY_INDEX_KEY] = [added, first, third].map(summarizeThread);
+      await triggerHistoryChange();
+
+      assert.equal(harness.doc.activeElement.classList.contains('history-open'), true);
+      assert.equal(harness.doc.activeElement.dataset.threadId, third.id);
+
+      const deleteThird = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === third.id);
+      deleteThird.focus();
+      delete data[threadStorageKey(third.id)];
+      data[HISTORY_INDEX_KEY] = [added, first].map(summarizeThread);
+      await triggerHistoryChange();
+
+      assert.equal(harness.doc.activeElement, harness.search);
+    } finally {
+      harness.view.close();
+    }
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [first, second, third].map(summarizeThread),
+    ...Object.fromEntries([first, second, third].map((entry) => [threadStorageKey(entry.id), entry])),
+  });
+});
+
+test('history view and exports normalize paused_* limit outcomes to paused identically across batch and detail', async () => {
+  const limitOutcomes = ['paused_budget', 'paused_steps', 'paused_time', 'paused_read_chunks', 'paused_stall'];
+  const now = Date.now();
+  const batchThread = {
+    id: 'batch_limit_1',
+    goal: '/check 일괄 실행 (5건)',
+    scheduled: false,
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [],
+    batch: {
+      command: '/check',
+      totalRows: limitOutcomes.length,
+      outcome: 'paused_budget',
+      rows: limitOutcomes.map((outcome, index) => ({
+        index: index + 1,
+        input: `item-${index + 1}`,
+        status: 'error',
+        outcome,
+        result: `${outcome} reached`,
+        stepCount: 2,
+        threadId: `child_${index + 1}`,
+        thread: {
+          id: `child_${index + 1}`,
+          goal: `item-${index + 1}`,
+          turns: [
+            {
+              goal: `item-${index + 1}`,
+              startedAt: now - 500,
+              endedAt: now - 100,
+              durationMs: 400,
+              outcome,
+              label: '',
+              result: `${outcome} reached`,
+              stepCount: 2,
+              steps: [],
+              masked: true,
+            },
+          ],
+        },
+      })),
+    },
+  };
+  const childThreads = batchThread.batch.rows.map((row) => row.thread);
+  const seed = {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [batchThread, ...childThreads].map(summarizeThread),
+    [threadStorageKey(batchThread.id)]: batchThread,
+    ...Object.fromEntries(childThreads.map((entry) => [threadStorageKey(entry.id), entry])),
+  };
+
+  setLocale('ko');
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+      const openBatch = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === batchThread.id);
+      assert.ok(openBatch);
+      await openBatch.onclick();
+      const batchRows = harness.detailView.querySelectorAll('.history-batch-row');
+      assert.equal(batchRows.length, limitOutcomes.length);
+      for (const row of batchRows) {
+        const pill = row.querySelector('.history-outcome');
+        assert.ok(pill);
+        assert.equal(pill.textContent, t('outcome.paused'));
+        assert.equal(pill.dataset.tone, 'paused');
+      }
+
+      const openFirstChild = batchRows[0].querySelector('.history-batch-open');
+      assert.ok(openFirstChild);
+      await openFirstChild.onclick();
+      const detailPill = harness.detailView.querySelector('.history-turn-meta')?.querySelector('.history-outcome');
+      assert.ok(detailPill);
+      assert.equal(detailPill.textContent, t('outcome.paused'));
+      assert.equal(detailPill.dataset.tone, 'paused');
+    } finally {
+      harness.view.close();
+    }
+  }, seed);
+
+  const markdown = formatHistoryExport([batchThread], 'markdown');
+  for (const outcome of limitOutcomes) {
+    assert.equal(markdown.includes(`결과: ${outcome}`), false);
+  }
+  const resultMatches = markdown.match(new RegExp(`- 결과: ${t('outcome.paused')}`, 'g')) || [];
+  assert.equal(resultMatches.length, limitOutcomes.length * 2);
+
+  const exported = JSON.parse(formatHistoryExport([batchThread], 'json'));
+  assert.equal(exported.threads[0].batch.outcome, 'paused');
+  for (const row of exported.threads[0].batch.rows) {
+    assert.equal(row.outcome, 'paused');
+    assert.equal(row.thread.turns[0].outcome, 'paused');
+  }
+});
+
+test('JSON export normalizes a nested batch beneath an unchanged parent row', () => {
+  const nestedBatch = {
+    outcome: 'paused_time',
+    rows: [{ outcome: 'paused_steps', thread: { turns: [{ outcome: 'paused_stall' }] } }],
+  };
+  const threads = [{ batch: { rows: [{ outcome: 'done', thread: { batch: nestedBatch } }] } }];
+  const exported = JSON.parse(formatHistoryExport(threads, 'json'));
+  const row = exported.threads[0].batch.rows[0];
+
+  assert.equal(row.outcome, 'done');
+  assert.deepEqual(row.thread.batch, {
+    outcome: 'paused',
+    rows: [{ outcome: 'paused', thread: { turns: [{ outcome: 'paused' }] } }],
+  });
+  assert.equal(nestedBatch.rows[0].thread.turns[0].outcome, 'paused_stall');
+});
+
+test('history view renders already-paused outcomes and falls back to error tone for unknown outcomes', async () => {
+  const now = Date.now();
+  const batchThread = {
+    id: 'batch_outcome_fallback',
+    goal: '/check 일괄 실행 (2건)',
+    scheduled: false,
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [],
+    batch: {
+      command: '/check',
+      totalRows: 2,
+      outcome: 'paused',
+      rows: [
+        {
+          index: 1,
+          input: 'already-paused',
+          status: 'error',
+          outcome: 'paused',
+          result: 'limit reached',
+          stepCount: 1,
+          threadId: null,
+        },
+        {
+          index: 2,
+          input: 'unknown-outcome',
+          status: 'error',
+          outcome: 'unexpected_status',
+          result: 'unknown',
+          stepCount: 1,
+          threadId: null,
+        },
+      ],
+    },
+  };
+  const seed = {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [summarizeThread(batchThread)],
+    [threadStorageKey(batchThread.id)]: batchThread,
+  };
+
+  setLocale('ko');
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+      const openBatch = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === batchThread.id);
+      assert.ok(openBatch);
+      await openBatch.onclick();
+      const batchRows = harness.detailView.querySelectorAll('.history-batch-row');
+      assert.equal(batchRows.length, 2);
+
+      const pausedPill = batchRows[0].querySelector('.history-outcome');
+      assert.ok(pausedPill);
+      assert.equal(pausedPill.textContent, t('outcome.paused'));
+      assert.equal(pausedPill.dataset.tone, 'paused');
+
+      const unknownPill = batchRows[1].querySelector('.history-outcome');
+      assert.ok(unknownPill);
+      assert.equal(unknownPill.textContent, t('outcome.error'));
+      assert.equal(unknownPill.dataset.tone, 'error');
+    } finally {
+      harness.view.close();
+    }
+  }, seed);
+});
+
+test('formatHistoryExport treats non-array threads input as an empty export', () => {
+  setLocale('ko');
+  for (const input of [null, undefined]) {
+    assert.deepEqual(JSON.parse(formatHistoryExport(input, 'json')), { version: 1, threads: [] });
+    assert.equal(formatHistoryExport(input, 'markdown'), `# ${t('history.markdown.title')}\n`);
+  }
 });

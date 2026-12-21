@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp-controller.js';
+import { runInNewContext } from 'node:vm';
+import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp/cdp-controller.js';
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
-import { buildObservation } from '../bridge/agy-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { buildObservation } from '../bridge/backends/agy-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+
+test('main document reports same-document fragment changes without changing its ID', async () => {
+  const controller = new CdpController();
+  controller.withSession = (tabId, work) => work({ tabId });
+  const frame = { id: 'main', loaderId: 'loader', url: 'https://example.com/' };
+  controller.sendCommand = async () => ({ frameTree: { frame } });
+
+  const initial = await controller.readMainDocument(1);
+  frame.urlFragment = '#/items/2';
+  const current = await controller.readMainDocument(1);
+  assert.equal(current.id, initial.id);
+  assert.equal(current.url, 'https://example.com/#/items/2');
+
+  frame.url = current.url;
+  assert.equal((await controller.readMainDocument(1)).url, current.url);
+});
 
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();
@@ -104,6 +121,56 @@ test('OOPIF console logs use session-scoped execution-context origins and omit u
     { text: 'main log', sourceOrigin: 'https://example.com' },
     { text: 'frame log', sourceOrigin: 'https://outside.test' },
   ]);
+});
+
+test('recent downloads track attached popups without accepting events from other tabs', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const popupAttach = Promise.withResolvers();
+  let emit;
+  let detach;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: ({ tabId }) => tabId === 2 ? popupAttach.promise : Promise.resolve(),
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: { addListener: (listener) => { emit = listener; }, removeListener() {} },
+      onDetach: { addListener: (listener) => { detach = listener; }, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+
+  const popup = { tabId: 2 };
+  const unrelated = { tabId: 3 };
+  const download = {
+    guid: 'popup-file',
+    suggestedFilename: 'report.pdf',
+    url: 'https://popup.example/report?token=secret',
+  };
+  const attaching = controller.attachPopupTab(popup.tabId, 1, controller.session);
+  emit(popup, 'Page.downloadWillBegin', { ...download, guid: 'before-attach' });
+  popupAttach.resolve();
+  await attaching;
+  emit(popup, 'Page.downloadProgress', { guid: 'before-attach', state: 'completed' });
+  emit(unrelated, 'Page.downloadWillBegin', { ...download, guid: 'unrelated-file' });
+  assert.equal(controller.downloadDetail(), '');
+
+  emit(popup, 'Page.downloadWillBegin', download);
+  emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'inProgress', receivedBytes: 5, totalBytes: 10 });
+  emit(unrelated, 'Page.downloadProgress', { guid: download.guid, state: 'canceled' });
+  assert.equal(controller.downloadDetail(), 'inProgress report.pdf https://popup.example/report');
+  assert.equal(controller.downloads[0].received, 5);
+
+  emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'completed', receivedBytes: 10, totalBytes: 10 });
+  detach(popup);
+  emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'canceled' });
+  assert.equal(controller.downloadDetail(), 'completed report.pdf https://popup.example/report');
+  assert.equal(controller.downloads[0].received, 10);
 });
 
 test('unattributed OOPIF WebSockets remain in ordinary logs but not MCP observations', async (t) => {
@@ -259,6 +326,82 @@ test('focused document and Enter destination resolve through the focused cross-o
   assert.equal(await controller.focusedKeyDestination(1, { key: 'Enter' }), 'https://pay.example/submit');
   assert.ok(calls.some(({ scopedTarget }) => scopedTarget.sessionId === 'oopif-session'));
 });
+
+test('verifyScopedInputFocus checks cross-origin focus through a temporary OOPIF session', async (t) => {
+  const controller = new CdpController();
+  const rootTarget = { tabId: 1 };
+  const frame = { id: 'payment-frame', parentId: 'main-frame' };
+  const session = { sessionId: 'payment-session', frameId: frame.id, type: 'iframe' };
+  const target = { tabId: rootTarget.tabId, sessionId: session.sessionId };
+  controller.temporaryFrameSessions.set(rootTarget, { children: new Map([[session.sessionId, session]]) });
+  controller.scopeFor = async (scopedTarget) => ({ target: scopedTarget, contextId: scopedTarget.sessionId ? 2 : 1 });
+  const document = { defaultView: { parent: {}, frameElement: null }, querySelector: () => input };
+  const host = { ownerDocument: document, getRootNode: () => document, shadowRoot: null };
+  const closedRoot = { mode: 'closed', host };
+  let inputRoot = document;
+  const input = { ownerDocument: document, getRootNode: () => inputRoot };
+  const nodes = new Map([[input, 'input'], [host, 'host']]);
+  const innerFrame = { getRootNode: () => closedRoot };
+  const innerDocument = { defaultView: { parent: document.defaultView, frameElement: innerFrame } };
+  const innerInput = { ownerDocument: innerDocument, getRootNode: () => innerDocument };
+  innerDocument.querySelector = () => innerInput;
+  nodes.set(innerInput, 'innerInput');
+  const runFocusScript = (expression, contextId) =>
+    runInNewContext(expression, { document: contextId === 4 ? innerDocument : document });
+  controller.evaluate = async (_target, expression, { contextId }) => contextId === 3 || contextId === 4
+    ? runFocusScript(expression, contextId)
+    : { url: 'https://pay.example/checkout', origin: 'https://pay.example' };
+  controller.sendCommand = async (scopedTarget, method, params) => {
+    const inChild = scopedTarget.sessionId === session.sessionId;
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: inChild ? { frame } : { frame: { id: 'main-frame' }, childFrames: [{ frame }] } };
+    }
+    if (method === 'DOM.getFrameOwner') return { backendNodeId: 11 };
+    if (method === 'Runtime.evaluate') {
+      if (inChild) {
+        const value = runFocusScript(params.expression, params.contextId);
+        const objectId = nodes.get(value);
+        return { result: objectId ? { subtype: 'node', objectId } : { type: 'object', objectId: 'result' } };
+      }
+      return { result: { objectId: 'iframe' } };
+    }
+    if (method === 'DOM.describeNode') {
+      const nodesById = {
+        iframe: { nodeName: 'IFRAME', backendNodeId: 11 },
+        input: { nodeName: 'INPUT', backendNodeId: 22 },
+        host: { nodeName: 'DIV', backendNodeId: 33 },
+        innerInput: { nodeName: 'INPUT', backendNodeId: 44 },
+      };
+      return { node: nodesById[params.objectId] };
+    }
+    if (method !== 'Runtime.releaseObjectGroup') assert.fail(`Unexpected CDP command: ${method}`);
+  };
+
+  const verify = (contextId = 3) => controller.verifyScopedInputFocus(rootTarget, { target, contextId }, {}, 1);
+  await t.test('accepts an input focused directly in the document', async () => {
+    document.activeElement = input;
+    assert.deepEqual(await verify(), { ok: true });
+  });
+  await t.test('accepts an input focused inside a closed root', async () => {
+    inputRoot = closedRoot;
+    document.activeElement = host;
+    closedRoot.activeElement = input;
+    assert.deepEqual(await verify(), { ok: true });
+  });
+  await t.test('rejects focus on another input in the same closed root', async () => {
+    inputRoot = closedRoot;
+    document.activeElement = host;
+    closedRoot.activeElement = {};
+    assert.equal((await verify()).reason, 'input_focus_changed');
+  });
+  await t.test('accepts focus in a same-origin iframe inside a closed root', async () => {
+    document.activeElement = host;
+    closedRoot.activeElement = innerFrame;
+    innerDocument.activeElement = innerInput;
+    assert.deepEqual(await verify(4), { ok: true });
+  });
+});
+
 test('focusedKeyTarget reads source and activation destination in one focus lookup', async () => {
   const controller = new CdpController();
   let focusReads = 0;
@@ -528,6 +671,7 @@ test('savePdf closes a stream returned after the print command times out', async
   assert.deepEqual(await controller.savePdf(target.tabId), {
     ok: false,
     reason: 'CDP 응답 시간 초과: Page.printToPDF',
+    downloadState: 'failed',
   });
   replyToPrint({ stream: 'late-pdf-stream' });
   assert.deepEqual(calls, [
@@ -563,7 +707,7 @@ test('savePdf returns before the print response on abort and closes the late str
     assert.deepEqual(await Promise.race([
       result,
       new Promise((resolve) => setImmediate(resolve, 'still waiting for PDF')),
-    ]), { ok: false, reason: 'CDP command aborted' });
+    ]), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
   } finally {
     replyToPrint({ stream: 'late-pdf-stream' });
     await result;
@@ -597,7 +741,7 @@ test('savePdf returns on read abort without waiting for the stream close respons
   assert.deepEqual(await Promise.race([
     controller.savePdf(target.tabId, { signal: abort.signal }),
     new Promise((resolve) => setImmediate(resolve, 'still waiting for stream close')),
-  ]), { ok: false, reason: 'CDP command aborted' });
+  ]), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
   assert.deepEqual(closeRequests, [{ target, params: { handle: 'pdf-stream' } }]);
 });
 test('child-frame timeouts stop scheduling at the shared deadline and concurrency cap', async (t) => {
@@ -836,8 +980,9 @@ test('modal table frame lookup shares its deadline with every CDP command', asyn
   controller.eachChildFrame = async (_target, _options, visit) => {
     await visit(
       { target, contextId: 1, commandOptions },
-      { frameId: 'child', sessionId: '', frameParents: new Map() },
+      { frameId: 'child', sessionId: '' },
       commandOptions,
+      new Map(),
     );
     return { unread: [], uncertainBlankCount: 0 };
   };
@@ -965,4 +1110,192 @@ test('blockingDialogFields and buildObservationPrompt cap long dialog messages w
   controller.session.dialogScopeError = () => 'outside scope';
   const scopedFields = controller.blockingDialogFields({ tabId: 10 });
   assert.deepStrictEqual(scopedFields, { blockingDialog: { reason: 'outside scope' }, dialogMessage: '', dialogType: '' });
+});
+
+test('scopeFor propagates CDP command timeout instead of falling back to the main world', async () => {
+  const controller = new CdpController();
+  const calls = [];
+  controller.sendCommand = async (_target, method) => {
+    calls.push(method);
+    const err = new Error(`CDP 응답 시간 초과: ${method}`);
+    err.isCommandTimeout = true;
+    throw err;
+  };
+
+  await assert.rejects(
+    () => controller.scopeFor({ tabId: 1 }),
+    (err) => err?.isCommandTimeout === true && /Page\.getFrameTree/.test(err.message),
+  );
+  assert.deepEqual(calls, ['Page.getFrameTree']);
+
+  calls.length = 0;
+  controller.sendCommand = async (_target, method) => {
+    calls.push(method);
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    const err = new Error(`CDP 응답 시간 초과: ${method}`);
+    err.isCommandTimeout = true;
+    throw err;
+  };
+
+  await assert.rejects(
+    () => controller.scopeFor({ tabId: 1 }),
+    (err) => err?.isCommandTimeout === true && /Page\.createIsolatedWorld/.test(err.message),
+  );
+  assert.deepEqual(calls, ['Page.getFrameTree', 'Page.createIsolatedWorld']);
+});
+
+test('captureSnapshot shares one deadline across scope, fingerprint, and DOM snapshot and stops immediately on timeout', async () => {
+  const target = { tabId: 7 };
+
+  const scopeTimeoutController = new CdpController();
+  const scopeCalls = [];
+  scopeTimeoutController.sendCommand = async (_target, method, _params, _timeoutMs, options) => {
+    scopeCalls.push({ method, deadline: options?.deadline });
+    if (method === 'Page.getFrameTree') {
+      const err = new Error('CDP 응답 시간 초과: Page.getFrameTree');
+      err.isCommandTimeout = true;
+      throw err;
+    }
+    return {};
+  };
+  await assert.rejects(
+    () => scopeTimeoutController.captureSnapshot(7, target, false),
+    (err) => err?.isCommandTimeout === true && /Page\.getFrameTree/.test(err.message),
+  );
+  assert.deepEqual(scopeCalls.map((call) => call.method), ['Page.getFrameTree']);
+  assert.ok(Number.isFinite(scopeCalls[0].deadline));
+
+  const fingerprintTimeoutController = new CdpController();
+  const fingerprintCalls = [];
+  fingerprintTimeoutController.sendCommand = async (_target, method, _params, _timeoutMs, options) => {
+    fingerprintCalls.push({ method, deadline: options?.deadline });
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 11 };
+    if (method === 'Runtime.evaluate') {
+      const err = new Error('CDP 응답 시간 초과: Runtime.evaluate');
+      err.isCommandTimeout = true;
+      throw err;
+    }
+    return {};
+  };
+  await assert.rejects(
+    () => fingerprintTimeoutController.captureSnapshot(7, target, false),
+    (err) => err?.isCommandTimeout === true && /Runtime\.evaluate/.test(err.message),
+  );
+  assert.deepEqual(fingerprintCalls.map((call) => call.method), [
+    'Page.getFrameTree',
+    'Page.createIsolatedWorld',
+    'Runtime.evaluate',
+  ]);
+  const sharedDeadline = fingerprintCalls[0].deadline;
+  assert.ok(Number.isFinite(sharedDeadline));
+  assert.ok(fingerprintCalls.every((call) => call.deadline === sharedDeadline));
+
+  const domSnapshotController = new CdpController();
+  const snapshotCalls = [];
+  let evalIndex = 0;
+  domSnapshotController.sendCommand = async (_target, method, _params, _timeoutMs, options) => {
+    snapshotCalls.push({ method, deadline: options?.deadline });
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: 'https://example.com/' } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 12 };
+    if (method === 'Runtime.evaluate') {
+      evalIndex += 1;
+      if (evalIndex === 1) return { result: { value: { url: 'https://example.com/', fingerprint: 'fp-1' } } };
+      if (evalIndex === 2) return { result: { value: 0 } };
+      return {
+        result: {
+          value: {
+            url: 'https://example.com/',
+            title: 'Example',
+            visibleText: 'Hello',
+            interactiveElements: [],
+            crossOriginFrames: [],
+            viewport: { width: 800, height: 600 },
+          },
+        },
+      };
+    }
+    return {};
+  };
+  const snap = await domSnapshotController.captureSnapshot(7, target, false);
+  assert.equal(snap.url, 'https://example.com/');
+  const mainDeadlines = snapshotCalls.slice(0, 5).map((call) => call.deadline);
+  assert.ok(Number.isFinite(mainDeadlines[0]));
+  assert.ok(mainDeadlines.every((value) => value === mainDeadlines[0]));
+});
+
+test('AgentLoop skips automatic observePage retry after a CDP command timeout while still retrying transient failures', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com/', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+    },
+    storage: {
+      local: {
+        get: async () => ({}),
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previousChrome; });
+
+  let timeoutObservations = 0;
+  const timeoutLoop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        timeoutObservations += 1;
+        const err = new Error('CDP 응답 시간 초과: Runtime.evaluate');
+        err.isCommandTimeout = true;
+        throw err;
+      },
+    },
+    maxSteps: 1,
+  });
+  const timeoutResult = await timeoutLoop.start({
+    goal: 'Inspect page',
+    targetTabId: 1,
+    bridgeClient: {
+      async queryAction() {
+        return {
+          success: true,
+          action: { action: 'done', message: 'stopped after unreadable page', reason: 'done' },
+        };
+      },
+    },
+  });
+  assert.equal(timeoutResult.success, true);
+  assert.equal(timeoutObservations, 1);
+
+  let transientObservations = 0;
+  const transientLoop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        transientObservations += 1;
+        if (transientObservations === 1) throw new Error('Execution context was destroyed');
+        return {
+          url: 'https://example.com/',
+          title: 'Example',
+          visibleText: 'Recovered',
+          interactiveElements: [],
+        };
+      },
+    },
+    maxSteps: 1,
+  });
+  const transientResult = await transientLoop.start({
+    goal: 'Inspect page',
+    targetTabId: 1,
+    bridgeClient: {
+      async queryAction() {
+        return {
+          success: true,
+          action: { action: 'done', message: 'recovered', reason: 'done' },
+        };
+      },
+    },
+  });
+  assert.equal(transientResult.success, true);
+  assert.equal(transientObservations, 2);
 });

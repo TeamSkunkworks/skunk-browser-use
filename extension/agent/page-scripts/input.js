@@ -1,5 +1,5 @@
-import { controlDisabled, labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../dom-snapshot.js';
-import { createInteractionScope } from '../interaction-scope.js';
+import { controlDisabled, labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../snapshot/dom-snapshot.js';
+import { createInteractionScope } from '../snapshot/interaction-scope.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
@@ -57,6 +57,30 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
       store.set(preTypeToken, existing);
     }
     return { ok: true, previousValue, previousEditorText, tagName: el.tagName, inputType: el.tagName === 'INPUT' ? String(el.type || '').toLowerCase() : '', secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
+  })()`;
+}
+
+export function buildInputFocusCheckScript(ref, returnElement = false) {
+  return `(() => {
+    ${findRefSource(sanitizeRef(ref))}
+    const el = findRef();
+    const changed = { ok: false, reason: 'input_focus_changed' };
+    if (!el) return changed;
+    ${returnElement ? 'let visibleFocus = el;' : ''}
+    let node = el;
+    while (node) {
+      const root = node.getRootNode();
+      if (root.activeElement !== node) return changed;
+      const view = root.defaultView;
+      if (view && view.parent !== view) {
+        node = view.frameElement;
+        if (!node) return ${returnElement ? 'visibleFocus' : '{ ok: false, checkFrameFocus: true }'};
+      } else {
+        node = root.host;
+        ${returnElement ? "if (root.mode === 'closed' && node) visibleFocus = node;" : ''}
+      }
+    }
+    return { ok: true };
   })()`;
 }
 
@@ -276,12 +300,17 @@ export function buildFormInputScript(ref, text, option, checked) {
     if (type === 'checkbox' || type === 'radio') {
       if (controlDisabled(el)) return { ok: false, reason: 'not_editable' };
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
-      if (el.checked === checked) return { ok: true, checked: !!el.checked };
+      const checkToggle = () => {
+        const current = findRef();
+        if (!current || current.tagName !== el.tagName || (current.getAttribute('type') || '').toLowerCase() !== type || current.checked !== checked) {
+          return { ok: false, reason: 'not_applied' };
+        }
+        return { ok: true, checked };
+      };
+      if (el.checked === checked) return checkToggle();
       if (!formToggleOperable()) return { ok: false, reason: 'covered' };
       el.click();
-      return nextFrame().then(nextFrame).then(() => (
-        el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
-      ));
+      return nextFrame().then(nextFrame).then(checkToggle);
     }
     if (el.tagName === 'SELECT') {
       if (controlDisabled(el)) return { ok: false, reason: 'not_editable' };
@@ -364,8 +393,8 @@ export function buildFormInputScript(ref, text, option, checked) {
         );
         if (!applied) return { ok: false, reason: 'not_applied' };
         return el.multiple
-          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => item.value)) }
-          : { ok: true, value: el.value };
+          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => maskedOptionPart(item.value, false))) }
+          : { ok: true, value: maskedOptionPart(el.value, false) };
       });
     }
     if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -387,11 +416,12 @@ export function buildReadValueScript(ref, clearSecretOnEmpty = false) {
   return `(() => {
     ${findRefSource(cleanRef)}
     const el = findRef();
-    const value = !el ? '' : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value || '' : el.textContent || '';
+    if (!el) return null;
+    const value = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value || '' : el.textContent || '';
     ${clearSecretOnEmpty ? `
     const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};
     ${clearSecretMarker.toString()}
-    return { value, clearedMarker: el && value === '' ? clearSecretMarker(el) : null };
+    return { value, clearedMarker: value === '' ? clearSecretMarker(el) : null };
     ` : 'return value;'}
   })()`;
 }
@@ -405,7 +435,7 @@ export function buildSettledReadValueScript(ref) {
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
     const el = findRef();
-    if (!el) return '';
+    if (!el) return null;
     if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return el.value || '';
     return el.textContent || '';
   })()`;

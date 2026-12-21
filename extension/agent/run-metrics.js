@@ -1,4 +1,4 @@
-import { t } from '../i18n.js';
+import { t } from '../shared/i18n.js';
 
 const USAGE_KEYS = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 const TIMING_KEYS = ['snapshotMs', 'captureWaitMs', 'queryMs', 'queueMs', 'sessionMs', 'modelMs', 'actionMs', 'settleMs'];
@@ -61,6 +61,7 @@ export function applyBridgeMetrics(metric, response) {
   metric.queueMs = finiteOr(timings.queueMs);
   metric.sessionMs = finiteOr(timings.sessionMs);
   metric.modelMs = finiteOr(timings.modelMs);
+  metric.retries = finiteOr(response?.retries);
   const normalized = normalizeBridgeUsage(response);
   metric.tokenTotalMissing = normalized.tokenTotalMissing;
   if (normalized.usage) metric.usage = normalized.usage;
@@ -73,6 +74,7 @@ export function accumulateBridgeMetrics(metric, response) {
   metric.queueMs += finiteOr(timings?.queueMs);
   metric.sessionMs += finiteOr(timings?.sessionMs);
   metric.modelMs += finiteOr(timings?.modelMs);
+  metric.retries = finiteOr(metric.retries) + finiteOr(response?.retries);
   const normalized = normalizeBridgeUsage(response);
   if (normalized.tokenTotalMissing) metric.tokenTotalMissing = true;
   if (!normalized.usage) return;
@@ -99,10 +101,11 @@ export function tokenUsageStatus(metrics) {
 
 export function summarizeRunMetrics(steps, durationMs = 0) {
   const list = Array.isArray(steps) ? steps : [];
-  const totals = { steps: list.length, durationMs: finiteOr(durationMs), tokenReports: 0, tokenTotalReports: 0 };
+  const totals = { steps: list.length, durationMs: finiteOr(durationMs), tokenReports: 0, tokenTotalReports: 0, retries: 0 };
   for (const key of TIMING_KEYS) totals[key] = 0;
   for (const metric of list) {
     for (const key of TIMING_KEYS) totals[key] += finiteOr(metric[key]);
+    totals.retries += finiteOr(metric.retries);
     if (hasIncompleteStepTokens(metric)) totals.tokenTotalIncomplete = true;
     if (!metric.usage) continue;
     totals.tokenReports += 1;

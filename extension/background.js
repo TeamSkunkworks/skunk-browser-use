@@ -1,9 +1,9 @@
-import { createScheduledWatchTabRegistry } from './scheduled-watch-tabs.js';
-import { SchedulerManager } from './agent/scheduler.js';
-import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './scheduled-runner.js';
-import { createScheduledNotifications } from './scheduled-notifications.js';
-import { watchTextExpression, watchTimeoutError } from './scheduled-watch.js';
-import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './context-menu-goal.js';
+import { createScheduledWatchTabRegistry } from './schedule/scheduled-watch-tabs.js';
+import { SchedulerManager } from './schedule/scheduler.js';
+import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './schedule/scheduled-runner.js';
+import { createScheduledNotifications } from './schedule/scheduled-notifications.js';
+import { watchTextExpression, watchTimeoutError } from './schedule/scheduled-watch.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './ui/context-menu-goal.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
@@ -522,6 +522,62 @@ async function readScheduledWatchText(tabId, selector, { signal } = {}) {
   }
 }
 
+function isMissingTabError(error) {
+  return /\bNo tab with id\b/i.test(String(error?.message || error));
+}
+
+async function closeScheduledWatchTabForRecovery(tabId) {
+  try {
+    if (!(await chrome.tabs.get(tabId))) return null;
+  } catch (error) {
+    return isMissingTabError(error) ? null : tabId;
+  }
+  try {
+    await chrome.tabs.remove(tabId);
+    return null;
+  } catch (error) {
+    if (isMissingTabError(error)) return null;
+    try {
+      return (await chrome.tabs.get(tabId)) ? tabId : null;
+    } catch (getError) {
+      return isMissingTabError(getError) ? null : tabId;
+    }
+  }
+}
+
+async function cleanupScheduledWatchTabIds(attemptedIds, { clearCheckState = false } = {}) {
+  const session = chrome.storage.session;
+  const tabIds = [...new Set(attemptedIds.filter((tabId) => Number.isInteger(tabId)))];
+  const results = await Promise.all(tabIds.map(closeScheduledWatchTabForRecovery));
+  const remainingTabIds = results.filter((tabId) => tabId !== null);
+  const remainingSet = new Set(remainingTabIds);
+  const closedSet = new Set(tabIds.filter((tabId) => !remainingSet.has(tabId)));
+  await queueScheduledWatchStorageWork(async () => {
+    const latestStored = session?.get ? await session.get(WATCH_TAB_IDS_KEY) : {};
+    const latestIds = (Array.isArray(latestStored[WATCH_TAB_IDS_KEY]) ? latestStored[WATCH_TAB_IDS_KEY] : [])
+      .filter((tabId) => Number.isInteger(tabId));
+    const nextIds = [...new Set([
+      ...latestIds.filter((tabId) => !closedSet.has(tabId)),
+      ...remainingTabIds,
+    ])];
+    if (nextIds.length) {
+      if (session?.set) await session.set({ [WATCH_TAB_IDS_KEY]: nextIds });
+      if (clearCheckState) {
+        if (session?.remove) await session.remove(WATCH_CHECK_STATE_KEY);
+        else if (session?.set) await session.set({ [WATCH_CHECK_STATE_KEY]: {} });
+      }
+    } else if (clearCheckState) {
+      if (session?.remove) await session.remove([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY]);
+      else if (session?.set) await session.set({ [WATCH_TAB_IDS_KEY]: [], [WATCH_CHECK_STATE_KEY]: {} });
+    } else if (session?.remove) {
+      await session.remove(WATCH_TAB_IDS_KEY);
+    } else if (session?.set) {
+      await session.set({ [WATCH_TAB_IDS_KEY]: [] });
+    }
+  });
+  return remainingTabIds;
+}
+
 async function recoverScheduledWatchState() {
   const session = chrome.storage.session;
   const stored = session?.get
@@ -536,23 +592,36 @@ async function recoverScheduledWatchState() {
   for (const tab of markerTabs) {
     if (Number.isInteger(tab.id) && tab.url?.startsWith(`${markerUrl}?token=`)) tabIds.add(tab.id);
   }
-  await Promise.all([...tabIds].map((tabId) => chrome.tabs.remove(tabId).catch(() => {})));
-  if (session?.remove) await session.remove([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY]);
-  else if (session?.set) {
-    await session.set({ [WATCH_TAB_IDS_KEY]: [], [WATCH_CHECK_STATE_KEY]: {} });
-  }
+  return cleanupScheduledWatchTabIds([...tabIds], { clearCheckState: true });
 }
 
 let scheduledWatchRecovery;
+let scheduledWatchRecoveryDone = false;
+let scheduledWatchRetry;
+let pendingWatchTabCleanupIds = [];
 
 function ensureScheduledWatchRecovery() {
   if (!scheduledWatchRecovery) {
-    scheduledWatchRecovery = recoverScheduledWatchState().catch((error) => {
+    scheduledWatchRecovery = recoverScheduledWatchState().then((remainingTabIds) => {
+      scheduledWatchRecoveryDone = true;
+      pendingWatchTabCleanupIds = remainingTabIds;
+    }).catch((error) => {
       scheduledWatchRecovery = undefined;
       throw error;
     });
+    return scheduledWatchRecovery;
   }
-  return scheduledWatchRecovery;
+  if (!scheduledWatchRecoveryDone || !pendingWatchTabCleanupIds.length) {
+    return scheduledWatchRecovery;
+  }
+  if (!scheduledWatchRetry) {
+    scheduledWatchRetry = cleanupScheduledWatchTabIds(pendingWatchTabCleanupIds).then((remainingTabIds) => {
+      pendingWatchTabCleanupIds = remainingTabIds;
+    }).finally(() => {
+      scheduledWatchRetry = undefined;
+    });
+  }
+  return scheduledWatchRetry;
 }
 
 async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, active) {
@@ -576,14 +645,12 @@ async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, acti
 }
 
 async function checkNotificationWatch(item) {
-  const shortcut = await scheduler.validateScheduledOccurrence(item);
-  if (!shortcut) return;
+  if (!await scheduler.validateScheduledOccurrence(item)) return;
   if (!await setScheduledWatchCheckState(item.id, item.occurrenceTimestamp, true)) return;
   try {
-    if (!await scheduledWatchRunner.checkNotifyWatch(item)) return;
-    if (await scheduler.validateScheduledOccurrence(item)) {
-      await scheduler.markExecuted(item.id, new Date());
-    }
+    const shortcut = await scheduler.validateScheduledOccurrence(item);
+    if (!shortcut || !await scheduledWatchRunner.checkNotifyWatch(shortcut)) return;
+    await scheduler.markWatchExecuted(shortcut);
   } finally {
     await setScheduledWatchCheckState(item.id, item.occurrenceTimestamp, false);
   }
@@ -672,6 +739,18 @@ async function checkSchedules() {
         console.warn('[Background] Schedule check error:', err?.message);
       }),
       dispatchItem: dispatchDueSchedule,
+      onDispatchError: async (item, err) => {
+        console.warn(
+          `[Background] Schedule dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+          err?.message || err,
+        );
+        await scheduler.recordScheduledOccurrenceError(item, err).catch((recordErr) => {
+          console.warn(
+            `[Background] Failed to record schedule dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+            recordErr?.message || recordErr,
+          );
+        });
+      },
     });
   } catch (err) {
     console.warn('[Background] Schedule check error:', err.message);
@@ -718,6 +797,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === 'INTERACTIVE_RUN_FINISHED') {
     if (sender?.id === chrome.runtime.id) notifier.notifyInteractiveResult(message);
+    return;
+  }
+  if (message.type === 'CLEAR_INTERACTIVE_CONFIRMATION') {
+    if (sender?.id === chrome.runtime.id) notifier.clearConfirmation(message.confirmationId).catch(() => {});
     return;
   }
   if (message.type === 'PING') {

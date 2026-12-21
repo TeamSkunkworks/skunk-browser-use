@@ -1,5 +1,3 @@
-import { ignoreErrorSource } from '../ignore-error.js';
-
 const SETTLE_REPEAT_LIMIT = 3;
 function settleObserverSource() {
   return `const changes = new WeakMap();
@@ -7,8 +5,10 @@ function settleObserverSource() {
       const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode?.host;
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
       const rect = el.getBoundingClientRect();
-      const height = window.innerHeight || document.documentElement.clientHeight;
-      const width = window.innerWidth || document.documentElement.clientWidth;
+      const doc = el.ownerDocument || document;
+      const view = doc.defaultView || window;
+      const height = view.innerHeight || doc.documentElement?.clientHeight;
+      const width = view.innerWidth || doc.documentElement?.clientWidth;
       return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width;
     };
     const isActive = (records) => {
@@ -30,12 +30,15 @@ function settleObserverSource() {
       const scan = (node, revisit = false) => {
         let discovered = false;
         const visitHost = (host) => {
-          const shadow = host.shadowRoot;
-          if (!shadow) return;
-          if (!observedRoots.has(shadow)) {
-            observeRoot(shadow);
+          visitRoot(host.shadowRoot);
+          if (host.localName === 'iframe') visitRoot(host.contentDocument);
+        };
+        const visitRoot = (nestedRoot) => {
+          if (!nestedRoot) return;
+          if (!observedRoots.has(nestedRoot)) {
+            observeRoot(nestedRoot);
             discovered = true;
-          } else if (revisit && scan(shadow, true)) {
+          } else if (revisit && scan(nestedRoot, true)) {
             discovered = true;
           }
         };
@@ -64,37 +67,6 @@ function settleObserverSource() {
         refresh: () => Boolean(root && scan(root, true)),
       };
     };`;
-}
-
-export function buildSettleScript(quietMs, timeoutMs) {
-  const quiet = Number.isFinite(Number(quietMs)) ? Math.trunc(Number(quietMs)) : 350;
-  const timeout = Number.isFinite(Number(timeoutMs)) ? Math.trunc(Number(timeoutMs)) : 2500;
-  return `new Promise((resolve) => {
-    ${ignoreErrorSource()}
-    let timer;
-    let deadline;
-    const root = document.documentElement || document.body;
-    ${settleObserverSource()}
-    const armQuiet = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (obs.refresh()) armQuiet();
-        else finish('quiet');
-      }, ${quiet});
-    };
-    const obs = observe(root, armQuiet);
-    const onScroll = () => armQuiet();
-    function finish(state) {
-      clearTimeout(timer);
-      clearTimeout(deadline);
-      ignoreError(() => obs.disconnect());
-      ignoreError(() => document.removeEventListener('scroll', onScroll, true));
-      resolve(state);
-    }
-    document.addEventListener('scroll', onScroll, true);
-    armQuiet();
-    deadline = setTimeout(() => finish('timeout'), ${timeout});
-  })`;
 }
 
 function settleWatchStopSource(token) {

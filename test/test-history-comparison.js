@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   RunHistoryStore, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_VERSION,
   compareScheduledResults, summarizeThread, threadStorageKey,
-} from '../extension/run-history.js';
+} from '../extension/history/run-history.js';
 
 const base = Date.now();
 

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { runInNewContext } from 'node:vm';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { MAX_FRAME_PROBES } from '../extension/agent/snapshot/snapshot-frames.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -35,6 +36,48 @@ function reply(call) {
   else if (call.method === 'Runtime.releaseObject') call.callback({});
   else call.callback({ result: { value: { matched: false, present: false } } });
 }
+
+test('blank frame probes admit shadow-only text and controls without exceeding the probe cap', async (t) => {
+  function root({ hosts = [], control = null, textNodes = [] } = {}) {
+    return {
+      innerText: '',
+      querySelector: (selector) => selector.split(', ').includes(control) ? {} : null,
+      querySelectorAll: () => hosts,
+      textNodes,
+    };
+  }
+  const host = (options) => ({ shadowRoot: root(options) });
+  const empty = root({ hosts: [host({ textNodes: [
+    { nodeValue: '  ' },
+    { nodeValue: ':host { display: block }', parentElement: { matches: (selector) => selector.includes('style') } },
+  ] })] });
+  const text = root({ hosts: [host({ hosts: [host({ textNodes: [{ nodeValue: 'Shadow text' }] })] })] });
+  const button = root({ hosts: [host({ control: 'button' })] });
+  const bodies = [empty, text, button, ...Array(MAX_FRAME_PROBES - 3).fill(empty), text];
+  const childFrames = bodies.map((_, i) => ({ frame: { id: String(i), url: 'about:blank' } }));
+  const { ctl, calls } = harness(t, (call) => {
+    if (call.method === 'Page.getFrameTree') {
+      call.callback({ frameTree: { ...tree.frameTree, childFrames } });
+    } else if (call.method === 'Page.createIsolatedWorld') {
+      call.callback({ executionContextId: Number(call.params.frameId) + 1 });
+    } else if (call.method === 'Runtime.evaluate') {
+      const document = {
+        body: bodies[call.params.contextId - 1],
+        createTreeWalker(shadowRoot) {
+          const nodes = shadowRoot.textNodes.values();
+          return { nextNode: () => nodes.next().value };
+        },
+      };
+      call.callback({ result: { value: runInNewContext(call.params.expression, { document }) } });
+    }
+  });
+
+  const result = await ctl.eachChildFrame({ tabId: 1 }, { concurrency: 1 }, async (_scope, meta) => meta.frameId);
+
+  assert.deepEqual(result.results.map(({ value }) => value), ['1', '2']);
+  assert.equal(result.uncertainBlankCount, 1);
+  assert.equal(calls.filter(({ method }) => method === 'Runtime.evaluate').length, MAX_FRAME_PROBES);
+});
 
 for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'child world', 'child probe', 'context refresh', 'retry probe', 'child session tree']) {
   test(`wait deadline bounds ${phase} and ignores late callbacks`, { timeout: 3000 }, async (t) => {
@@ -89,6 +132,46 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
     await sleep(0);
     assert.equal(ctl._dialogWaiters.size, 0);
   });
+}
+
+for (const frame of ['main', 'child']) {
+  for (const reason of ['timeout', 'aborted']) {
+    test(`MCP wait returns ${reason} while reading the ${frame} frame URL`, { timeout: 1000 }, async (t) => {
+      const lookup = Promise.withResolvers();
+      const checked = [];
+      const mainUrl = 'https://example.com';
+      const { ctl, calls } = harness(t, (call) => {
+        if (call.params.expression !== 'location.href') return reply(call);
+        if (call.params.contextId === (frame === 'main' ? 1 : 2)) {
+          lookup.resolve(call);
+        } else {
+          call.callback({ result: { value: mainUrl } });
+        }
+      });
+      const abort = new AbortController();
+      const pending = ctl.waitFor(1, {
+        text: 'missing',
+        timeoutMs: reason === 'timeout' ? 200 : 15000,
+        signal: abort.signal,
+        sourceAllowed: (url) => {
+          checked.push(url);
+          return new URL(url).origin === mainUrl;
+        },
+      });
+      const blocked = await lookup.promise;
+      if (reason === 'aborted') abort.abort();
+      assert.deepEqual(await pending, { ok: false, reason });
+      assert.equal(ctl._dialogWaiters.size, 0);
+
+      const sent = calls.length;
+      const policyChecks = checked.length;
+      const lateUrl = reason === 'aborted' ? mainUrl : 'https://outside.test';
+      blocked.callback({ result: { value: lateUrl } });
+      await sleep(0);
+      assert.equal(calls.length, sent, 'late URL must not trigger another command');
+      assert.equal(checked.length, policyChecks, 'late URL must not reach the host policy');
+    });
+  }
 }
 
 test('wait polling stops without sending a probe at the deadline', { timeout: 2000 }, async (t) => {
@@ -341,18 +424,18 @@ for (const phase of ['install response', 'install execution', 'read', 'stop']) {
     });
     ctl.commandTimeoutMs = 1000;
     const started = performance.now();
-    assert.equal(await ctl.waitForSettle(1, { timeoutMs: 100, quietMs: 20 }), 'timeout');
-    assert.ok(performance.now() - started < 500);
+    assert.equal(await ctl.waitForSettle(1, { timeoutMs: 400, quietMs: 20 }), 'timeout');
+    assert.ok(performance.now() - started < 900);
     assert.equal(typeof release, 'function');
     if (phase !== 'stop') assert.equal(window.__agySettleWatch, undefined);
 
     nextInstalled = Promise.withResolvers();
+    const previousWatch = window.__agySettleWatch;
     const next = ctl.waitForSettle(1, { timeoutMs: 500, quietMs: 20 });
-    const nextWatch = window.__agySettleWatch;
     const activeWatch = await nextInstalled.promise;
     release();
     assert.equal(window.__agySettleWatch, activeWatch);
-    assert.notEqual(activeWatch, nextWatch);
+    assert.notEqual(activeWatch, previousWatch);
     assert.equal(await next, 'quiet');
     assert.equal(window.__agySettleWatch, undefined);
   });
@@ -385,7 +468,7 @@ function leafDocumentReads(calls) {
   ));
 }
 
-function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false, ownerUnknown = false, nestedSame = false, nestedCross = false, midHost = {}, leafHost = {}, xoHost = null, leafPresent = true } = {}) {
+function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false, ownerUnknown = false, nestedSame = false, nestedCross = false, midHost = {}, leafHost = {}, xoHost = null, leafPresent = true, refElement } = {}) {
   const hosts = {};
   if (!ownerUnknown) {
     if (sameOrigin) hosts.child = hostElement(host);
@@ -466,6 +549,16 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
             delete chrome.runtime.lastError;
             return;
           }
+          if (refElement) {
+            const location = { href: child ? 'https://other.example/embed' : 'https://example.com' };
+            const value = runInNewContext(params.expression, {
+              document: { querySelector: (selector) => child && selector === '[data-agy-ref="1"]' ? refElement : null },
+              window: { getComputedStyle: (el) => el.style },
+              location,
+            });
+            callback({ result: { value } });
+            return;
+          }
           const present = params.contextId === 3
             ? leafPresent
             : nestedSame && params.contextId === 2
@@ -484,7 +577,7 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
   const ctl = new CdpController();
   ctl.session = { tabId: 1, target: { tabId: 1 } };
   if (crossOrigin) ctl.childSessions.set('xo', { type: 'iframe', sessionId: 'xo', url: 'https://other.example/embed' });
-  return { ctl, calls };
+  return { ctl, calls, hosts };
 }
 
 for (const origin of ['same-origin', 'cross-origin']) {
@@ -556,6 +649,45 @@ test('shown leaf inside cross-origin frame still counts as visible', { timeout: 
   const { ctl } = frameWaitHarness(t, { crossOrigin: true, nestedCross: true, leafPresent: true });
   assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 1000 }), { ok: true, detail: 'visible' });
 });
+
+for (const [label, frames, scope, hiddenHost] of [
+  ['same-origin', { sameOrigin: true }, { frameId: 'child' }, 'child'],
+  ['cross-origin', { crossOrigin: true }, { sessionId: 'xo' }, 'xo-frame'],
+  ['nested same-origin', { nestedSame: true }, { frameId: 'leaf' }, 'mid'],
+  ['nested cross-origin', { crossOrigin: true, nestedCross: true }, { sessionId: 'xo', frameId: 'leaf' }, 'xo-frame'],
+]) {
+  test(`ref wait follows the ${label} iframe owner visibility`, { timeout: 3000 }, async (t) => {
+    const refElement = { ...hostElement(), tagName: 'BUTTON' };
+    const { ctl, hosts } = frameWaitHarness(t, { ...frames, refElement });
+    const args = { ref: 1, ...scope, url: 'https://example.com', timeoutMs: 200 };
+    assert.deepEqual(await ctl.waitFor(1, args), { ok: true, detail: 'visible' });
+
+    hosts[hiddenHost].style.visibility = 'hidden';
+    assert.deepEqual(await ctl.waitFor(1, args), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(1, { ...args, state: 'hidden' }), { ok: true, detail: 'hidden' });
+    assert.deepEqual(await ctl.waitFor(1, { ...args, url: '/not-here', state: 'hidden' }), { ok: false, reason: 'timeout' });
+
+    const visibleWait = ctl.waitFor(1, { ...args, timeoutMs: 1000 });
+    await sleep(50);
+    hosts[hiddenHost].style.visibility = 'visible';
+    assert.deepEqual(await visibleWait, { ok: true, detail: 'visible' });
+  });
+}
+
+for (const stalledMethod of ['Page.getFrameTree', 'DOM.getFrameOwner']) {
+  test(`ref wait returns timeout when ${stalledMethod} stalls during frame visibility check`, { timeout: 2000 }, async (t) => {
+    const refElement = { ...hostElement(), tagName: 'BUTTON' };
+    const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true, refElement });
+    const sendCommand = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = (target, method, params, callback) => {
+      if (method === stalledMethod && calls.some((call) => call.method === 'Runtime.evaluate')) return;
+      sendCommand(target, method, params, callback);
+    };
+    ctl.commandTimeoutMs = 25;
+
+    assert.deepEqual(await ctl.waitFor(1, { ref: 1, frameId: 'child', timeoutMs: 1000 }), { ok: false, reason: 'timeout' });
+  });
+}
 
 test('concurrent host lookups for one frame share a single owner query', { timeout: 2000 }, async (t) => {
   const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true });

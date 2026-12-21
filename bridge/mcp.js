@@ -1,13 +1,12 @@
 import fs from 'fs';
+import { randomBytes } from 'crypto';
 import http from 'http';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp-hub.js';
-import { isRpcMessageObject, isRpcRequest } from './mcp-protocol.js';
-import { rpcError } from '../extension/mcp-shared.js';
+import { isMainModule } from './core/main-module.js';
+import { getSharedTokenFile, readSharedToken, TOKEN_READY_WAIT_MS } from './core/auth.js';
+import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
+import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
+import { rpcError } from '../extension/mcp/mcp-shared.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const TOKEN_FILE = path.join(__dirname, 'secret.token');
 const CONNECT_TIMEOUT_MS = 5000;
 export const STDIO_BODY_LIMIT = 65536;
 export const STDIO_HEADER_LIMIT = 8192;
@@ -31,11 +30,16 @@ function bridgePort() {
 function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
-  try {
-    return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
-  } catch (err) {
-    fail(`공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요. (${err.message})`);
+  const file = getSharedTokenFile();
+  const saved = readSharedToken(file, { retryMissing: true, maxWaitMs: TOKEN_READY_WAIT_MS });
+  if (saved.state === 'valid') return saved.token;
+  if (saved.state === 'missing') {
+    fail('공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요.');
   }
+  if (saved.state === 'error') {
+    fail(`공유 토큰 파일을 읽지 못했습니다. ${file} 권한과 내용을 확인하세요.`);
+  }
+  fail(`공유 토큰 파일이 불완전합니다. ${file}을 확인하거나 브리지를 다시 실행하세요.`);
   return '';
 }
 
@@ -52,6 +56,16 @@ function withRequestId(response, message) {
   return isRpcMessageObject(response) && response.id === null && expectsResponse(message)
     ? { ...response, id: message.id }
     : response;
+}
+
+const INVALID_HEADER_MESSAGE = '브리지 토큰이나 프로토콜 버전에 헤더로 보낼 수 없는 문자가 있습니다. 설정을 확인하세요.';
+
+function hasInvalidHeaderCharacter(value) {
+  try {
+    return /[^\t\x20-\x7e\x80-\xff]/.test(String(value));
+  } catch {
+    return true;
+  }
 }
 
 function isSpace(byte) {
@@ -310,16 +324,38 @@ export function takeStdioMessages(buffer, {
 
 export function postRpc(token, message, onNotification = () => {}, {
   protocolVersion,
-  timeoutMs = CONNECT_TIMEOUT_MS + (message.method === 'tools/call'
+  signal,
+  stdioScope,
+  timeoutMs = CONNECT_TIMEOUT_MS + (message?.method === 'tools/call'
     && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut')
     ? MCP_RUN_TIMEOUT_MS : MCP_READ_TIMEOUT_MS),
 } = {}) {
-  const body = JSON.stringify(message);
+  const respond = expectsResponse(message);
+  const failedToBuild = () => respond
+    ? rpcError(message.id, -32000, '브리지 요청을 만들지 못했습니다. 브리지 주소와 토큰 설정을 확인하세요.')
+    : null;
+  if (hasInvalidHeaderCharacter(token)
+    || (protocolVersion !== undefined && hasInvalidHeaderCharacter(protocolVersion))) {
+    return Promise.resolve(respond ? rpcError(message.id, -32000, INVALID_HEADER_MESSAGE) : null);
+  }
+  let body;
+  try {
+    body = JSON.stringify(message);
+  } catch {
+    return Promise.resolve(failedToBuild());
+  }
+  if (typeof body !== 'string') return Promise.resolve(failedToBuild());
   const host = bridgeHost();
   const port = bridgePort();
-  const respond = expectsResponse(message);
   return new Promise((resolve) => {
+    let req;
+    const cancel = () => {
+      void postRpc(token, {
+        jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: message.id },
+      }, undefined, { protocolVersion, stdioScope });
+    };
     const finish = (response) => {
+      signal?.removeEventListener('abort', cancel);
       clearTimeout(connectTimer);
       clearTimeout(requestTimer);
       resolve(response);
@@ -328,64 +364,75 @@ export function postRpc(token, message, onNotification = () => {}, {
       finish(respond ? rpcError(message.id, -32000, reason) : null);
       req.destroy();
     };
-    const req = http.request({
-      hostname: host,
-      port,
-      path: '/mcp',
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'content-length': Buffer.byteLength(body),
-        accept: 'application/json, text/event-stream',
-        authorization: `Bearer ${token}`,
-        ...(protocolVersion === undefined ? {} : { 'mcp-protocol-version': protocolVersion }),
-      },
-    }, (res) => {
-      if (String(res.headers['content-type'] || '').split(';')[0].trim() === 'text/event-stream') {
-        res.setEncoding('utf8');
-        let buffer = '';
-        let response = null;
-        let malformed = false;
-        const token = message.params?._meta?.progressToken;
-        const consume = (event) => {
-          const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
-            .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
-          if (!data) return;
-          try {
-            const value = JSON.parse(data);
-            if (!isRpcMessageObject(value) || value.jsonrpc !== '2.0') { malformed = true; return; }
-            if (Object.hasOwn(value, 'id')) {
-              if (respond && value.id === message.id) response = value;
-            } else if (respond && token !== undefined && value.method === 'notifications/progress'
-              && value.params?.progressToken === token) onNotification(value);
-          } catch { malformed = true; }
-        };
-        res.on('data', (chunk) => {
-          buffer += chunk;
-          let match;
-          while ((match = /\r?\n\r?\n/.exec(buffer))) {
-            consume(buffer.slice(0, match.index));
-            buffer = buffer.slice(match.index + match[0].length);
-          }
-        });
-        res.on('end', () => {
-          if (buffer.trim()) consume(buffer);
-          finish(response || (respond ? rpcError(message.id, -32000, malformed
-            ? '브리지 응답을 해석하지 못했습니다.' : '브리지 응답이 완료되지 않았습니다.') : null));
-        });
-      } else {
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          if (!text) { finish(null); return; }
-          try { finish(withRequestId(JSON.parse(text), message)); } catch {
-            finish(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
-          }
-        });
-      }
-      res.on('error', () => finish(respond ? rpcError(message.id, -32000, '브리지 연결이 끊어졌습니다.') : null));
-    });
+    try {
+      req = http.request({
+        hostname: host,
+        port,
+        path: '/mcp',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          accept: 'application/json, text/event-stream',
+          authorization: `Bearer ${token}`,
+          ...(protocolVersion === undefined ? {} : { 'mcp-protocol-version': protocolVersion }),
+          ...(stdioScope === undefined ? {} : { 'x-mcp-stdio-request': stdioScope }),
+        },
+      }, (res) => {
+        if (String(res.headers['content-type'] || '').split(';')[0].trim() === 'text/event-stream') {
+          if (signal?.aborted) cancel();
+          else signal?.addEventListener('abort', cancel, { once: true });
+          res.setEncoding('utf8');
+          let buffer = '';
+          let response = null;
+          let malformed = false;
+          const token = message.params?._meta?.progressToken;
+          const consume = (event) => {
+            const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+            if (!data) return;
+            try {
+              const value = JSON.parse(data);
+              if (!isRpcMessageObject(value) || value.jsonrpc !== '2.0') { malformed = true; return; }
+              if (Object.hasOwn(value, 'id')) {
+                if (respond && value.id === message.id) response = value;
+              } else if (respond && token !== undefined && value.method === 'notifications/progress'
+                && value.params?.progressToken === token) onNotification(value);
+            } catch { malformed = true; }
+          };
+          res.on('data', (chunk) => {
+            buffer += chunk;
+            let match;
+            while ((match = /\r?\n\r?\n/.exec(buffer))) {
+              consume(buffer.slice(0, match.index));
+              buffer = buffer.slice(match.index + match[0].length);
+            }
+          });
+          res.on('end', () => {
+            if (buffer.trim()) consume(buffer);
+            finish(response || (respond ? rpcError(message.id, -32000, malformed
+              ? '브리지 응답을 해석하지 못했습니다.' : '브리지 응답이 완료되지 않았습니다.') : null));
+          });
+        } else {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            if (!text.trim()) {
+              finish(respond ? rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.') : null);
+              return;
+            }
+            try { finish(withRequestId(JSON.parse(text), message)); } catch {
+              finish(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
+            }
+          });
+        }
+        res.on('error', () => finish(respond ? rpcError(message.id, -32000, '브리지 연결이 끊어졌습니다.') : null));
+      });
+    } catch {
+      resolve(failedToBuild());
+      return;
+    }
     const connectTimer = setTimeout(() => expire('브리지 연결 시간이 초과되었습니다.'), CONNECT_TIMEOUT_MS);
     const requestTimer = setTimeout(() => expire('브리지 응답 시간이 초과되었습니다.'), timeoutMs);
     req.once('socket', (socket) => {
@@ -395,7 +442,11 @@ export function postRpc(token, message, onNotification = () => {}, {
     req.on('error', () => {
       finish(respond ? rpcError(message.id, -32000, '브리지에 연결할 수 없습니다. npm start로 브리지를 실행하세요.') : null);
     });
-    req.end(body);
+    try {
+      req.end(body);
+    } catch {
+      finish(failedToBuild());
+    }
   });
 }
 
@@ -428,27 +479,54 @@ export async function runMcpStdio({
       write(rpcError(null, -32600, 'Invalid Request'));
       return;
     }
-    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
-      const active = activeRequests.get(message.params.requestId);
-      if (active) active.cancelled = true;
+    if (message.method === 'notifications/cancelled' && !expectsResponse(message)) {
+      activeRequests.get(message.params?.requestId)?.abort();
+      return;
     }
-    const active = expectsResponse(message) ? { cancelled: false } : null;
+    if (expectsResponse(message) && activeRequests.has(message.id)) {
+      write(rpcError(null, -32600, 'Request ID already in use'));
+      return;
+    }
+    const active = expectsResponse(message) ? new AbortController() : null;
+    const execution = message.method === 'tools/call'
+      && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut');
     if (active) activeRequests.set(message.id, active);
+    let answered = false;
     const task = Promise.resolve().then(async () => {
+      if (execution && active?.signal.aborted) return;
       const response = await post(message, (notification) => {
         const token = message.params?._meta?.progressToken;
-        if (expectsResponse(message) && token !== undefined && !active.cancelled
+        if (active && token !== undefined && !active.signal.aborted
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
           && notification.params?.progressToken === token) write(notification);
-      }, { protocolVersion: message.method === 'initialize' ? undefined : protocolVersion });
+      }, {
+        protocolVersion: message.method === 'initialize' ? undefined : protocolVersion,
+        ...(execution && active ? { signal: active.signal, stdioScope: randomBytes(16).toString('hex') } : {}),
+      });
       if (message.method === 'initialize' && expectsResponse(message)
         && typeof response?.result?.protocolVersion === 'string') {
         protocolVersion = response.result.protocolVersion;
       }
-      if (active?.cancelled) return;
-      if (response && expectsResponse(message)) write(response);
+      if (active?.signal.aborted) return;
+      if (expectsResponse(message)) {
+        answered = true;
+        write(response || rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.'));
+      }
     }).catch((err) => {
-      process.stderr.write(`${err?.message || err}\n`);
+      if (!answered && active && !active.signal.aborted) {
+        answered = true;
+        const invalidHeader = err?.code === 'ERR_INVALID_CHAR' || err?.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
+        try {
+          write(rpcError(message.id, -32000, invalidHeader ? INVALID_HEADER_MESSAGE : '브리지 요청을 처리하지 못했습니다.'));
+        } catch {
+        }
+      }
+      const detail = `${err?.message || err}`;
+      const secret = typeof token === 'string' && token.length >= 8 ? token : '';
+      try {
+        process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
+      } catch {
+      }
     });
     inflight.add(task);
     task.finally(() => {
@@ -567,8 +645,8 @@ export async function runMcpStdio({
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMainModule(import.meta.url)) {
   const token = loadToken();
-  if (!token) fail('공유 토큰이 비어 있습니다.');
+  if (!token) fail('공유 토큰이 비어 있거나 불완전합니다.');
   runMcpStdio({ token }).catch((err) => fail(err.message));
 }

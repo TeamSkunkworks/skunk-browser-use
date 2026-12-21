@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { watchDigest } from '../extension/scheduled-watch.js';
+import { SchedulerManager } from '../extension/schedule/scheduler.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { watchDigest } from '../extension/schedule/scheduled-watch.js';
 import {
   containsSecretReference,
   createScheduledDispatcher,
   createScheduledRunner,
   createScheduledRunPortTracker,
+  runDueScheduleItems,
   saveScheduledRunResult,
   scheduledResultFilename,
-} from '../extension/scheduled-runner.js';
+} from '../extension/schedule/scheduled-runner.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -569,10 +570,15 @@ test('recording failure retains the pending reservation to prevent duplicate run
         throw new Error('quota exceeded');
       },
     });
-    dispatcher.addPanel(panel((_message, reply) => reply({ accepted: true })));
+    let sends = 0;
+    dispatcher.addPanel(panel((_message, reply) => {
+      sends += 1;
+      reply({ accepted: true });
+    }));
     const item = { id: 'fail-record', prompt: 'run' };
     await assert.rejects(async () => dispatcher.dispatch(item), /quota exceeded/);
     assert.equal(await dispatcher.dispatch(item), false);
+    assert.equal(sends, 1);
     assert.equal(warnings.some((msg) => msg.includes('quota exceeded')), true);
   } finally {
     console.warn = originalWarn;
@@ -1737,4 +1743,572 @@ test('refusal arriving after disconnect interruption restores the once schedule 
   assert.equal(local.get('savedShortcuts')[0].schedule.enabled, true);
   assert.equal(local.get('savedShortcuts')[0].schedule.lastRunTimestamp, undefined);
   assert.equal(await manager.beginScheduledOccurrence({ ...dueItem, attempts: undefined }), true);
+});
+
+test('a transient acceptance save failure on the first due occurrence does not block the second occurrence or auto-rerun the first', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failFirstAccept = true;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          const first = items.scheduledRunRecords?.find((record) => record.id === 'first');
+          if (failFirstAccept && first?.status === 'accepted') {
+            failFirstAccept = false;
+            throw new Error('transient quota exceeded');
+          }
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  for (const id of ['first', 'second']) {
+    await scheduler.saveShortcut({
+      id,
+      command: `/${id}`,
+      prompt: id,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+  }
+  const due = await scheduler.checkDueSchedules(now);
+  assert.equal(due.length, 2);
+
+  const dispatched = [];
+  const errors = [];
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  });
+  dispatcher.addPanel(panel((message, reply) => {
+    dispatched.push(message.shortcut.id);
+    reply({ accepted: true });
+  }));
+
+  await runDueScheduleItems(due, {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: (item) => dispatcher.dispatch(item),
+    onDispatchError: async (item, err) => {
+      errors.push({ id: item.id, message: err.message });
+      await scheduler.recordScheduledOccurrenceError(item, err, now);
+    },
+  });
+
+  assert.deepEqual(dispatched, ['first', 'second']);
+  assert.deepEqual(errors, [{ id: 'first', message: 'transient quota exceeded' }]);
+
+  const records = new Map(store.scheduledRunRecords.map((record) => [record.id, record]));
+  assert.equal(records.get('first')?.status, 'interrupted');
+  assert.equal(records.get('first')?.error, 'transient quota exceeded');
+  assert.equal(records.get('second')?.status, 'accepted');
+  assert.equal(
+    store.savedShortcuts.find((shortcut) => shortcut.id === 'first')?.schedule?.lastRunTimestamp,
+    due[0].occurrenceTimestamp,
+  );
+
+  assert.equal(await dispatcher.dispatch(due[0]), false);
+  assert.equal(await scheduler.beginScheduledOccurrence(due[0]), false);
+  assert.deepEqual(dispatched, ['first', 'second']);
+});
+
+test('a transient begin save failure on the first due occurrence still dispatches the second occurrence', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failFirstBegin = true;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          const first = items.scheduledRunRecords?.find((record) => record.id === 'first');
+          if (failFirstBegin && first?.status === 'dispatching') {
+            failFirstBegin = false;
+            throw new Error('storage write failed');
+          }
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  for (const id of ['first', 'second']) {
+    await scheduler.saveShortcut({
+      id,
+      command: `/${id}`,
+      prompt: id,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+  }
+  const due = await scheduler.checkDueSchedules(now);
+  assert.equal(due.length, 2);
+
+  const dispatched = [];
+  const errors = [];
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  });
+  dispatcher.addPanel(panel((message, reply) => {
+    dispatched.push(message.shortcut.id);
+    reply({ accepted: true });
+  }));
+
+  await runDueScheduleItems(due, {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: (item) => dispatcher.dispatch(item),
+    onDispatchError: async (item, err) => {
+      errors.push({ id: item.id, message: err.message });
+      await scheduler.recordScheduledOccurrenceError(item, err, now);
+    },
+  });
+
+  assert.deepEqual(dispatched, ['second']);
+  assert.deepEqual(errors, [{ id: 'first', message: 'storage write failed' }]);
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'second')?.status, 'accepted');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.status, 'failed');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.error, 'storage write failed');
+  assert.equal(await scheduler.beginScheduledOccurrence(due[0]), false);
+});
+
+test('a failing onDispatchError handler does not stop later due occurrences', async () => {
+  const dispatched = [];
+  const due = [
+    { id: 'first', occurrenceTimestamp: 1000, schedule: { type: 'daily' } },
+    { id: 'second', occurrenceTimestamp: 1000, schedule: { type: 'daily' } },
+  ];
+
+  await runDueScheduleItems(due, {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: async (item) => {
+      if (item.id === 'first') throw new Error('dispatch failed');
+      dispatched.push(item.id);
+    },
+    onDispatchError: async () => {
+      throw new Error('secondary storage failure');
+    },
+  });
+
+  assert.deepEqual(dispatched, ['second']);
+});
+
+test('recordScheduledOccurrenceError preserves started status and keeps it protected from pruning', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'first',
+    command: '/first',
+    prompt: 'first',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [due] = await scheduler.checkDueSchedules(now);
+  assert.equal(await scheduler.beginScheduledOccurrence(due), true);
+  await scheduler.markScheduledOccurrenceStarted(due, now);
+
+  store.scheduledRunRecords.push(...Array.from({ length: 505 }, (_, i) => ({
+    id: `old-${i}`,
+    occurrenceTimestamp: 1000 + i,
+    title: `old-${i}`,
+    status: 'completed',
+    attempts: 1,
+    updatedAt: 1000 + i,
+  })));
+
+  const updated = await scheduler.recordScheduledOccurrenceError(due, new Error('accept save failed'), now);
+  assert.equal(updated?.status, 'started');
+  assert.equal(updated?.error, 'accept save failed');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.status, 'started');
+
+  const finished = await scheduler.finishScheduledOccurrence(due, 'done', now);
+  assert.equal(finished?.status, 'completed');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.status, 'completed');
+});
+
+test('recordScheduledOccurrenceError saves cursorRestore for dispatching once schedule so refused retry restores it', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failRefused = true;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          const target = items.scheduledRunRecords?.find((record) => record.id === 'once-job');
+          if (failRefused && target?.status === 'refused') {
+            failRefused = false;
+            throw new Error('refused save failed');
+          }
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'once-job',
+    command: '/once-job',
+    prompt: 'once',
+    schedule: { enabled: true, type: 'once', date: '2026-11-06', time: '09:00' },
+  }, savedAt);
+  const [due] = await scheduler.checkDueSchedules(now);
+
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  });
+  dispatcher.addPanel(panel((_message, reply) => reply({ accepted: false })));
+
+  await runDueScheduleItems([due], {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: (item) => dispatcher.dispatch(item),
+    onDispatchError: (item, err) => scheduler.recordScheduledOccurrenceError(item, err, now),
+  });
+
+  const interrupted = store.scheduledRunRecords.find((record) => record.id === 'once-job');
+  assert.equal(interrupted?.status, 'interrupted');
+  assert.equal(interrupted?.error, 'refused save failed');
+  assert.deepEqual(interrupted?.cursorRestore, { lastRunTimestamp: null, enabled: true });
+  const shortcutAfterError = store.savedShortcuts.find((shortcut) => shortcut.id === 'once-job');
+  assert.equal(shortcutAfterError?.schedule?.enabled, false);
+  assert.equal(shortcutAfterError?.schedule?.lastRunTimestamp, due.occurrenceTimestamp);
+
+  const retried = await scheduler.markScheduledOccurrenceRefused(due);
+  assert.equal(retried?.status, 'refused');
+  assert.equal(retried?.cursorRestore, undefined);
+  const shortcutAfterRefused = store.savedShortcuts.find((shortcut) => shortcut.id === 'once-job');
+  assert.equal(shortcutAfterRefused?.schedule?.enabled, true);
+  assert.equal('lastRunTimestamp' in (shortcutAfterRefused?.schedule ?? {}), false);
+  assert.equal((await scheduler.checkDueSchedules(now)).length, 1);
+  assert.equal(await scheduler.beginScheduledOccurrence(due), true);
+});
+
+test('worker recovery keeps watch tabs whose close failed and retries only those on next recovery', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const localData = new Map();
+  const sessionData = new Map([
+    ['scheduledWatchTemporaryTabIds', [101, 102, 103, 104]],
+    ['scheduledWatchCheckState', { 'watch-1': { occurrenceTimestamp: 1 } }],
+  ]);
+  const openTabs = new Map([
+    [101, { id: 101, url: 'https://example.com/watch' }],
+    [102, { id: 102, url: 'https://example.com/watch-2' }],
+    [104, { id: 104, url: 'https://example.com/watch-4' }],
+  ]);
+  const removeAttempts = [];
+  let failTab101Once = true;
+  let onMessage = null;
+  const makeStorage = (map) => ({
+    get: async (keys) => {
+      const out = {};
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (map.has(key)) out[key] = structuredClone(map.get(key));
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [key, value] of Object.entries(items)) map.set(key, structuredClone(value));
+    },
+    remove: async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+    },
+  });
+  globalThis.chrome = {
+    storage: {
+      local: makeStorage(localData),
+      session: makeStorage(sessionData),
+    },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+    tabs: {
+      query: async () => [],
+      get: async (tabId) => {
+        if (!openTabs.has(tabId)) throw new Error(`No tab with id: ${tabId}`);
+        return openTabs.get(tabId);
+      },
+      remove: async (tabId) => {
+        removeAttempts.push(tabId);
+        if (tabId === 101 && failTab101Once) {
+          failTab101Once = false;
+          throw new Error('Tabs cannot be edited right now');
+        }
+        if (tabId === 104) {
+          openTabs.delete(104);
+          throw new Error('No tab with id: 104');
+        }
+        openTabs.delete(tabId);
+      },
+    },
+  };
+
+  await import('../extension/background.js?test=watch-tab-cleanup-retry');
+  await flush();
+  await flush();
+
+  assert.deepEqual([...removeAttempts].sort((a, b) => a - b), [101, 102, 104]);
+  assert.deepEqual(sessionData.get('scheduledWatchTemporaryTabIds'), [101]);
+  assert.equal(sessionData.has('scheduledWatchCheckState'), false);
+  assert.equal(openTabs.has(101), true);
+  assert.equal(openTabs.has(102), false);
+
+  await new Promise((resolve) => {
+    onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await flush();
+
+  assert.deepEqual(removeAttempts, [101, 102, 104, 101]);
+  assert.equal(sessionData.has('scheduledWatchTemporaryTabIds'), false);
+  assert.equal(sessionData.has('scheduledWatchCheckState'), false);
+  assert.equal(openTabs.has(101), false);
+});
+
+test('recovery retry keeps active watch tab and check state, and preserves tabs added mid-recovery or hit by transient get error', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const localData = new Map();
+  const sessionData = new Map([
+    ['scheduledWatchTemporaryTabIds', [201, 202]],
+    ['scheduledWatchCheckState', { 'stale-watch': { occurrenceTimestamp: 1 } }],
+  ]);
+  const openTabs = new Map([
+    [201, { id: 201, url: 'https://example.com/stale-1' }],
+    [202, { id: 202, url: 'https://example.com/stale-2' }],
+  ]);
+  const removeAttempts = [];
+  let fail201RemoveOnce = true;
+  let fail202GetOnce = true;
+  let addedDuringRecovery = false;
+  let onMessage = null;
+  const makeStorage = (map) => ({
+    get: async (keys) => {
+      const out = {};
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (map.has(key)) out[key] = structuredClone(map.get(key));
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [key, value] of Object.entries(items)) map.set(key, structuredClone(value));
+    },
+    remove: async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+    },
+  });
+  globalThis.chrome = {
+    storage: {
+      local: makeStorage(localData),
+      session: makeStorage(sessionData),
+    },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+    tabs: {
+      query: async () => [],
+      get: async (tabId) => {
+        if (tabId === 202 && fail202GetOnce) {
+          fail202GetOnce = false;
+          throw new Error('Tabs cannot be edited right now');
+        }
+        if (!openTabs.has(tabId)) throw new Error(`No tab with id: ${tabId}`);
+        return openTabs.get(tabId);
+      },
+      remove: async (tabId) => {
+        removeAttempts.push(tabId);
+        if (tabId === 201 && fail201RemoveOnce) {
+          fail201RemoveOnce = false;
+          if (!addedDuringRecovery) {
+            addedDuringRecovery = true;
+            openTabs.set(301, { id: 301, url: 'https://example.com/mid-recovery' });
+            const ids = sessionData.get('scheduledWatchTemporaryTabIds') || [];
+            sessionData.set('scheduledWatchTemporaryTabIds', [...ids, 301]);
+          }
+          throw new Error('Tabs cannot be edited right now');
+        }
+        openTabs.delete(tabId);
+      },
+    },
+  };
+
+  await import('../extension/background.js?test=watch-tab-cleanup-concurrency');
+  await flush();
+  await flush();
+
+  assert.deepEqual(removeAttempts, [201]);
+  assert.deepEqual([...sessionData.get('scheduledWatchTemporaryTabIds')].sort((a, b) => a - b), [201, 202, 301]);
+  assert.equal(sessionData.has('scheduledWatchCheckState'), false);
+  assert.equal(openTabs.has(301), true);
+
+  sessionData.set('scheduledWatchCheckState', { 'active-watch': { occurrenceTimestamp: 99 } });
+
+  await new Promise((resolve) => {
+    onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await flush();
+
+  assert.deepEqual([...removeAttempts].sort((a, b) => a - b), [201, 201, 202]);
+  assert.deepEqual(sessionData.get('scheduledWatchTemporaryTabIds'), [301]);
+  assert.deepEqual(sessionData.get('scheduledWatchCheckState'), { 'active-watch': { occurrenceTimestamp: 99 } });
+  assert.equal(openTabs.has(201), false);
+  assert.equal(openTabs.has(202), false);
+  assert.equal(openTabs.has(301), true);
+});
+
+test('background watch check does not notify or overwrite baseline and timestamp after disable and re-enable with the same options', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const now = Date.now();
+  const initialLastRun = now - 30 * 60000;
+  const oldDigest = watchDigest('header\nprice: 10', 'price');
+  const localData = new Map([
+    ['savedShortcuts', [{
+      id: 'watch-toggle',
+      command: '/watch-toggle',
+      title: '가격 감시',
+      prompt: '가격을 확인해 줘',
+      createdAt: now - 60 * 60000,
+      updatedAt: now - 60 * 60000,
+      lastDigest: oldDigest,
+      schedule: {
+        enabled: true,
+        type: 'watch',
+        url: 'https://example.com/news',
+        phrase: 'price',
+        intervalMinutes: 30,
+        mode: 'notify',
+        lastRunTimestamp: initialLastRun,
+      },
+    }]],
+  ]);
+  const sessionData = new Map();
+  const notifications = [];
+  let onMessage = null;
+  let releaseRead;
+  let readStarted;
+  const readStartedPromise = new Promise((resolve) => { readStarted = resolve; });
+  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  const makeStorage = (map) => ({
+    get: async (keys) => {
+      const out = {};
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (map.has(key)) out[key] = structuredClone(map.get(key));
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [key, value] of Object.entries(items)) map.set(key, structuredClone(value));
+    },
+    remove: async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+    },
+  });
+  globalThis.chrome = {
+    storage: {
+      local: makeStorage(localData),
+      session: makeStorage(sessionData),
+    },
+    notifications: {
+      create: async (_id, options) => {
+        notifications.push(options);
+      },
+      clear: async () => true,
+      onClicked: { addListener: () => {} },
+      onClosed: { addListener: () => {} },
+    },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+      sendMessage: async () => {},
+    },
+    tabs: {
+      query: async () => [],
+      create: async () => ({ id: 901, url: 'chrome-extension://test/scheduled-watch-tab.html' }),
+      update: async (_tabId, { url }) => ({ id: 901, status: 'complete', url }),
+      get: async () => ({ id: 901, status: 'complete', url: 'https://example.com/news' }),
+      remove: async () => {},
+    },
+    debugger: {
+      attach: (_target, _version, cb) => cb(),
+      detach: (_target, cb) => cb(),
+      sendCommand: (_target, _method, _params, cb) => {
+        readStarted();
+        readGate.then(() => {
+          cb({ result: { value: { url: 'https://example.com/news', text: 'header\nprice: 20' } } });
+        });
+      },
+    },
+  };
+
+  await import('../extension/background.js?test=watch-generation-toggle');
+  await flush();
+
+  const checkPromise = new Promise((resolve) => {
+    onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await readStartedPromise;
+
+  const scheduler = new SchedulerManager();
+  await scheduler.setScheduleEnabled('watch-toggle', false, new Date(now + 1000));
+  await scheduler.setScheduleEnabled('watch-toggle', true, new Date(now + 2000));
+  const [reEnabled] = await scheduler.getShortcuts(new Date(now + 2000));
+  const resetTimestamp = reEnabled.schedule.lastRunTimestamp;
+
+  releaseRead();
+  await checkPromise;
+  await flush();
+  await flush();
+
+  const [after] = await scheduler.getShortcuts(new Date(now + 3000));
+  assert.deepEqual(notifications, []);
+  assert.equal(after.lastDigest, undefined);
+  assert.equal(after.schedule.lastRunTimestamp, resetTimestamp);
+  assert.equal(after.schedule.watchGeneration, reEnabled.schedule.watchGeneration);
 });

@@ -94,7 +94,7 @@ test('하한 통합 검사는 지정한 경로에 실행 파일이 없으면 다
 });
 
 test('디버거 자동 연결은 모든 세션에서 iframe과 워커를 명시적으로 포함한다', () => {
-  const controller = fs.readFileSync(path.join(ROOT, 'extension', 'agent', 'cdp-controller.js'), 'utf8');
+  const controller = fs.readFileSync(path.join(ROOT, 'extension', 'agent', 'cdp', 'cdp-session-manager.js'), 'utf8');
   assert.equal((controller.match(/flatten: true,\s*\n\s*filter:/g) || []).length, 3);
   assert.match(controller, /\{ type: 'iframe', exclude: false \}/);
   assert.match(controller, /\{ type: 'service_worker', exclude: false \}/);

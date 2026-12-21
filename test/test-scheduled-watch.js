@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
-import { createScheduledRunner } from '../extension/scheduled-runner.js';
-import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/scheduled-watch.js';
-import { createScheduledWatchTabRegistry } from '../extension/scheduled-watch-tabs.js';
-import { buildSettingsExport } from '../extension/settings-transfer.js';
+import { createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
+import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
+import { createScheduledWatchTabRegistry } from '../extension/schedule/scheduled-watch-tabs.js';
+import { buildSettingsExport } from '../extension/settings/settings-transfer.js';
 
 const flush = async () => {
   for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -358,7 +358,7 @@ test('the notify-only watch check never submits a goal and rejects run-mode watc
 
 test('run mode submits the goal on change without replaying saved paths', async () => {
   const replayPath = {
-    version: 1,
+    version: 2,
     steps: [{
       before: { url: 'https://example.com/task', digest: '0'.repeat(64) },
       after: { url: 'https://example.com/task', digest: '0'.repeat(64) },
@@ -732,4 +732,65 @@ test('settings export leaves out the watch digest and run marker', () => {
   assert.equal(exported.shortcuts.length, 1);
   assert.equal('lastDigest' in exported.shortcuts[0], false);
   assert.equal('watchRun' in exported.shortcuts[0], false);
+});
+
+test('a slow read across disable and re-enable with the same options discards the stale check', async () => {
+  const shortcut = watchShortcut({ watchGeneration: 1 }, { lastDigest: digestOf() });
+  let stored = shortcut;
+  const saved = [];
+  const finished = [];
+  const tabs = fakeTabs('https://example.com/news');
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      tabs,
+      readWatchedText: async () => {
+        stored = watchShortcut({ watchGeneration: 3 }, { lastDigest: undefined });
+        return watchPage('header\nprice: 20');
+      },
+      reloadStoredShortcut: async () => stored,
+      onFinished: (_shortcut, outcome) => finished.push(outcome),
+    });
+    assert.equal(await runner.checkNotifyWatch(shortcut), false);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(tabs.removed, [7]);
+    assert.deepEqual(finished, ['stopped']);
+  });
+});
+
+test('a notify watch check stops when saving its digest is rejected due to a newer activation', async () => {
+  const shortcut = watchShortcut({ watchGeneration: 1 }, { lastDigest: undefined });
+  const finished = [];
+  const runner = watchRunner({
+    saveWatchDigest: async () => false,
+    reloadStoredShortcut: async () => shortcut,
+    onFinished: (_shortcut, outcome) => finished.push(outcome),
+  });
+  assert.equal(await runner.checkNotifyWatch(shortcut), false);
+  assert.deepEqual(finished, ['stopped']);
+});
+
+test('an undetermined condition watch stops when saving its digest is rejected', async () => {
+  const shortcut = watchShortcut({
+    watchGeneration: 'gen-1',
+    phrase: 'price',
+    condition: { kind: 'lte', value: 100 },
+  }, { lastDigest: digestOf('price: 200') });
+  const finished = [];
+  const notifications = [];
+  const runner = watchRunner({
+    readWatchedText: async () => watchPage('price: unavailable'),
+    saveWatchDigest: async () => false,
+    reloadStoredShortcut: async () => shortcut,
+    notifyWatchResult: async (payload) => {
+      notifications.push(payload);
+      return true;
+    },
+    onFinished: (_shortcut, outcome) => finished.push(outcome),
+  });
+  assert.equal(await runner.checkNotifyWatch(shortcut), false);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].outcome, 'error');
+  assert.deepEqual(finished, ['stopped']);
 });

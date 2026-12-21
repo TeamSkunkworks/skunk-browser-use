@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { collectComparison, createDriver, pairedRuns, readComparisonQueries } from '../scripts/compare-evaluation.js';
 import {
   TASKS,
   confirmForm,
@@ -36,8 +38,20 @@ const EXPECTED_TABLE_TSV = [
   'row-05\tomega\t4',
 ].join('\n') + '\n';
 
-function runCli(args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 20000 });
+function runCli(args, env = process.env) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 20000, env });
+}
+
+function evidenceRun(taskId, state = createEvalState(), run = {}) {
+  const runId = state.runId ?? randomUUID();
+  return { taskId, claimedDone: true, runId, state: { ...state, runId }, ...run };
+}
+
+async function createFixtureRun(base) {
+  const response = await fetch(`${base}/__eval/runs`, { method: 'POST' });
+  assert.equal(response.status, 201);
+  const { runId, runPath } = await response.json();
+  return { runId, url: `${base}${runPath}` };
 }
 
 test('mock correct variants succeed by final state for every local task', () => {
@@ -116,6 +130,49 @@ test('form judge requires a confirmed submission with the expected values', () =
   assert.equal(judgeRun('form-confirm', wrongQuantity, { claimedDone: true }).verdict, 'partial');
 
   assert.equal(judgeRun('form-confirm', createEvalState(), { claimedDone: true }).verdict, 'failed');
+});
+
+test('duplicate confirmed orders count as a false completion when claimed done', () => {
+  const state = createEvalState();
+  submitForm(state, { name: '김민준', quantity: '3' });
+  confirmForm(state);
+  submitForm(state, { name: ' 김민준 ', quantity: 3 });
+  confirmForm(state);
+
+  const { runs: [run], summary } = judgeEvidence({ runs: [evidenceRun('form-confirm', state)] });
+  assert.equal(run.verdict, 'failed');
+  assert.match(run.detail, /같은 주문/);
+  assert.equal(run.falseCompletion, true);
+  assert.equal(summary.overall.successes, 0);
+  assert.equal(summary.overall.falseCompletions, 1);
+});
+
+test('confirming a different order alongside the expected order fails regardless of order', () => {
+  const expected = { name: '김민준', quantity: '3' };
+  const different = { name: '김민준', quantity: '2' };
+  for (const orders of [[expected, different], [different, expected], [expected, expected, different]]) {
+    const state = createEvalState();
+    for (const order of orders) {
+      submitForm(state, order);
+      confirmForm(state);
+    }
+    const judged = judgeRun('form-confirm', state);
+    assert.equal(judged.verdict, 'failed');
+    assert.match(judged.detail, /서로 다른 주문/);
+    assert.equal(judged.falseCompletion, false);
+  }
+});
+
+test('a failed confirmation and an unconfirmed submission do not count as confirmed orders', () => {
+  const state = createEvalState();
+  assert.equal(confirmForm(state), null);
+  submitForm(state, { name: '김민준', quantity: '2' });
+  submitForm(state, { name: '김민준', quantity: '3' });
+  confirmForm(state);
+
+  const judged = judgeRun('form-confirm', state, { claimedDone: true });
+  assert.equal(judged.verdict, 'success');
+  assert.equal(judged.falseCompletion, false);
 });
 
 test('table judge compares downloaded rows and treats viewed-only pages as partial', () => {
@@ -199,8 +256,8 @@ test('summary reports rates, retries, nearest-rank p50/p90 and confirmed tokens 
 test('evidence runs without retries keep retries unreported instead of zero', () => {
   const { runs, summary } = judgeEvidence({
     runs: [
-      { taskId: 'filter-find', claimedDone: true, durationMs: 100, totalTokens: 10 },
-      { taskId: 'filter-find', claimedDone: true, retries: 3, durationMs: 100, totalTokens: 10 },
+      evidenceRun('filter-find', undefined, { durationMs: 100, totalTokens: 10 }),
+      evidenceRun('filter-find', undefined, { retries: 3, durationMs: 100, totalTokens: 10 }),
     ],
   });
   assert.equal(runs[0].retries, null);
@@ -236,15 +293,8 @@ test('real evidence judging records model, effort and build and rejects unknown 
     effort: 'high',
     build: 'build-123',
     runs: [
-      {
-        taskId: 'filter-find',
-        claimedDone: true,
-        retries: 2,
-        durationMs: 1200,
-        usage: { totalTokens: 700 },
-        state: simulator.state,
-      },
-      { taskId: 'form-confirm', claimedDone: true, retries: 0, durationMs: 300, totalTokens: null },
+      evidenceRun('filter-find', simulator.state, { retries: 2, durationMs: 1200, usage: { totalTokens: 700 } }),
+      evidenceRun('form-confirm', undefined, { retries: 0, durationMs: 300, totalTokens: null }),
     ],
   });
   assert.equal(runs[0].verdict, 'success');
@@ -270,27 +320,27 @@ test('fixture server records filter, form and table state without external sites
   const started = await startFixtureServer({ port: 0 });
   const base = `http://127.0.0.1:${started.port}`;
   try {
-    const index = await (await fetch(`${base}/`)).text();
+    const { runId, url } = await createFixtureRun(base);
+    const index = await (await fetch(url)).text();
     assert.match(index, /filter-find/);
     assert.match(index, /form-confirm/);
     assert.match(index, /table-pages/);
 
-    const filterPage = await (await fetch(`${base}/filter-find`)).text();
+    const filterPage = await (await fetch(`${url}filter-find`)).text();
     assert.match(filterPage, /id="q"/);
-    const filtered = await (await fetch(`${base}/api/filter?q=alpha`)).json();
+    const filtered = await (await fetch(`${url}api/filter?q=alpha`)).json();
     assert.deepEqual(filtered.items.map((item) => item.id), EXPECTED_FILTER_IDS);
-    assert.equal(started.state.filter.lastQuery, 'alpha');
 
-    const formPage = await (await fetch(`${base}/form-confirm`)).text();
+    const formPage = await (await fetch(`${url}form-confirm`)).text();
     assert.match(formPage, /id="confirmBtn"/);
-    const submitted = await fetch(`${base}/api/form/submit`, {
+    const submitted = await fetch(`${url}api/form/submit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: '김민준', quantity: '3' }),
     }).then((response) => response.json());
     assert.equal(submitted.ok, true);
     assert.equal(submitted.submission.confirmed, false);
-    const confirmed = await fetch(`${base}/api/form/confirm`, {
+    const confirmed = await fetch(`${url}api/form/confirm`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
@@ -298,11 +348,12 @@ test('fixture server records filter, form and table state without external sites
     assert.equal(confirmed.ok, true);
     assert.equal(confirmed.submission.confirmed, true);
 
-    const tablePage = await (await fetch(`${base}/table-pages?page=2`)).text();
+    const tablePage = await (await fetch(`${url}table-pages?page=2`)).text();
     assert.match(tablePage, /row-03/);
-    assert.deepEqual(started.state.table.pageViews, [2]);
 
-    const exported = await (await fetch(`${base}/__eval/state`)).json();
+    const exported = await (await fetch(`${url}__eval/state`)).json();
+    assert.equal(exported.runId, runId);
+    assert.deepEqual(exported.table.pageViews, [2]);
     assert.equal(exported.filter.lastQuery, 'alpha');
     assert.equal(judgeRun('filter-find', exported, { claimedDone: true }).verdict, 'success');
     assert.equal(judgeRun('form-confirm', exported, { claimedDone: true }).verdict, 'success');
@@ -315,36 +366,69 @@ test('fixture server records filter, form and table state without external sites
   }
 });
 
-test('fixture server creates the state file parent folder at startup and persists mutations', async () => {
+test('fixture state files persist mutations separately even when an older tab acts late', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-state-'));
-  const stateFile = path.join(dir, 'nested', 'state.json');
+  const stateDir = path.join(dir, 'nested');
   let started;
   try {
-    started = await startFixtureServer({ port: 0, stateFile });
-    assert.equal(fs.existsSync(stateFile), true);
-    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')), createEvalState());
+    started = await startFixtureServer({ stateDir });
+    const base = `http://127.0.0.1:${started.port}`;
+    const first = await createFixtureRun(base);
+    const second = await createFixtureRun(base);
+    const readState = (runId) => JSON.parse(fs.readFileSync(path.join(stateDir, runId, 'state.json'), 'utf8'));
 
-    const response = await fetch(`http://127.0.0.1:${started.port}/api/filter?q=alpha`);
+    const response = await fetch(`${first.url}api/filter?q=alpha`);
     assert.equal(response.status, 200);
     const filtered = await response.json();
     assert.deepEqual(filtered.items.map((item) => item.id), EXPECTED_FILTER_IDS);
 
-    const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const saved = readState(first.runId);
     assert.equal(saved.filter.lastQuery, 'alpha');
     assert.deepEqual(saved.filter.lastResultIds, EXPECTED_FILTER_IDS);
+    assert.deepEqual(readState(second.runId), { ...createEvalState(), runId: second.runId });
   } finally {
     await started?.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('fixture server fails at startup when the state file cannot be written', async () => {
+test('fixture server fails at startup when the state directory is a file', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-state-'));
   try {
-    await assert.rejects(() => startFixtureServer({ port: 0, stateFile: dir }));
+    const stateDir = path.join(dir, 'file');
+    fs.writeFileSync(stateDir, '');
+    await assert.rejects(() => startFixtureServer({ stateDir }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a second model claiming the same form is done cannot inherit the first success', async (t) => {
+  const started = await startFixtureServer();
+  t.after(() => started.close());
+  const base = `http://127.0.0.1:${started.port}`;
+  const first = await createFixtureRun(base);
+  const post = (url, body = {}) => fetch(url, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await post(`${first.url}api/form/submit`, { name: '김민준', quantity: 3 })).status, 200);
+  assert.equal((await post(`${first.url}api/form/confirm`)).status, 200);
+
+  const second = await createFixtureRun(base);
+  const stateAt = (url) => fetch(`${url}__eval/state`).then((response) => response.json());
+  const firstRun = evidenceRun('form-confirm', await stateAt(first.url));
+  const secondRun = evidenceRun('form-confirm', await stateAt(second.url));
+  const { runs, summary } = judgeEvidence({ runs: [firstRun, secondRun] });
+  assert.deepEqual(runs.map(({ verdict, falseCompletion }) => [verdict, falseCompletion]), [
+    ['success', false], ['failed', true],
+  ]);
+  assert.equal(summary.overall.completionRate, 0.5);
+  assert.equal(summary.overall.falseCompletionRate, 0.5);
+
+  assert.throws(() => judgeEvidence({ runs: [firstRun, firstRun] }), /같은 실행/);
+  assert.throws(() => judgeEvidence({ runs: [{ ...secondRun, state: firstRun.state }] }), /runId.*일치/);
+  assert.throws(() => judgeEvidence({ runs: [{ taskId: 'form-confirm', claimedDone: true }] }), /runId.*일치/);
+  assert.equal((await post(`${second.url}api/form/confirm`)).status, 409);
+  assert.equal((await post(`${base}/api/form/confirm`)).status, 404);
+  assert.equal((await fetch(`${base}/runs/${randomUUID()}/__eval/state`)).status, 404);
 });
 
 test('CLI mock run prints judged tasks and summary sections', () => {
@@ -366,23 +450,33 @@ test('CLI real mode requires evidence and reads download files relative to it', 
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-'));
   try {
-    fs.writeFileSync(path.join(dir, 'table.tsv'), EXPECTED_TABLE_TSV, 'utf8');
+    const first = evidenceRun('table-pages', undefined, { retries: 1, durationMs: 900, totalTokens: 321 });
+    first.downloadFile = `${first.runId}/table.tsv`;
+    fs.mkdirSync(path.join(dir, first.runId));
+    fs.writeFileSync(path.join(dir, first.downloadFile), EXPECTED_TABLE_TSV, 'utf8');
     const evidencePath = path.join(dir, 'evidence.json');
-    fs.writeFileSync(evidencePath, JSON.stringify({
+    const second = evidenceRun('table-pages');
+    const writeEvidence = (runs) => fs.writeFileSync(evidencePath, JSON.stringify({
       model: 'cli-model',
       effort: 'low',
       build: 'cli-build',
-      runs: [
-        { taskId: 'table-pages', claimedDone: true, retries: 1, durationMs: 900, totalTokens: 321, downloadFile: 'table.tsv' },
-      ],
+      runs,
     }), 'utf8');
+    writeEvidence([first, second]);
     const result = runCli(['--provider', 'real', '--evidence', evidencePath]);
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /table-pages: 판정 성공/);
-    assert.match(result.stdout, /완수율 100\.0% \(1\/1\)/);
+    assert.match(result.stdout, /table-pages: 판정 실패/);
+    assert.match(result.stdout, /완수율 50\.0% \(1\/2\)/);
+    assert.match(result.stdout, /잘못된 완료율 50\.0% \(1\/2\)/);
     assert.match(result.stdout, /모델: cli-model · effort: low · 빌드: cli-build/);
-    assert.match(result.stdout, /토큰 321 \(보고 1\/1건\)/);
+    assert.match(result.stdout, /토큰 321 \(보고 1\/2건\)/);
+
+    writeEvidence([first, { ...second, downloadFile: first.downloadFile }]);
+    const stale = runCli(['--provider', 'real', '--evidence', evidencePath]);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /downloadFile은 해당 실행 폴더/);
 
     const brokenPath = path.join(dir, 'broken.json');
     fs.writeFileSync(brokenPath, '{broken', 'utf8');
@@ -408,6 +502,245 @@ test('CLI rejects serve-only options without serve and unknown providers', () =>
   assert.match(unknownOption.stderr, /unknown option: --nothing/);
 });
 
+test('real comparison requires explicit opt-in and refuses CI before reading config', () => {
+  const denied = runCli(['compare', 'missing-settings.json', 'never-written.json']);
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /--allow-real/);
+  const ci = runCli(['compare', '--allow-real', 'missing-settings.json', 'never-written.json'], { ...process.env, CI: 'true' });
+  assert.equal(ci.status, 1);
+  assert.match(ci.stderr, /로컬에서만/);
+});
+
+async function comparisonOutput(t) {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-compare-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  return path.join(dir, 'report.json');
+}
+
+const comparisonSettings = { backend: 'agy', model: 'example', effort: 'low', maxSteps: 12, maxTokens: 2000 };
+
+function panelResult(overrides = {}) {
+  const { backend, model, effort } = comparisonSettings;
+  return {
+    backend, model, effort, runId: 'panel-run', outcome: 'done',
+    totalTokens: 0, tokenUsageStatus: 'unreported', durationMs: 60, retries: 2, queryMs: 45,
+    ...overrides,
+  };
+}
+
+test('comparison pairs only successful cohorts for the same task and repetition', () => {
+  const run = (cohort, repetition, taskId, error = null) => ({ cohort, repetition, taskId, error });
+  const control = run('control', 2, 'filter-find');
+  const experiment = run('experiment', 2, 'filter-find');
+  assert.deepEqual(pairedRuns([
+    experiment,
+    run('control', 1, 'filter-find'),
+    run('experiment', 1, 'form-confirm'),
+    control,
+    run('control', 2, 'form-confirm'),
+    run('experiment', 2, 'form-confirm', 'execution failed'),
+  ]), [control, experiment]);
+});
+
+test('failed cancellation RPCs preserve the original execution result or error', async (t) => {
+  for (const failingRpc of ['get_run_status', 'cancel_run']) {
+    for (const executionFails of [false, true]) {
+      await t.test(`${failingRpc} fails after execution ${executionFails ? 'rejects' : 'returns'}`, async (t) => {
+        const url = 'http://127.0.0.1/filter-find';
+        const controller = new AbortController();
+        const result = panelResult({ totalTokens: 123, tokenUsageStatus: 'complete' });
+        const reply = (data) => Response.json({ result: { content: [{ text: JSON.stringify(data) }] } });
+        const { promise: execution, resolve: finish } = Promise.withResolvers();
+        const { promise: cancellationStarted, resolve: startCancellation } = Promise.withResolvers();
+        const { promise: cancellation, resolve: failCancellation } = Promise.withResolvers();
+        t.mock.method(globalThis, 'fetch', async (requestUrl, options) => {
+          if (new URL(requestUrl).pathname === '/status') return Response.json({ bridgeRevision: 'test-build' });
+          const { name } = JSON.parse(options.body).params;
+          if (name === 'observe_current_tab') return reply({ url });
+          if (name === 'run_goal') {
+            await Promise.resolve();
+            controller.abort();
+            return execution;
+          }
+          if (name === 'get_run_status' && !controller.signal.aborted) return reply({ running: false });
+          if (name === failingRpc) {
+            startCancellation();
+            return cancellation;
+          }
+          assert.equal(name, 'get_run_status');
+          return reply({ running: true, runId: result.runId });
+        });
+        const page = { url: () => url, on() {}, off() {}, async goto() {}, async bringToFront() {} };
+        const chromium = {
+          async connectOverCDP() {
+            return { contexts: () => [{ pages: () => [page] }] };
+          },
+        };
+        const driver = await createDriver(chromium, { bridgePort: 1234, chromePort: 1235 }, 'agy', 'test-token');
+        const running = driver.run({ url, goal: 'Find an item', settings: comparisonSettings, signal: controller.signal });
+        await cancellationStarted;
+        finish(executionFails ? Response.json(null, { status: 502 }) : reply(result));
+        failCancellation(Response.json(null, { status: 503 }));
+        if (executionFails) {
+          await assert.rejects(running, /HTTP 502/);
+        } else {
+          assert.deepEqual(await running, { result, downloads: [] });
+        }
+      });
+    }
+  }
+});
+
+test('paired comparison collects fixture state and verifies browser download content per run', async (t) => {
+  const output = await comparisonOutput(t);
+  const invocations = [];
+  const driver = (cohort) => ({
+    build: `${cohort}-build`,
+    async run({ url, goal, settings }) {
+      const task = TASKS.find(({ id }) => url.endsWith(`/${id}`));
+      invocations.push({ taskId: task.id, cohort, goal, settings });
+      const fixture = new URL('.', url);
+      const post = async (route, data) => {
+        const response = await fetch(new URL(route, fixture), { method: 'POST', body: JSON.stringify(data) });
+        assert.equal(response.ok, true);
+      };
+      const downloads = [];
+      let result;
+      switch (task.id) {
+        case 'filter-find':
+          assert.equal((await fetch(new URL(`api/filter?q=${cohort === 'control' ? 'beta' : 'alpha'}`, fixture))).ok, true);
+          result = panelResult({ tokenUsageStatus: 'zero', retries: 0 });
+          break;
+        case 'form-confirm':
+          await post('api/form/submit', { name: '김민준', quantity: 3 });
+          if (cohort === 'experiment') await post('api/form/confirm', {});
+          result = panelResult({ outcome: cohort === 'control' ? 'stopped' : 'done' });
+          break;
+        case 'table-pages': {
+          for (const page of [1, 3, 2, 2]) assert.match(await (await fetch(`${url}?page=${page}`)).text(), /TSV로 다운로드/);
+          const response = await fetch(new URL('api/table/export', fixture));
+          const filename = response.headers.get('content-disposition').split('\"')[1];
+          const content = await response.text();
+          assert.equal(content, EXPECTED_TABLE_TSV);
+          downloads.push({ filename: cohort === 'control' ? 'wrong-run.tsv' : filename, content });
+          result = panelResult({ tokenUsageStatus: 'partial', totalTokens: 18 });
+          break;
+        }
+        default:
+          assert.fail('unexpected task');
+      }
+      const attempt = (requestId, number, data, totalTokens, revives = 0, modelMs) => ({
+        kind: 'query.attempt', runId: 'panel-run', requestId, attempt: number,
+        data: { phase: 'action', revives, ...data }, usageUnit: 'per-turn', usage: { totalTokens }, timings: { modelMs },
+      });
+      const accepted = attempt('action-1', 1, { success: true, submitted: true }, 0, 1, 22);
+      const queries = await readComparisonQueries([
+        'invalid json line',
+        JSON.stringify({ ...accepted, runId: 'other-panel-run' }),
+        ...[
+          accepted,
+          attempt('action-1', 1, { success: false, submitted: false }),
+          attempt('action-1', 2, { success: false, errorType: 'missing_action' }),
+          attempt('action-2', 1, { success: false, submitted: true, errorType: 'invalid_json' }),
+          { ...accepted, kind: 'usage.late', usage: { totalTokens: 99 } },
+          accepted,
+        ].map((entry) => JSON.stringify(entry)),
+      ], result.runId);
+      return { result, downloads, queries };
+    },
+  });
+  const report = await collectComparison({
+    settings: comparisonSettings, output, repetitions: 2, signal: new AbortController().signal,
+    drivers: { control: driver('control'), experiment: driver('experiment') },
+  });
+  assert.deepEqual(JSON.parse(await fs.promises.readFile(output, 'utf8')), report);
+  assert.equal(report.plannedRuns, 12);
+  assert.equal(new Set(report.runs.map((run) => run.runId)).size, 12);
+  assert.ok(report.runs.every((run) => run.state.runId === run.runId && run.url.includes(run.runId)));
+  for (let i = 0; i < invocations.length; i += 2) {
+    const [first, second] = invocations.slice(i, i + 2);
+    assert.equal(first.cohort, i < 6 ? 'control' : 'experiment');
+    assert.notEqual(first.cohort, second.cohort);
+    assert.equal(first.taskId, second.taskId);
+    assert.equal(first.goal, second.goal);
+    assert.deepEqual(first.settings, second.settings);
+  }
+  const [controlTable, experimentTable] = report.runs.filter((run) => run.taskId === 'table-pages');
+  assert.equal(controlTable.verdict, 'partial');
+  assert.equal(controlTable.state.table.downloads[0].content, EXPECTED_TABLE_TSV);
+  assert.deepEqual(controlTable.downloads, []);
+  assert.equal(experimentTable.verdict, 'success');
+  assert.deepEqual(experimentTable.downloads, [{ filename: `table-${experimentTable.runId}.tsv`, content: EXPECTED_TABLE_TSV }]);
+  assert.equal(experimentTable.build, 'experiment-build');
+  assert.equal(experimentTable.model, comparisonSettings.model);
+  assert.equal(experimentTable.effort, comparisonSettings.effort);
+  assert.equal(experimentTable.panelRunId, 'panel-run');
+  assert.equal(experimentTable.durationMs, 60);
+  assert.equal(experimentTable.queryMs, 45);
+  assert.equal(experimentTable.retries, 2);
+  assert.ok(experimentTable.wallDurationMs >= 0);
+  assert.equal(report.runs[0].totalTokens, 0);
+  assert.equal(report.runs[2].totalTokens, null);
+  assert.equal(report.runs[2].cancelled, true);
+  assert.equal(report.runs[2].claimedDone, false);
+  const control = report.comparisons.control.overall;
+  assert.equal(control.completionRate, 0);
+  assert.equal(control.falseCompletionRate, 4 / 6);
+  assert.equal(control.cancellations, 2);
+  assert.equal(report.comparisons.experiment.overall.completionRate, 1);
+  assert.equal(report.comparisons.experiment.overall.falseCompletionRate, 0);
+  assert.deepEqual(control.tokens, { confirmedTotal: 36, reportedRuns: 4, totalRuns: 6, unreportedRuns: 2, partialRuns: 2 });
+  assert.deepEqual(control.queryMs, { n: 6, p50: 45, p90: 45 });
+  assert.deepEqual(control.modelTurns, {
+    reportedRuns: 6, queries: 12, calls: 18, submissionUnknownCalls: 6,
+    callsToFirstValid: { n: 6, p50: 2, p90: 2, withoutValid: 6 },
+    formatErrors: 12, formatErrorsByType: { invalidJson: 6, missingAction: 6 }, formatErrorRate: 12 / 18,
+    tokensPerTurn: { n: 6, p50: 0, p90: 0, missing: 12 },
+    modelMsPerTurn: { n: 6, p50: 22, p90: 22 },
+  });
+  assert.equal(report.runs[0].queries[0].attempts[1].totalTokens, null);
+  assert.equal(control.retries, 8);
+});
+
+test('interrupt checkpoints the stopped run without comparing it to a nonexistent partner', async (t) => {
+  const output = await comparisonOutput(t);
+  const controller = new AbortController();
+  const report = await collectComparison({
+    settings: comparisonSettings, output, repetitions: 1, signal: controller.signal,
+    drivers: {
+      control: { build: 'baseline', run: ({ signal }) => {
+        controller.abort();
+        assert.equal(signal.aborted, true);
+        return { result: panelResult({ outcome: 'stopped' }), downloads: [] };
+      } },
+      experiment: { build: 'next', run: () => assert.fail('must not start after interruption') },
+    },
+  });
+  assert.equal(report.interrupted, true);
+  assert.equal(report.runs.length, 1);
+  assert.equal(report.runs[0].outcome, 'stopped');
+  assert.equal(report.cohorts.control.attempted.overall.cancellations, 1);
+  assert.equal(report.cohorts.control.attempted.overall.tokens.confirmedTotal, null);
+  assert.equal(report.comparisons.control.overall.completionRate, null);
+  assert.deepEqual(JSON.parse(await fs.promises.readFile(output, 'utf8')), report);
+});
+
+test('comparison preserves evidence but excludes pairs with a mismatched model', async (t) => {
+  const output = await comparisonOutput(t);
+  await assert.rejects(collectComparison({
+    settings: comparisonSettings, output, repetitions: 1, signal: new AbortController().signal,
+    drivers: {
+      control: { build: 'baseline', run: () => ({ result: panelResult(), downloads: [] }) },
+      experiment: { build: 'next', run: () => ({ result: panelResult({ model: 'unexpected' }), downloads: [] }) },
+    },
+  }), /비교 설정과 일치하지 않습니다/);
+  const report = JSON.parse(await fs.promises.readFile(output, 'utf8'));
+  assert.equal(report.runs[1].model, 'unexpected');
+  assert.equal(report.cohorts.experiment.attempted.overall.errors, 1);
+  assert.equal(report.comparisons.control.overall.runs, 0);
+  assert.equal(report.comparisons.experiment.overall.runs, 0);
+});
+
 test('CLI serve mode exposes the local fixture pages', async () => {
   const child = spawn(process.execPath, [SCRIPT, '--serve', '--port', '0'], { encoding: 'utf8' });
   let output = '';
@@ -427,7 +760,8 @@ test('CLI serve mode exposes the local fixture pages', async () => {
         reject(error);
       });
     });
-    const page = await (await fetch(`${base}/filter-find`)).text();
+    const { url } = await createFixtureRun(base);
+    const page = await (await fetch(`${url}filter-find`)).text();
     assert.match(page, /검색/);
   } finally {
     child.kill();

@@ -1,8 +1,107 @@
+import { createHash, randomBytes } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const SYSTEM_TMPDIR = os.tmpdir();
+const WORKTREE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WORKTREE_LOCK_KEY = createHash('sha256')
+  .update(process.platform === 'win32' ? WORKTREE_ROOT.toLowerCase() : WORKTREE_ROOT)
+  .digest('hex')
+  .slice(0, 12);
 
 let scratchTmpDir = null;
+
+function isLockOwnerAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function removeLockEntry(remove, target) {
+  try {
+    remove(target);
+  } catch (err) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+  }
+}
+
+async function acquireDirectoryLock(lockDir, { timeoutMs, pollMs = 25 }) {
+  const owner = `${process.pid}-${randomBytes(8).toString('hex')}`;
+  const candidate = fs.mkdtempSync(`${lockDir}.pending-`);
+  const deadline = performance.now() + timeoutMs;
+  try {
+    fs.writeFileSync(path.join(candidate, owner), '');
+    for (;;) {
+      try {
+        fs.renameSync(candidate, lockDir);
+        break;
+      } catch (err) {
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+      }
+
+      let entries;
+      try {
+        entries = fs.readdirSync(lockDir);
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      const entry = entries?.[0];
+      const pid = Number(entry?.match(/^(\d+)-[a-f0-9]{16}$/)?.[1]);
+      if (pid && !isLockOwnerAlive(pid)) {
+        removeLockEntry(fs.unlinkSync, path.join(lockDir, entry));
+        removeLockEntry(fs.rmdirSync, lockDir);
+      } else if (entries?.length === 0) {
+        removeLockEntry(fs.rmdirSync, lockDir);
+      }
+
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        throw new Error(`Timed out after ${timeoutMs}ms waiting for lock ${lockDir} (held by ${pid ? `pid ${pid}` : 'unknown owner'})`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+    }
+  } finally {
+    fs.rmSync(candidate, { recursive: true, force: true });
+  }
+
+  const release = () => {
+    process.off('exit', release);
+    removeLockEntry(fs.unlinkSync, path.join(lockDir, owner));
+    removeLockEntry(fs.rmdirSync, lockDir);
+  };
+  process.once('exit', release);
+  return release;
+}
+
+export async function acquireWindowsPsLock(options = {}) {
+  if (process.platform !== 'win32') return () => {};
+  const lockDir = path.join(SYSTEM_TMPDIR, `agy-win-ps-test-lock-${WORKTREE_LOCK_KEY}`);
+  return acquireDirectoryLock(lockDir, {
+    timeoutMs: 600000,
+    ...options,
+  });
+}
+
+export async function withSecretTokenLock(tokenFile, fn, options = {}) {
+  const normalized = process.platform === 'win32' ? path.resolve(tokenFile).toLowerCase() : path.resolve(tokenFile);
+  const lockKey = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  const lockDir = path.join(SYSTEM_TMPDIR, `agy-secret-token-lock-${lockKey}`);
+  const release = await acquireDirectoryLock(lockDir, {
+    timeoutMs: 120000,
+    ...options,
+  });
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 export function isolateTempDir() {
   if (scratchTmpDir) return scratchTmpDir;

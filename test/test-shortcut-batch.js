@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
-import { setLocale, t } from '../extension/i18n.js';
+import vm from 'node:vm';
+import { interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/schedule/scheduled-notifications.js';
+import { notifyInteractiveRunFinished } from '../extension/schedule/scheduled-runner.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
 import {
   MAX_BATCH_ROWS,
   createBatchTabTracker,
   formatBatchRefusalReason,
   parseBatchRows,
   prepareBatchRuns,
+  resolveRowOutcome,
   runBatchSequentially,
   summarizeBatchOutcome,
-} from '../extension/shortcut-batch.js';
+} from '../extension/schedule/shortcut-batch.js';
 import {
   HISTORY_INDEX_KEY,
   HISTORY_INDEX_VERSION,
@@ -21,9 +25,9 @@ import {
   searchThreads,
   summarizeThread,
   threadStorageKey,
-} from '../extension/run-history.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { summarizeHistoryPeriod } from '../extension/history-summary.js';
+} from '../extension/history/run-history.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { summarizeHistoryPeriod } from '../extension/history/history-summary.js';
 
 afterEach(() => setLocale('ko'));
 
@@ -202,7 +206,7 @@ test('runBatchSequentially aborts remaining rows when a row is refused with abor
   assert.equal(cancelled, true);
   assert.equal(stopReason, 'refused');
   assert.deepEqual(ran, ['a', 'b']);
-  assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'cancelled']);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'not_started', 'cancelled']);
   assert.equal(results[1].result, t('refuse.bridgeOffline'));
   assert.equal(results[2].outcome, 'stopped');
   assert.equal(results[2].threadId, null);
@@ -224,7 +228,7 @@ test('runBatchSequentially distinguishes user stop from refusal on first or last
     }),
   });
   assert.equal(firstRefusal.stopReason, 'refused');
-  assert.deepEqual(firstRefusal.results.map((r) => r.status), ['error', 'cancelled']);
+  assert.deepEqual(firstRefusal.results.map((r) => r.status), ['not_started', 'cancelled']);
   assert.equal(summarizeBatchOutcome(firstRefusal.results, firstRefusal.stopReason), 'error');
 
   const lastRefusal = await runBatchSequentially({
@@ -244,7 +248,7 @@ test('runBatchSequentially distinguishes user stop from refusal on first or last
     },
   });
   assert.equal(lastRefusal.stopReason, 'refused');
-  assert.deepEqual(lastRefusal.results.map((r) => r.status), ['done', 'error']);
+  assert.deepEqual(lastRefusal.results.map((r) => r.status), ['done', 'not_started']);
   assert.equal(summarizeBatchOutcome(lastRefusal.results, lastRefusal.stopReason), 'error');
 
   let stopPressed = false;
@@ -390,6 +394,228 @@ test('sidepanel tracks the resolved tab of the current batch row instead of the 
   assert.match(batchSource, /batchTabTracker\.clearCurrentTabId\(\)/);
   assert.equal(batchSource.includes('selectedTargetTabId'), false);
   assert.equal(batchSource.includes('boundTabId || currentTab'), false);
+});
+
+test('batch completion notifications use visibility and duration from before the final history save', async (testContext) => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const batchStart = source.indexOf('async function runBatchShortcut(');
+  const batchEnd = source.indexOf('function openSlashFill(', batchStart);
+  const notifyStart = source.indexOf('function notifyInteractiveRun(');
+  const notifyEnd = source.indexOf('\n}', notifyStart) + 2;
+  const submitBusy = source.match(/^function submitBusy\(\) \{[\s\S]*?^\}/m)[0];
+  const minimum = INTERACTIVE_NOTIFY_MIN_DURATION_MS;
+
+  for (const { name, atCompletion, duringSave, durationMs, expected } of [
+    { name: 'hidden batch notifies even if the panel opens during save', atCompletion: 'hidden', duringSave: 'visible', durationMs: minimum, expected: true },
+    { name: 'visible batch stays quiet even if the panel hides during save', atCompletion: 'visible', duringSave: 'hidden', durationMs: minimum, expected: false },
+    { name: 'short hidden batch stays quiet even if save crosses the threshold', atCompletion: 'hidden', duringSave: 'hidden', durationMs: minimum - 1, expected: false },
+  ]) {
+    await testContext.test(name, async ({ mock }) => {
+      let now = 1_000;
+      const document = { visibilityState: atCompletion };
+      const notifications = [];
+      const noop = () => {};
+      const chrome = {
+        tabs: { onRemoved: { addListener: noop, removeListener: noop } },
+        runtime: {
+          sendMessage(message) {
+            if (interactiveNotificationDecision({ enabled: true, ...message })) notifications.push(message);
+          },
+        },
+      };
+      mock.method(Date, 'now', () => now);
+      const previousChrome = globalThis.chrome;
+      globalThis.chrome = chrome;
+      try {
+        const panel = vm.createContext({
+          activeBatch: null,
+          activeSubmit: null,
+          submitQueue: [],
+          runQueuedSubmit: noop,
+          runActive: false,
+          currentAgentLoop: null,
+          chatHistory: {},
+          pendingBatchViewReset: false,
+          Date,
+          document,
+          chrome,
+          boundTabId: 42,
+          interactiveNotificationsEnabled: true,
+          notifyInteractiveRunFinished,
+          createBatchTabTracker,
+          setRunningUI: noop,
+          refreshSecretVault: async () => {},
+          secretVault: { redact: (value) => value },
+          t,
+          runHistoryStore: {
+            withActiveBatch: (_id, execute) => execute(),
+            async recordBatch({ inProgress }) {
+              if (!inProgress) {
+                await Promise.resolve();
+                now += 10_000;
+                document.visibilityState = duringSave;
+              }
+              return { id: 'batch-thread' };
+            },
+          },
+          runBatchSequentially,
+          summarizeBatchOutcome,
+          resolveRowOutcome,
+          async handleUserSubmit(_prompt, options) {
+            if (!await options.beforeBatchRowStart()) return false;
+            options.onAccepted();
+            now += durationMs;
+            options.onComplete({ ok: true, text: 'done' });
+            return true;
+          },
+        });
+        vm.runInContext(`${submitBusy}\n${source.slice(batchStart, batchEnd)}\n${source.slice(notifyStart, notifyEnd)}`, panel);
+
+        await panel.runBatchShortcut({ command: '/sum' }, [{ index: 1, input: 'alpha', prompt: 'Summarize alpha' }], { allowedHosts: [] });
+
+        assert.deepEqual(notifications.map(({ outcome, threadId, durationMs: elapsed }) => [outcome, threadId, elapsed]),
+          expected ? [['done', 'batch-thread', durationMs]] : []);
+      } finally {
+        globalThis.chrome = previousChrome;
+      }
+    });
+  }
+});
+
+test('batch rows respect history failures, cancellation, and when the selected tab closes', async (ctx) => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function runBatchShortcut(');
+  const end = source.indexOf('function openSlashFill(', start);
+  const submitBusy = source.match(/^function submitBusy\(\) \{[\s\S]*?^\}/m)[0];
+  const rows = [
+    { index: 1, input: 'alpha', prompt: 'Summarize alpha' },
+    { index: 2, input: 'beta', prompt: 'Summarize beta' },
+  ];
+
+  for (const { scenario, expectedTabs, outcome, hint, closeTab } of [
+    { scenario: 'history disabled', expectedTabs: [42, 7], outcome: 'done' },
+    { scenario: 'storage failure', expectedTabs: [42], outcome: 'error', hint: 'history storage unavailable' },
+    { scenario: 'user cancellation', expectedTabs: [42], outcome: 'stopped' },
+    { scenario: 'selected tab closes during history save', expectedTabs: [42, 7], outcome: 'done', closeTab: 'saving' },
+    { scenario: 'selected tab closes during execution', expectedTabs: [42], outcome: 'stopped', closeTab: 'running' },
+  ]) {
+    await ctx.test(scenario, async ({ mock }) => {
+      const chrome = createMockChromeStorage();
+      const noop = () => {};
+      let onTabRemoved;
+      chrome.tabs = { onRemoved: { addListener: (listener) => { onTabRemoved = listener; }, removeListener: noop } };
+      const previousChrome = globalThis.chrome;
+      globalThis.chrome = chrome;
+      try {
+        const store = new RunHistoryStore();
+        const startedTabs = [];
+        let selectedTab = 42;
+        let executionStopped = false;
+        const saveStarted = Promise.withResolvers();
+        const releaseSave = Promise.withResolvers();
+        if (closeTab === 'saving') {
+          const recordTurn = store.recordTurn.bind(store);
+          mock.method(store, 'recordTurn', async (record) => {
+            if (record.batchMeta.rowIndex === 1) {
+              saveStarted.resolve();
+              await releaseSave.promise;
+            }
+            return recordTurn(record);
+          });
+        }
+        const hints = [];
+        const notifications = [];
+        let historyBeforeDisable;
+        const runQueuedSubmit = mock.fn();
+        const panel = vm.createContext({
+          activeBatch: null,
+          activeSubmit: null,
+          submitQueue: [],
+          queueHeld: false,
+          runQueuedSubmit,
+          runActive: false,
+          currentAgentLoop: null,
+          chatHistory: {},
+          pendingBatchViewReset: false,
+          document: { visibilityState: 'visible' },
+          chrome,
+          createBatchTabTracker,
+          setRunningUI: noop,
+          setAttachmentHint: (message) => hints.push(message),
+          refreshSecretVault: async () => {},
+          secretVault: { redact: (value) => value },
+          t,
+          runHistoryStore: store,
+          stopAgentExecution: () => { executionStopped = true; },
+          runBatchSequentially,
+          summarizeBatchOutcome,
+          resolveRowOutcome,
+          formatBatchRefusalReason,
+          agentCliName: () => 'agy',
+          effectiveAgentBackend: () => 'agy',
+          notifyInteractiveRun: (info) => notifications.push(info),
+          async handleUserSubmit(prompt, options) {
+            if (!await options.beforeBatchRowStart()) return false;
+            const { rowIndex } = options.batchMeta;
+            const tabId = selectedTab ?? 7;
+            selectedTab = null;
+            options.onTargetTabResolved(tabId);
+            startedTabs.push(tabId);
+            options.onAccepted();
+            if (rowIndex === 1) panel.submitQueue.push('queued prompt');
+            panel.runActive = true;
+            if (rowIndex === 1 && closeTab === 'running') onTabRemoved(tabId);
+            const reply = executionStopped
+              ? { ok: false, outcome: 'stopped', text: 'stopped' }
+              : { ok: true, outcome: 'done', text: 'done' };
+            options.onComplete(reply);
+            panel.runActive = false;
+            if (rowIndex === 1 && scenario === 'history disabled') {
+              historyBeforeDisable = await chrome.storage.local.get(null);
+              await chrome.storage.local.set({ historyEnabled: false });
+            }
+            const saved = await store.recordTurn({
+              batchMeta: options.batchMeta,
+              turn: { goal: prompt, outcome: reply.outcome, result: reply.text },
+            });
+            options.onSaved(saved);
+            if (rowIndex === 1 && scenario === 'storage failure') {
+              mock.method(chrome.storage.local, 'set', () => { throw new Error(hint); }, { times: 1 });
+            }
+            if (rowIndex === 1 && scenario === 'user cancellation') panel.activeBatch.cancelled = true;
+            return true;
+          },
+        });
+        vm.runInContext(`${submitBusy}\n${source.slice(start, end)}`, panel);
+
+        const batch = panel.runBatchShortcut({ command: '/sum' }, rows, { allowedHosts: [] });
+        if (closeTab === 'saving') {
+          await Promise.race([saveStarted.promise, batch]);
+          onTabRemoved(42);
+          releaseSave.resolve();
+        }
+        await batch;
+
+        assert.deepEqual(startedTabs, expectedTabs);
+        assert.equal(executionStopped, closeTab === 'running');
+        assert.deepEqual(notifications.map((info) => info.outcome), [outcome]);
+        assert.deepEqual(hints, hint ? [hint] : []);
+        assert.equal(panel.queueHeld, outcome !== 'done');
+        assert.equal(runQueuedSubmit.mock.callCount(), outcome === 'done' ? 1 : 0);
+        if (outcome !== 'done') assert.deepEqual(panel.submitQueue, ['queued prompt']);
+        if (scenario === 'history disabled') {
+          assert.deepEqual(await chrome.storage.local.get(null), { ...historyBeforeDisable, historyEnabled: false });
+        } else {
+          const [notification] = notifications;
+          const parent = await store.get(notification.threadId);
+          assert.equal(parent.batch.outcome, outcome);
+          assert.equal(parent.batch.rows[1].outcome, outcome);
+        }
+      } finally {
+        globalThis.chrome = previousChrome;
+      }
+    });
+  }
 });
 
 test('RunHistoryStore.recordBatch stores parent summary and stays compatible with search and export', async () => {
@@ -1148,3 +1374,41 @@ for (const outcome of ['done', 'error', 'stopped']) {
     }
   });
 }
+
+test('runBatchSequentially continues after a limit-reached paused row and preserves paused outcome', async () => {
+  const ran = [];
+  const { results, cancelled } = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+      { index: 3, input: 'c', prompt: 'run c' },
+    ],
+    runRow: async (row) => {
+      ran.push(row.input);
+      if (row.input === 'b') {
+        const reply = { ok: false, outcome: 'paused_budget', text: 'token limit reached', threadId: 't2' };
+        return { ...reply, outcome: resolveRowOutcome(reply) };
+      }
+      return { ok: true, outcome: 'done', text: `ok ${row.input}`, threadId: `t${row.index}` };
+    },
+  });
+
+  assert.equal(cancelled, false);
+  assert.deepEqual(ran, ['a', 'b', 'c']);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'done']);
+  assert.deepEqual(results.map((r) => r.outcome), ['done', 'paused', 'done']);
+  assert.equal(summarizeBatchOutcome(results), 'error');
+});
+
+test('resolveRowOutcome keeps success and saved outcomes ahead of reply fallbacks', () => {
+  assert.equal(resolveRowOutcome({ ok: true }, { outcome: 'paused' }), 'done');
+  assert.equal(resolveRowOutcome({ outcome: 'error' }, { outcome: 'paused' }), 'paused');
+  assert.equal(resolveRowOutcome({ outcome: 'paused_budget' }, { outcome: 'stopped' }), 'stopped');
+  assert.equal(resolveRowOutcome({ outcome: 'stopped' }), 'stopped');
+  assert.equal(resolveRowOutcome(), 'error');
+
+  for (const outcome of ['paused_budget', 'paused_steps', 'paused_time', 'paused_read_chunks', 'paused_stall']) {
+    assert.equal(resolveRowOutcome({ outcome }), 'paused');
+    assert.equal(resolveRowOutcome({ outcome: 'error' }, { outcome }), 'paused');
+  }
+});

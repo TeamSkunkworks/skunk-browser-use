@@ -1,5 +1,5 @@
-import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../dom-snapshot.js';
-import { ignoreErrorSource } from '../ignore-error.js';
+import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { ACTION_RESULT_CAP, clipText, pageTextCapInline, textHelpersSource } from '../page-tools.js';
 import { elementShownSource, findRefSource, sanitizeRef } from './shared.js';
 export function buildWaitProbeScript({ ref, text, url, state } = {}) {
@@ -49,11 +49,21 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
-      let bodyText = '';
-      try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
-      if (normalizeText(bodyText).includes(needle)) return true;
+      let activeModals = null;
+      try { activeModals = activeModalsIn(document); } catch (e) { activeModals = null; }
+      if (activeModals && !activeModals.length) {
+        let bodyText = '';
+        try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
+        if (normalizeText(bodyText).includes(needle)) return true;
+      } else if (activeModals?.length) {
+        for (const modal of activeModals) {
+          let modalText = '';
+          try { modalText = maskSensitivePlainText(safeBodyText(modal)); } catch (e) { modalText = ''; }
+          if (normalizeText(modalText).includes(needle)) return true;
+        }
+      }
       let composed = '';
-      try { composed = composePageText(document); } catch (e) { composed = ''; }
+      try { composed = composePageText(document, activeModals ? { modals: activeModals } : undefined); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);
     }
     ${elementShownSource(1)}
@@ -76,13 +86,17 @@ export function buildFrameHostShownScript() {
   return `function () {
     ${elementShownSource(1)}
     ${pageModalHelpersSource()}
-    return shown(this) && !insideClosedDetails(this);
+    if (!shown(this) || insideClosedDetails(this)) return false;
+    const doc = this.ownerDocument;
+    if (!doc?.defaultView) return true;
+    const activeModals = activeModalsIn(doc, styleFor(doc));
+    return !activeModals.length || activeModals.some((modal) => insideNode(this, modal));
   }`;
 }
 
 export function buildSiteToolScript(mode, name, args) {
   const payload = JSON.stringify({
-    mode: mode === 'call' ? 'call' : 'list',
+    mode: mode === 'call' || mode === 'names' ? mode : 'list',
     name: String(name || ''),
     args: args && typeof args === 'object' ? args : {},
   });
@@ -115,24 +129,33 @@ export function buildSiteToolScript(mode, name, args) {
     }
     const entries = contexts();
     if (!entries.length) return { ok: false, reason: 'no_site_tools' };
-    if (request.mode === 'list') {
+    if (request.mode !== 'call') {
+      const namesOnly = request.mode === 'names';
       const results = await Promise.all(
         entries.map(async (entry) => {
           const got = await toolsOf(entry);
           const tools = [];
           for (const tool of got.list || []) {
             if (!tool || !tool.name) continue;
-            tools.push({
-              name: String(tool.name),
-              description: clipText(String(tool.description || ''), 240),
-              inputSchema: tool.inputSchema || tool.parameters || null,
-            });
+            const name = String(tool.name);
+            if (namesOnly) {
+              tools.push(name);
+              if (tools.length === 12) break;
+            } else {
+              tools.push({
+                name,
+                description: clipText(String(tool.description || ''), 240),
+                inputSchema: tool.inputSchema || tool.parameters || null,
+              });
+            }
           }
           return { entry, tools, error: got.error };
         })
       );
       for (const res of results) {
-        if (res.tools.length) return { ok: true, api: res.entry.api, tools: res.tools };
+        if (!res.tools.length) continue;
+        if (namesOnly) return { ok: true, names: res.tools };
+        return { ok: true, api: res.entry.api, tools: res.tools };
       }
       return { ok: false, reason: results.find((res) => res.error)?.error || 'no_site_tools' };
     }
@@ -162,7 +185,7 @@ export function buildSiteToolScript(mode, name, args) {
   })()`;
 }
 
-export function buildPageScript(code) {
+export function buildPageScript(code, cap = ACTION_RESULT_CAP) {
   const source = JSON.stringify(String(code ?? ''));
   return `(async () => {
     ${textHelpersSource()}
@@ -171,7 +194,7 @@ export function buildPageScript(code) {
       const fn = new AsyncFunction(${source});
       const value = await fn();
       const text = serializePageValue(value);
-      return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
+      return { ok: true, value: capText(text, ${Number(cap)}) };
     } catch (err) {
       return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 500) };
     }

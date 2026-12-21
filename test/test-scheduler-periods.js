@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager } from '../extension/agent/scheduler.js';
-import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/scheduled-watch.js';
+import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, watchStateChanged } from '../extension/schedule/scheduler.js';
+import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -53,6 +53,33 @@ const interval = (patch = {}) => ({
 const once = (date, time) => ({ enabled: true, type: 'once', date, time });
 
 const dueIds = async (scheduler, when) => (await scheduler.checkDueSchedules(when)).map((item) => item.id);
+
+for (const [scenario, change] of [
+  ['the user disables the schedule', (s, item) => s.saveShortcut(
+    shortcutFor(item.id, { ...item.schedule, enabled: false }), at(10, 9, 1),
+  )],
+  ['the user edits the schedule time', (s, item) => s.saveShortcut(
+    shortcutFor(item.id, { ...item.schedule, time: '10:00' }), at(10, 9, 1),
+  )],
+  ['a later run advances the cursor', (s, item) => s.markExecuted(item.id, at(10, 9, 1))],
+]) {
+  test(`a late refusal preserves the recurring schedule when ${scenario}`, () => withScheduler(async (s) => {
+    await s.saveShortcut(shortcutFor('daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));
+    const [due] = await s.checkDueSchedules(at(10, 9));
+    await s.beginScheduledOccurrence(due);
+    await s.interruptScheduledOccurrence(due);
+
+    const [interrupted] = await s.getShortcuts(at(10, 9));
+    await change(s, interrupted);
+    const [changed] = await s.getShortcuts(at(10, 9, 1));
+
+    await s.markScheduledOccurrenceRefused(due);
+
+    const [saved] = await s.getShortcuts(at(10, 9, 1));
+    assert.deepEqual(saved.schedule, changed.schedule);
+    assert.deepEqual(await dueIds(s, at(10, 9, 1)), []);
+  }));
+}
 
 test('change-only preference persists across create, partial update and import round trip', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('change-only', { enabled: false }, { notifyOnChangeOnly: true }), at(10));
@@ -453,7 +480,8 @@ test('a watch check missed for hours runs once and does not queue the missed slo
 
 test('the watch digest survives title edits and is dropped when the watch settings change', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
-  await s.saveWatchDigest('w', 'digest-1', watchSchedule());
+  const [due] = await s.checkDueSchedules(at(10, 9, 0));
+  await s.saveWatchDigest('w', 'digest-1', due.schedule);
   await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목' }, at(10, 9, 5));
   let [saved] = await s.getShortcuts(at(10, 9, 5));
   assert.equal(saved.lastDigest, 'digest-1');
@@ -623,4 +651,103 @@ test('a watch condition needs a matching phrase and a known kind', () => withSch
   await assert.rejects(s.saveShortcut(shortcut({ condition: { kind: 'lte', value: 5 } }), at(10, 8)));
   await assert.rejects(s.saveShortcut(shortcut({ phrase: 'won', condition: { kind: 'bogus', value: 1 } }), at(10, 8)));
   await s.saveShortcut(shortcut({ phrase: 'won', selector: '.price', condition: { kind: 'lte', value: 5 } }), at(10, 8));
+}));
+
+test('toggling a watch off and back on with identical options isolates stale digest, run, and completion writes', () => withScheduler(async (s) => {
+  const initialSchedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', initialSchedule), at(10, 9, 0));
+  await s.saveWatchDigest('w', 'before', initialSchedule);
+  const [beforeToggle] = await s.getShortcuts(at(10, 9, 0));
+  const [due] = await s.checkDueSchedules(at(10, 9, 0));
+  assert.equal(await s.beginWatchRun('w', 'stale-after', beforeToggle.schedule, due.occurrenceTimestamp, 'before'), true);
+
+  await s.setScheduleEnabled('w', false, at(10, 9, 5));
+  await s.setScheduleEnabled('w', true, at(10, 9, 6));
+  const [reEnabled] = await s.getShortcuts(at(10, 9, 6));
+  const expectedResetTimestamp = at(10, 9, 6).getTime() - 30 * 60000;
+
+  assert.equal(watchStateChanged(reEnabled.schedule, beforeToggle.schedule), true);
+  assert.equal(reEnabled.lastDigest, undefined);
+  assert.equal(reEnabled.watchRun, undefined);
+  assert.equal(reEnabled.schedule.lastRunTimestamp, expectedResetTimestamp);
+
+  assert.equal(await s.saveWatchDigest('w', 'stale-digest', beforeToggle.schedule), false);
+  assert.equal(await s.beginWatchRun('w', 'stale-after-2', beforeToggle.schedule, due.occurrenceTimestamp, 'before'), false);
+  assert.equal(await s.markWatchRunExecutionStarted('w', beforeToggle.schedule, due.occurrenceTimestamp), false);
+  assert.equal(await s.finishWatchRun('w', beforeToggle.schedule, due.occurrenceTimestamp, false), false);
+  assert.equal(await s.markWatchExecuted(due, at(10, 9, 10)), false);
+
+  let [afterStaleCalls] = await s.getShortcuts(at(10, 9, 10));
+  assert.equal(afterStaleCalls.lastDigest, undefined);
+  assert.equal(afterStaleCalls.schedule.lastRunTimestamp, expectedResetTimestamp);
+
+  assert.equal(await s.saveWatchDigest('w', 'new-baseline', reEnabled.schedule), true);
+  const [newDue] = await s.checkDueSchedules(at(10, 9, 11));
+  assert.equal(await s.markWatchExecuted(newDue, at(10, 9, 11)), true);
+  [afterStaleCalls] = await s.getShortcuts(at(10, 9, 11));
+  assert.equal(afterStaleCalls.lastDigest, 'new-baseline');
+  assert.equal(afterStaleCalls.schedule.lastRunTimestamp, at(10, 9, 11).getTime());
+
+  await s.saveShortcut({ id: 'w', command: '/w', title: '제목 변경', schedule: watchSchedule({ mode: 'run' }) }, at(10, 9, 12));
+  const [afterTitleEdit] = await s.getShortcuts(at(10, 9, 12));
+  assert.equal(afterTitleEdit.lastDigest, 'new-baseline');
+  assert.equal(afterTitleEdit.schedule.watchGeneration, reEnabled.schedule.watchGeneration);
+  assert.equal(watchStateChanged(afterTitleEdit.schedule, reEnabled.schedule), false);
+}));
+
+test('a title edit does not invalidate a due watch, but the same occurrence cannot complete twice', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9));
+  const [due] = await s.checkDueSchedules(at(10, 9));
+  await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목', schedule: watchSchedule() }, at(10, 9, 1));
+
+  assert.equal(await s.markWatchExecuted(due, at(10, 9, 2)), true);
+  assert.equal(await s.markWatchExecuted(due, at(10, 10)), false);
+  const [next] = await s.checkDueSchedules(at(10, 10));
+  assert.equal(next.occurrenceTimestamp, at(10, 9, 32).getTime());
+}));
+
+test('deleting and recreating a watch with the same ID and due time rejects old writes', () => withScheduler(async (s) => {
+  const now = at(10, 9);
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), now);
+  const [oldDue] = await s.checkDueSchedules(now);
+  await s.deleteShortcut('w');
+  await s.saveShortcut(shortcutFor('w', { ...oldDue.schedule }), now);
+  const [newDue] = await s.checkDueSchedules(now);
+
+  assert.equal(newDue.occurrenceTimestamp, oldDue.occurrenceTimestamp);
+  assert.equal(await s.saveWatchDigest('w', 'old baseline', oldDue.schedule), false);
+  assert.equal(await s.markWatchExecuted(oldDue, now), false);
+  assert.equal(await s.saveWatchDigest('w', 'new baseline', newDue.schedule), true);
+  assert.equal(await s.markWatchExecuted(newDue, now), true);
+  const [saved] = await s.getShortcuts(now);
+  assert.equal(saved.lastDigest, 'new baseline');
+}));
+
+test('importing a watch discards watchGeneration and assigns a fresh generation', () => withScheduler(async (s) => {
+  const now = at(10, 9);
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), now);
+  const [existing] = await s.checkDueSchedules(now);
+  assert.ok(existing.schedule.watchGeneration);
+
+  const importedSchedule = { ...existing.schedule, watchGeneration: 'imported-stale-gen' };
+  const list = await s.importShortcuts([shortcutFor('w', importedSchedule)], at(10, 9, 5));
+  const imported = list.at(-1);
+
+  assert.notEqual(imported.id, existing.id);
+  assert.ok(imported.schedule.watchGeneration);
+  assert.notEqual(imported.schedule.watchGeneration, 'imported-stale-gen');
+  assert.notEqual(imported.schedule.watchGeneration, existing.schedule.watchGeneration);
+  assert.equal(await s.saveWatchDigest(imported.id, 'stale digest', importedSchedule), false);
+  assert.equal(await s.markWatchExecuted({ ...imported, schedule: importedSchedule }, at(10, 9, 6)), false);
+  assert.equal(await s.saveWatchDigest(imported.id, 'fresh digest', imported.schedule), true);
+}));
+
+test('a slow watch check that crosses into the next interval still completes its due occurrence', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule({ intervalMinutes: 30 })), at(10, 9, 0));
+  const [due] = await s.checkDueSchedules(at(10, 9, 0));
+
+  const completedAt = at(10, 10, 15);
+  assert.equal(await s.markWatchExecuted(due, completedAt), true);
+  const [saved] = await s.getShortcuts(completedAt);
+  assert.equal(saved.schedule.lastRunTimestamp, completedAt.getTime());
 }));

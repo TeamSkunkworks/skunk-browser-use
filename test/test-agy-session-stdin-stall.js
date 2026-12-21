@@ -4,8 +4,10 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { AgySession } from '../bridge/agy-session.js';
-import { askSession, closeSession, resetSessionFactory, setSessionFactory } from '../bridge/server.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { askSession, closeSession, resetSessionFactory, setSessionFactory } = await import('../bridge/server.js');
 
 const LARGE_PARTS = [{ kind: 'message', text: 'x'.repeat(256 * 1024) }];
 const META = { step: 1, attempt: 1 };
@@ -48,9 +50,13 @@ async function collectUnhandled(run) {
   return reasons;
 }
 
-const resultLine = (message) => JSON.stringify({
+const resultLine = (message, totalTokens) => JSON.stringify({
   event: 'result',
-  result: { status: 'SUCCESS', structured_output: { action: 'done', message } },
+  result: {
+    status: 'SUCCESS',
+    structured_output: { action: 'done', message },
+    usage: totalTokens === undefined ? undefined : { total_tokens: totalTokens },
+  },
 }) + '\n';
 
 test('abort while stdin is stalled rejects exchange without an unhandled rejection', { timeout: 5000 }, async () => {
@@ -147,6 +153,116 @@ test('exchange settles only after its write callback runs, even when the result 
   assert.deepEqual(events, ['written', 'settled']);
 });
 
+for (const abort of [true, false]) {
+  test(`${abort ? 'abort' : 'timeout'} settles a stalled write after the result arrives`, { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { session, flushes } = stalledSession({ silenceLimitMs: 100 });
+    const controller = new AbortController();
+    const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
+    const failure = assert.rejects(exchange, {
+      code: abort ? 'AGY_SESSION_ABORTED' : 'AGY_SESSION_TIMEOUT',
+      usage: { totalTokens: 40 },
+    });
+    session.onData(resultLine('abandoned', 40));
+    await new Promise((resolve) => setImmediate(resolve));
+    if (abort) controller.abort();
+    else t.mock.timers.tick(100);
+    await failure;
+
+    const next = session.exchange([{ kind: 'message', text: 'next' }], undefined, undefined, META);
+    flushes[1]();
+    session.onData(resultLine('fresh', 70));
+    const { action, usage } = await next;
+    assert.equal(action.message, 'fresh');
+    assert.deepEqual(usage, { totalTokens: 30 });
+  });
+}
+
+for (const confirmed of [true, false]) {
+  test(`Windows session shutdown ${confirmed ? 'waits past 3s for child confirmation' : 'rejects when a child is still running'}`, async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+
+    const rootPid = 4242;
+    const childPid = 5252;
+    const root = Object.assign(new EventEmitter(), {
+      pid: rootPid,
+      exitCode: null,
+      signalCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() {},
+    });
+    const worker = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() {},
+    });
+    t.after(() => worker.emit('close', 0, null));
+    worker.stdin.once('data', () => {
+      worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${new Date().toISOString()}\n__AGY_WIN32_PROCESS_END__\n`);
+    });
+
+    let childAlive = true;
+    t.mock.method(process, 'kill', (pid, signal) => {
+      assert.equal(signal, 0);
+      if (pid === childPid && childAlive) return true;
+      throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+    });
+    const childStopStarted = Promise.withResolvers();
+    const spawn = t.mock.method(childProcess, 'spawn', (file, args) => {
+      if (String(file).endsWith('taskkill.exe')) {
+        const taskkill = new EventEmitter();
+        if (Number(args[1]) === childPid) {
+          setTimeout(() => {
+            childAlive = !confirmed;
+            taskkill.emit('exit', 0);
+          }, 3100);
+          childStopStarted.resolve();
+        } else {
+          assert.equal(Number(args[1]), rootPid);
+          queueMicrotask(() => {
+            root.exitCode = 0;
+            root.emit('exit', 0, null);
+            taskkill.emit('exit', 0);
+          });
+        }
+        return taskkill;
+      }
+      return args.includes('-NonInteractive') ? worker : root;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    const session = new AgySession({ agyPath: 'agy' });
+    await session.start();
+    const closing = session.close();
+    const outcome = closing.then(() => 'closed', (err) => err.code);
+    const started = await Promise.race([childStopStarted.promise.then(() => true), outcome]);
+    assert.equal(started, true, 'shutdown must verify the child after the root exits');
+    assert.equal(root.exitCode, 0);
+
+    t.mock.timers.tick(3001);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(root.stdout.destroyed, false, 'session cleanup must still be waiting for the child');
+
+    t.mock.timers.tick(99);
+    if (!confirmed) {
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(1000);
+    }
+    assert.equal(await outcome, confirmed ? 'closed' : 'cliCleanupFailed');
+    assert.equal(root.stdout.destroyed, true);
+  });
+}
+
 function drainingProcess(t) {
   const proc = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
@@ -174,14 +290,14 @@ function drainingProcess(t) {
     proc,
     writes,
     written,
-    exit() {
-      proc.exitCode = 1;
-      proc.emit('exit', 1, null);
+    exit(code = 1) {
+      proc.exitCode = code;
+      proc.emit('exit', code, null);
     },
     close() {
       proc.stdout.end();
       proc.stderr.end();
-      proc.emit('close', 1, null);
+      proc.emit('close', proc.exitCode, null);
     },
   };
 }
@@ -224,24 +340,30 @@ test('agy accepts a final result without a trailing newline', { timeout: 5000 },
   assert.equal((await exchange).action.message, '마지막 줄');
 });
 
-test('agy includes stderr delivered between exit and close in the failure', { timeout: 5000 }, async (t) => {
-  const child = drainingProcess(t);
-  const session = new AgySession({ agyPath: 'agy' });
-  await session.start();
-  t.after(() => session.close());
-  const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
-  const failure = assert.rejects(exchange, {
-    code: 'AGY_SESSION_ENDED',
-    message: 'agy session ended: 인증 실패: token expired',
+for (const { label, exitCode, diagnostic, code } of [
+  { label: 'non-auth failure', exitCode: 1, diagnostic: '연결 실패: network error', code: 'AGY_SESSION_ENDED' },
+  { label: 'CLI login failure', exitCode: 1, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
+  { label: 'CLI login failure with a negative exit code', exitCode: -1073741510, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
+  { label: 'login hint on clean exit', exitCode: 0, diagnostic: '로그인 안내: Please sign in', code: 'AGY_SESSION_ENDED' },
+]) {
+  test(`agy classifies stderr delivered between exit and close: ${label}`, { timeout: 5000 }, async (t) => {
+    const child = drainingProcess(t);
+    const session = new AgySession({ agyPath: 'agy' });
+    await session.start();
+    t.after(() => session.close());
+    const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
+    const expected = { code, message: `agy session ended: ${diagnostic}` };
+    const failure = assert.rejects(exchange, expected);
+    (await child.written)();
+    const stderr = Buffer.from(diagnostic);
+    child.proc.stderr.write(stderr.subarray(0, 1));
+    child.exit(exitCode);
+    child.proc.stderr.write(stderr.subarray(1));
+    child.close();
+    await failure;
+    await assert.rejects(session.sendTurn(LARGE_PARTS, undefined, undefined, META), expected);
   });
-  (await child.written)();
-  const stderr = Buffer.from('인증 실패: token expired');
-  child.proc.stderr.write(stderr.subarray(0, 1));
-  child.exit();
-  child.proc.stderr.write(stderr.subarray(1));
-  child.close();
-  await failure;
-});
+}
 
 for (const abort of [true, false]) {
   test(`${abort ? 'abort' : 'timeout'} stops waiting for agy output after exit`, { timeout: 5000 }, async (t) => {

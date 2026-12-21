@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 
 test('network responses stay with their request IDs', async (t) => {
   const previousChrome = globalThis.chrome;

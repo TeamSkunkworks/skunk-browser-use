@@ -4,10 +4,10 @@ import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { messages as panelMessages } from '../extension/locales/panel.js';
-import { effectiveTheme, normalizeThemePreference } from '../extension/ui-theme.js';
+import { effectiveTheme, normalizeThemePreference } from '../extension/ui/ui-theme.js';
 import { messages as moduleMessages } from '../extension/locales/modules.js';
-import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/i18n.js';
-import { handleMcpPanelRequest } from '../extension/mcp-panel.js';
+import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/shared/i18n.js';
+import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 
 const EXTENSION_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
 const ko = { ...panelMessages.ko, ...moduleMessages.ko };

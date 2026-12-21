@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, describeTokenSuffix, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
-import { buildTurnRecord, summarizeThread } from '../extension/run-history.js';
-import { setLocale } from '../extension/i18n.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { AgentLoop, describeRunResult } from '../extension/agent/agent-loop.js';
-import { formatRunResult } from '../extension/mcp-panel.js';
+import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, describeTokenSuffix, formatTokenCount, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
+import { buildTurnRecord, RunHistoryStore, summarizeThread } from '../extension/history/run-history.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { runConnectionDiagnostics } from '../extension/connection/connection-diagnostics.js';
+import { AgentLoop, describeRunResult } from '../extension/agent/loop/agent-loop.js';
+import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
@@ -33,6 +34,27 @@ test('partial usage survives retries, totals and history without manufacturing t
   assert.equal(record.metrics.steps[0].usage.uncachedInputTokens, 32);
   assert.ok(!('thinkingTokens' in record.metrics.totals));
   assert.equal(second.usage, null);
+});
+
+test('MCP run results expose retries and query latency even when CLI usage is unreported', () => {
+  const first = createStepMetric(1);
+  const second = createStepMetric(2);
+  applyBridgeMetrics(first, { retries: 2 });
+  accumulateBridgeMetrics(first, { retries: 1 });
+  accumulateBridgeMetrics(second, { retries: 2 });
+  first.queryMs = 45;
+  second.queryMs = 15;
+  const result = formatRunResult({
+    ok: false, outcome: 'stopped', metrics: summarizeRunMetrics([first, second], 105),
+    agent: { backend: 'agy', model: 'example', effort: 'low' },
+  });
+  assert.equal(result.outcome, 'stopped');
+  assert.equal(result.durationMs, 105);
+  assert.equal(result.queryMs, 60);
+  assert.equal(result.retries, 5);
+  assert.equal(result.tokenUsageStatus, 'unreported');
+  assert.equal(result.model, 'example');
+  assert.equal(result.effort, 'low');
 });
 
 test('a real zero is shown and counted, but a missing total remains unavailable', () => {
@@ -438,7 +460,7 @@ test('aborted plan preview usage is recorded after restoring its step', async ()
 });
 
 test('late aborted query metrics sync into final reply metrics and saved run history', async (t) => {
-  const { RunHistoryStore } = await import('../extension/run-history.js');
+  const { RunHistoryStore } = await import('../extension/history/run-history.js');
   const data = {};
   let delayNextSettingsRead = false;
   const storage = {
@@ -983,5 +1005,290 @@ test('metricsTableRows marks incomplete step token cells with floored + suffix',
   const pendingTable = metricsTableRows({ steps: [pendingStep], totals: summarizeRunMetrics([pendingStep]) });
   assert.equal(pendingTable.body[0][8], '1.5k+');
   assert.equal(pendingTable.foot[8], '1.5k+');
+});
+
+function createMemoryStorage() {
+  const data = {};
+  return {
+    storage: {
+      local: {
+        get: async (keys) => {
+          if (keys == null) return { ...data };
+          if (Array.isArray(keys)) return Object.fromEntries(keys.map((k) => [k, data[k]]));
+          if (typeof keys === 'object') {
+            return Object.fromEntries(Object.entries(keys).map(([k, v]) => [k, data[k] ?? v]));
+          }
+          return { [keys]: data[keys] };
+        },
+        set: async (entries) => Object.assign(data, entries),
+        remove: async (keys) => {
+          for (const k of Array.isArray(keys) ? keys : [keys]) delete data[k];
+        },
+      },
+    },
+  };
+}
+
+async function diagnoseBatchTokens(historyStore, tokenBudget) {
+  const result = await runConnectionDiagnostics({
+    bridgeClient: { isConnected: () => true, token: 'tok' },
+    connect: async () => true,
+    fetchBridgeToken: async () => ({ ok: true, token: 'tok' }),
+    extensionId: 'ext-1',
+    checkStatus: async () => ({ available: true, authenticated: true, path: '/bin/agy', models: ['m1'] }),
+    historyStore,
+    backend: 'agy',
+    tokenBudget,
+  });
+  return Object.fromEntries(result.rows().map((entry) => [entry.key, entry]));
+}
+
+test('late batch row usage updates row detail, batch total, and connection diagnostics without double-counting', async (ctx) => {
+  const prevChrome = globalThis.chrome;
+  ctx.after(() => { globalThis.chrome = prevChrome; });
+  globalThis.chrome = createMemoryStorage();
+  const store = new RunHistoryStore();
+  const baseNow = 1700000000000;
+  const tokenBudget = 500;
+  const budgetLabel = formatTokenCount(tokenBudget);
+
+  const child1 = await store.recordTurn({
+    threadId: null,
+    batchMeta: { batchId: 'b_late', rowIndex: 1, totalRows: 3, input: 'row1' },
+    turn: {
+      goal: 'row1',
+      startedAt: baseNow,
+      endedAt: baseNow + 1000,
+      outcome: 'done',
+      result: 'ok1',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 120, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 1000,
+  });
+  const child2StartedAt = baseNow + 1200;
+  const child2 = await store.recordTurn({
+    threadId: null,
+    batchMeta: { batchId: 'b_late', rowIndex: 2, totalRows: 3, input: 'row2' },
+    turn: {
+      goal: 'row2',
+      startedAt: child2StartedAt,
+      endedAt: baseNow + 2000,
+      outcome: 'stopped',
+      result: '',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 0, tokenReports: 0, tokenTotalReports: 0, steps: 1 } },
+    },
+    now: baseNow + 2000,
+  });
+  const parent = await store.recordBatch({
+    batchId: 'b_late',
+    goal: '/run · 3',
+    command: '/run',
+    totalRows: 3,
+    rows: [
+      { index: 1, input: 'row1', status: 'done', outcome: 'done', result: 'ok1', stepCount: 1, totalTokens: 120, hasTokens: true, threadId: child1.id },
+      { index: 2, input: 'row2', status: 'stopped', outcome: 'stopped', result: '', stepCount: 1, totalTokens: 0, hasTokens: false, threadId: child2.id },
+      { index: 3, input: 'row3', status: 'cancelled', outcome: 'stopped', result: '', stepCount: 0, totalTokens: 0, hasTokens: false, threadId: null },
+    ],
+    outcome: 'stopped',
+    createdAt: baseNow,
+    now: baseNow + 2500,
+  });
+
+  const beforeDiag = await diagnoseBatchTokens(store, tokenBudget);
+  assert.equal(beforeDiag.budget.state, 'skip');
+  assert.equal(beforeDiag.budget.value, t('diag.budget.noUsage', { budget: budgetLabel }));
+  assert.ok(beforeDiag.usage.value.includes('120'));
+
+  const partialNoTotalStep = createStepMetric(1);
+  applyBridgeMetrics(partialNoTotalStep, { usage: { inputTokens: 80, outputTokens: 20 } });
+  const partialNoTotalMetrics = { steps: [partialNoTotalStep], totals: summarizeRunMetrics([partialNoTotalStep]) };
+  await store.updateTurnMetrics(child2.id, child2StartedAt, partialNoTotalMetrics, baseNow + 3000);
+
+  const afterPartialNoTotalList = await store.list();
+  assert.equal(afterPartialNoTotalList[0].totalTokens, 120);
+  assert.equal(afterPartialNoTotalList[0].lastTurnTokens, null);
+  const afterPartialNoTotalParent = await store.get(parent.id);
+  assert.equal(afterPartialNoTotalParent.batch.rows[1].hasTokens, false);
+  assert.equal(afterPartialNoTotalParent.batch.rows[1].totalTokens, 0);
+  assert.equal(afterPartialNoTotalParent.updatedAt, baseNow + 2500);
+  const partialNoTotalDiag = await diagnoseBatchTokens(store, tokenBudget);
+  assert.equal(partialNoTotalDiag.budget.state, 'skip');
+
+  const step1 = createStepMetric(1);
+  applyBridgeMetrics(step1, { usage: { inputTokens: 180, outputTokens: 70, totalTokens: 250 } });
+  const step2 = createStepMetric(2);
+  applyBridgeMetrics(step2, { usage: { inputTokens: 40 } });
+  const latePartialMetrics = { steps: [step1, step2], totals: summarizeRunMetrics([step1, step2]) };
+
+  await store.updateTurnMetrics(child2.id, child2StartedAt, latePartialMetrics, baseNow + 4000);
+  await Promise.all([
+    store.updateTurnMetrics(child2.id, child2StartedAt, latePartialMetrics, baseNow + 5000),
+    store.updateTurnMetrics(child2.id, child2StartedAt, latePartialMetrics, baseNow + 6000),
+  ]);
+
+  const savedChild2 = await store.get(child2.id);
+  const savedParent = await store.get(parent.id);
+  const listAfterLate = await store.list();
+  const diagAfterLate = await diagnoseBatchTokens(store, tokenBudget);
+
+  assert.equal(savedChild2.turns[0].metrics.totals.totalTokens, 250);
+  assert.equal(savedParent.batch.rows[1].hasTokens, true);
+  assert.equal(savedParent.batch.rows[1].totalTokens, 250);
+  assert.equal(savedParent.updatedAt, baseNow + 2500);
+  assert.equal(listAfterLate[0].totalTokens, 370);
+  assert.equal(listAfterLate[0].lastTurnTokens, 250);
+  assert.equal(listAfterLate[0].durationMs, 2500);
+  assert.equal(diagAfterLate.budget.state, 'skip');
+  assert.equal(diagAfterLate.budget.value, '최근 수동 실행 마지막 턴 최소 250 / 현재 예산 500 토큰');
+  assert.equal(diagAfterLate.usage.value, '전체 최소 370 토큰 · 중지');
+
+  const extraStep = createStepMetric(2);
+  applyBridgeMetrics(extraStep, { usage: { inputTokens: 150, outputTokens: 50, totalTokens: 200 } });
+  const updatedMetrics = { steps: [step1, extraStep], totals: summarizeRunMetrics([step1, extraStep]) };
+  await store.updateTurnMetrics(child2.id, child2StartedAt, updatedMetrics, baseNow + 7000);
+
+  const listAfterAdd = await store.list();
+  const diagAfterAdd = await diagnoseBatchTokens(store, tokenBudget);
+  assert.equal(listAfterAdd[0].totalTokens, 570);
+  assert.equal(listAfterAdd[0].lastTurnTokens, 450);
+  assert.equal(diagAfterAdd.budget.state, 'warn');
+  assert.equal(diagAfterAdd.budget.value, t('diag.budget.used', { used: '450', budget: budgetLabel }));
+  assert.equal(diagAfterAdd.usage.value, '전체 570 토큰 · 중지');
+});
+
+test('recordBatch preserves child metrics updated after row completion', async (ctx) => {
+  const prevChrome = globalThis.chrome;
+  ctx.after(() => { globalThis.chrome = prevChrome; });
+  globalThis.chrome = createMemoryStorage();
+  const store = new RunHistoryStore();
+  const baseNow = 1700000100000;
+
+  const child = await store.recordTurn({
+    threadId: null,
+    batchMeta: { batchId: 'b_stale', rowIndex: 1, totalRows: 1, input: 'row1' },
+    turn: {
+      goal: 'row1',
+      startedAt: baseNow,
+      endedAt: baseNow + 500,
+      outcome: 'done',
+      result: 'ok',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 100, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 500,
+  });
+
+  await store.updateTurnMetrics(child.id, baseNow, {
+    steps: [],
+    totals: { totalTokens: 160, tokenReports: 1, tokenTotalReports: 1, steps: 2 },
+  }, baseNow + 700);
+
+  const parent = await store.recordBatch({
+    batchId: 'b_stale',
+    goal: '/run · 1',
+    command: '/run',
+    totalRows: 1,
+    rows: [
+      { index: 1, input: 'row1', status: 'done', outcome: 'done', result: 'ok', stepCount: 1, totalTokens: 100, hasTokens: true, threadId: child.id },
+    ],
+    outcome: 'done',
+    createdAt: baseNow,
+    now: baseNow + 1000,
+  });
+
+  const savedParent = await store.get(parent.id);
+  const list = await store.list();
+  assert.equal(savedParent.batch.rows[0].totalTokens, 160);
+  assert.equal(list[0].totalTokens, 160);
+  assert.equal(list[0].lastTurnTokens, 160);
+  assert.equal(list[0].totalTokensPartial, true);
+  assert.equal(list[0].lastTurnTokensPartial, true);
+});
+
+test('late token usage updates totals without changing recency order or retention baseline', async (ctx) => {
+  const prevChrome = globalThis.chrome;
+  ctx.after(() => { globalThis.chrome = prevChrome; });
+  globalThis.chrome = createMemoryStorage();
+  const store = new RunHistoryStore();
+  const baseNow = 1700000200000;
+  const dayMs = 86400000;
+  const tokenBudget = 1000;
+
+  const runA = await store.recordTurn({
+    turn: {
+      goal: 'run A',
+      startedAt: baseNow,
+      endedAt: baseNow + 1000,
+      outcome: 'done',
+      result: 'ok A',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 100, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 1000,
+  });
+
+  const runB = await store.recordTurn({
+    turn: {
+      goal: 'run B',
+      startedAt: baseNow + 1500,
+      endedAt: baseNow + 2000,
+      outcome: 'done',
+      result: 'ok B',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 300, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 2000,
+  });
+
+  await store.updateTurnMetrics(runA.id, baseNow, {
+    steps: [],
+    totals: { totalTokens: 250, tokenReports: 1, tokenTotalReports: 1, steps: 1 },
+  }, baseNow + 5000);
+
+  const savedA = await store.get(runA.id);
+  const savedB = await store.get(runB.id);
+  const afterLate = await store.list();
+  assert.deepEqual(afterLate.map((entry) => entry.id), [runB.id, runA.id]);
+  assert.equal(savedA.updatedAt, baseNow + 1000);
+  assert.equal(savedB.updatedAt, baseNow + 2000);
+  assert.equal(afterLate[1].updatedAt, baseNow + 1000);
+  assert.equal(afterLate[1].totalTokens, 250);
+  assert.equal(afterLate[1].lastTurnTokens, 250);
+
+  const diagAfterLate = await diagnoseBatchTokens(store, tokenBudget);
+  assert.ok(diagAfterLate.usage.value.includes('300'));
+  assert.ok(diagAfterLate.budget.value.includes('300'));
+
+  await globalThis.chrome.storage.local.set({ historyMaxDays: 1 });
+  await store.prune(baseNow + 1000 + dayMs + 1);
+  const afterPrune = await store.list();
+  assert.deepEqual(afterPrune.map((entry) => entry.id), [runB.id]);
+
+  const runC = await store.recordTurn({
+    turn: {
+      goal: 'run C',
+      startedAt: baseNow + 5500,
+      endedAt: baseNow + 6000,
+      outcome: 'done',
+      result: 'ok C',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 500, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 6000,
+  });
+
+  const afterNewRun = await store.list();
+  assert.deepEqual(afterNewRun.map((entry) => entry.id), [runC.id, runB.id]);
+  const diagAfterNewRun = await diagnoseBatchTokens(store, tokenBudget);
+  assert.ok(diagAfterNewRun.usage.value.includes('500'));
+  assert.ok(diagAfterNewRun.budget.value.includes('500'));
 });
 

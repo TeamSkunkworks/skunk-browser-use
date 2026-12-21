@@ -3,16 +3,27 @@ import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
-import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/agent-backends.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { flushDevLog, resetDevLog } from '../bridge/dev-log.js';
-import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
-import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } from '../bridge/server.js';
-import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
-import { buildQueryActionPayload } from '../extension/bridge-client.js';
-import { isolateTempDir, wsAuth } from './test-helpers.js';
+import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
+import { AgySession, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
+import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
+import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
+import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
+import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
+import { acquireWindowsPsLock, isolateTempDir, wsAuth } from './test-helpers.js';
+
+let releaseWindowsPsLock = () => {};
+before(async () => {
+  releaseWindowsPsLock = await acquireWindowsPsLock();
+});
+after(() => {
+  releaseWindowsPsLock();
+});
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { closeAllSessions, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
 const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
@@ -135,8 +146,9 @@ test('a retried attempt logs the query id, phase and allowlisted failure code', 
     const attempts = events.filter((event) => event.kind === 'query.attempt');
     assert.equal(attempts.length, 2);
     assert.deepEqual(attempts.map((event) => event.requestId), ['req-attempt-1', 'req-attempt-1']);
-    assert.deepEqual(attempts[0].data, { phase: 'correction', revives: 0, success: false, errorType: 'invalid_json' });
-    assert.deepEqual(attempts[1].data, { phase: 'correction', revives: 0, success: true });
+    assert.deepEqual(attempts[0].data, { phase: 'correction', revives: 0, success: false, submitted: true, errorType: 'invalid_json' });
+    assert.deepEqual(attempts[1].data, { phase: 'correction', revives: 0, success: true, submitted: true });
+    assert.ok(attempts.every((event) => Number.isFinite(event.timings.modelMs)));
     const rejected = events.find((event) => event.kind === 'rejected');
     assert.equal(rejected.requestId, 'req-attempt-1');
     assert.equal(rejected.errorType, 'invalid_json');
@@ -175,14 +187,14 @@ test('result schema is sent in full only when the model needs it', async () => {
   const session = new CliSession({ backend: 'codex', goal: 'First goal' }, adapter, {});
   const recovered = new CliSession({ backend: 'codex', goal: 'Next goal', revived: true }, adapter, {});
   const query = { ...page, resultSchema: schema };
-  const correction = { ...query, resultSchemaError: invalid.reason };
+  const correction = { ...query, resultSchemaError: invalid.reason, resultSchemaPreviousAnswer: '{}' };
   try {
     await session.start();
     await session.ask(query);
     await session.ask({ ...query, step: 2, history: [{ step: 1, action: 'click', ok: true }], resultSchema: structuredClone(schema) });
     await session.ask({ ...query, step: 3, history: [{ step: 2, action: 'scroll', ok: true }] });
     const observationPrompts = prompts.slice();
-    const reminder = 'When you finish with done, use the same JSON result schema already given for this goal.';
+    const reminder = 'When you finish with done and goalAchieved is true, use the same JSON result schema already given for this goal.';
     const fullInstruction = prompts[0].split('\n').find((line) => line.includes(shape));
     assert.ok(fullInstruction);
     assert.equal(observationPrompts.join('\n').split(shape).length - 1, 1);
@@ -254,6 +266,102 @@ for (const [backend, failure, expected] of [
   });
 }
 
+for (const [failure, expected] of [
+  ['abort', { code: 'ABORTED', startupMs: 40, modelMs: 0 }],
+  ['exited', { code: 'AGENT_REQUEST_FAILED', startupMs: 40, modelMs: 0 }],
+  ['timeout', { code: 'AGY_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
+  ['afterStart', { code: 'AGENT_REQUEST_FAILED', startupMs: 0, modelMs: 25 }],
+]) {
+  test(`grok separates transport.start startup time from model time on ${failure}`, async (t) => {
+    isolateTempDir();
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const caller = new AbortController();
+    const session = new CliSession({ backend: 'grok', goal: 'Select the product' }, {
+      createTransport: () => ({
+        async start({ signal }) {
+          if (failure === 'afterStart') {
+            now += 15;
+            return;
+          }
+          now += 40;
+          if (failure === 'abort') {
+            caller.abort();
+            signal.throwIfAborted();
+          }
+          throw Object.assign(new Error('Grok startup failed'), { code: failure });
+        },
+        async request() {
+          now += 25;
+          throw Object.assign(new Error('Grok request failed'), { code: 'exited' });
+        },
+        async close() {},
+      }),
+    }, {});
+    try {
+      await session.start();
+      await assert.rejects(session.ask(page, caller.signal), expected);
+      assert.equal(session.initWaitMs, failure === 'afterStart' ? 15 : 0);
+      assert.equal(session.isLive(), false);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
+test('the bridge reports grok transport.start abort and failure delays in sessionMs instead of modelMs', { timeout: 5000 }, async (t) => {
+  isolateTempDir();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  const startupEntered = Promise.withResolvers();
+  setSessionFactory((msg) => new CliSession(msg, {
+    createTransport: () => ({
+      async start({ signal }) {
+        if (msg.runId === 'grok-start-abort') {
+          await new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            startupEntered.resolve();
+          });
+        }
+        now += 320;
+        throw new Error('Grok ACP init failed');
+      },
+      async request() {
+        assert.fail('transport.request should not run when transport.start fails');
+      },
+      async close() {},
+    }),
+  }, {}));
+  try {
+    await once(ws, 'open');
+    const abortedQuery = reply(ws, {
+      type: 'query_action', id: 'q-abort', runId: 'grok-start-abort', conversationId: 'c-grok-1', backend: 'grok', goal: 'Open page', ...page,
+    });
+    await startupEntered.promise;
+    now += 4000;
+    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'q-abort', runId: 'grok-start-abort' }));
+    const aborted = await abortedQuery;
+    assert.equal(aborted.success, false);
+    assert.equal(aborted.paused, true);
+    assert.equal(aborted.timings.sessionMs, 4000);
+    assert.equal(aborted.timings.modelMs, 0);
+
+    const failed = await reply(ws, {
+      type: 'query_action', id: 'q-fail', runId: 'grok-start-fail', conversationId: 'c-grok-2', backend: 'grok', goal: 'Open page', ...page,
+    });
+    assert.equal(failed.success, false);
+    assert.equal(failed.timings.sessionMs, 320);
+    assert.equal(failed.timings.modelMs, 0);
+  } finally {
+    ws.terminate();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
+  }
+});
+
 test('stopping an alternative CLI cancels its request and cleans the session workspace', { timeout: 5000 }, async () => {
   const caller = new AbortController();
   let onRequest;
@@ -272,7 +380,7 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   await session.start();
   const dir = session.dir;
   const result = session.ask(page, caller.signal);
-  const rejected = assert.rejects(result, { code: 'AGY_SESSION_ABORTED' });
+  const rejected = assert.rejects(result, { code: 'ABORTED' });
   try {
     await requested;
     caller.abort();
@@ -284,7 +392,88 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   assert.equal(fs.existsSync(dir), false);
 });
 
-test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 5000 }, async (t) => {
+test('CliSession logs paused and aborted query.attempt errorType without agy_session_aborted', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-cli-abort-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const previous = Object.fromEntries(['AGY_BRIDGE_DEV', 'AGY_BRIDGE_DEV_LOG', 'AGY_BRIDGE_DEV_RAW'].map((key) => [key, process.env[key]]));
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  delete process.env.AGY_BRIDGE_DEV_RAW;
+  resetDevLog();
+  t.mock.method(console, 'log', () => {});
+  const cases = [
+    {
+      name: 'grok-pause-discard',
+      backend: 'grok',
+      requestId: 'req-grok-pause',
+      abortReason: PAUSE_ABORT_REASON,
+      transportError: Object.assign(new Error('Grok ACP session discarded after a pause'), { code: 'sessionEnded' }),
+      expectedCode: 'PAUSED',
+      expectedErrorType: 'paused',
+      expectedLive: false,
+    },
+    {
+      name: 'claude-pause-keep',
+      backend: 'claude',
+      requestId: 'req-claude-pause',
+      abortReason: PAUSE_ABORT_REASON,
+      transportError: PAUSE_ABORT_REASON,
+      expectedCode: 'PAUSED',
+      expectedErrorType: 'paused',
+      expectedLive: true,
+    },
+    {
+      name: 'grok-abort',
+      backend: 'grok',
+      requestId: 'req-grok-abort',
+      abortReason: new Error('cancelled by user'),
+      transportError: new Error('cancelled by user'),
+      expectedCode: 'ABORTED',
+      expectedErrorType: 'aborted',
+      expectedLive: false,
+    },
+  ];
+  try {
+    for (const item of cases) {
+      const caller = new AbortController();
+      const session = new CliSession({ backend: item.backend, runId: item.name }, {
+        createTransport: () => ({
+          request(_prompt, { signal }) {
+            return new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(item.transportError), { once: true });
+              caller.abort(item.abortReason);
+            });
+          },
+          async close() {},
+        }),
+      }, {});
+      try {
+        await session.start();
+        await assert.rejects(session.ask({ ...page, requestId: item.requestId }, caller.signal), { code: item.expectedCode });
+        assert.equal(session.abortedTurnWritten, true);
+        assert.equal(session.isLive(), item.expectedLive);
+      } finally {
+        await session.close();
+      }
+    }
+    await flushDevLog();
+    const events = fs.readFileSync(logPath, 'utf8').trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const attempts = events.filter((event) => event.kind === 'query.attempt');
+    assert.deepEqual(
+      attempts.map((event) => [event.requestId, event.backend, event.data.errorType]),
+      cases.map((item) => [item.requestId, item.backend, item.expectedErrorType]),
+    );
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 15000 }, async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const env = { ...process.env };
@@ -292,7 +481,6 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
   process.env.AGENT_BACKEND = 'claude';
   process.env.CLAUDE_PATH = path.join(scratch, 'missing-claude');
   process.env.CODEX_PATH = path.join(scratch, 'missing-codex');
-  process.env.GROK_PATH = process.execPath;
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   const launched = [];
@@ -312,7 +500,9 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
           if (prompt.includes('Expired credential')) {
             throw Object.assign(new Error('CLI credentials expired'), { code: 'notLoggedIn' });
           }
-          if (prompt.includes('Expired Agy login')) throw new Error('Please sign in first');
+          if (prompt.includes('Expired Agy login')) {
+            throw Object.assign(new Error('Please sign in first'), { code: 'notLoggedIn' });
+          }
           if (prompt.includes('Model unavailable')) throw new Error('Model unavailable');
           if (prompt.includes('Pause this observation')) {
             await new Promise((resolve, reject) => {
@@ -342,18 +532,13 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     const explicit = await reply(ws, { type: 'check_status', id: 's2', backend: 'codex' });
     assert.equal(explicit.backend, 'codex');
     assert.match(explicit.error, /CODEX_PATH/);
-    const unavailable = await reply(ws, { type: 'check_status', id: 'grok-status', backend: 'grok' });
-    assert.equal(unavailable.installed, true);
-    assert.equal(unavailable.loggedIn, false);
-    assert.equal(unavailable.reason, 'unsupported');
-    assert.match(unavailable.error, /empty model tool registry.*turn-completion notification/);
 
     const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);
     assert.match((await reply(ws, { ...query, id: 'q2', backend: 'codex' })).error, /active run/);
     const paused = reply(ws, { ...query, id: 'pause', step: 2, snapshotText: 'Pause this observation' });
     await pauseStarted.claude.promise;
-    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId }));
+    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId, reason: 'paused' }));
     assert.equal((await paused).paused, true);
     const delayed = await reply(ws, { ...query, id: 'resume-too-soon', step: 2, snapshotText: 'Wait for the previous process' });
     assert.equal(delayed.success, false);
@@ -382,10 +567,11 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
 
     const expired = await reply(ws, { ...query, id: 'expired', runId: 'r5', snapshotText: 'Expired credential' });
     assert.equal(expired.success, false);
+    assert.equal(expired.error, 'CLI에 다시 로그인해 주세요.');
     assert.equal(expired.authFailedBackend, 'claude');
     const modelFailure = await reply(ws, { ...query, id: 'model-failed', runId: 'r6', backend: 'codex', snapshotText: 'Model unavailable' });
     assert.equal(modelFailure.success, false);
-    assert.match(modelFailure.error, /Model unavailable/);
+    assert.equal(modelFailure.error, 'CLI 요청에 실패했습니다.');
     assert.equal(modelFailure.authFailedBackend, undefined);
     const agyExpired = await reply(ws, { ...query, id: 'agy-expired', runId: 'r7', backend: 'agy', snapshotText: 'Expired Agy login' });
     assert.equal(agyExpired.success, false);
@@ -399,6 +585,188 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
       if (env[key] === undefined) delete process.env[key];
       else process.env[key] = env[key];
     }
+  }
+});
+
+test('execution timeout aborts the active query and closes conversation sessions', { timeout: 5000 }, async () => {
+  isolateTempDir();
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ port: bridge.port, token: bridge.token });
+  const started = Promise.withResolvers();
+  const abortedResult = Promise.withResolvers();
+  const closed = [];
+  setSessionFactory((msg) => new CliSession(msg, {
+    createTransport: () => ({
+      async request(prompt, { signal }) {
+        if (prompt.includes('Wait until the run times out')) {
+          await new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            started.resolve();
+          });
+        }
+        return { text: '{"action":"snapshot"}' };
+      },
+      async close() { closed.push(msg.runId); },
+    }),
+  }, {}));
+  try {
+    await client.connect();
+    const query = { ...page, runId: 'active-timeout', conversationId: 'timeout-thread', backend: 'claude', goal: 'Open page' };
+    assert.equal((await client.queryAction(query)).success, true);
+    const controller = new AbortController();
+    const pending = client.queryAction({ ...query, step: 2, snapshotText: 'Wait until the run times out' }, {
+      signal: controller.signal,
+      onAbortedResult: abortedResult.resolve,
+    });
+    await started.promise;
+    controller.abort(LIMIT_OUTCOME.TIME);
+    await assert.rejects(pending, { name: 'AbortError', reason: LIMIT_OUTCOME.TIME });
+    const result = await abortedResult.promise;
+    assert.equal(result.aborted, true);
+    assert.equal(result.paused, false);
+    assert.equal(result.error, '최대 실행 시간을 초과했습니다.');
+    assert.deepEqual(closed, ['active-timeout']);
+
+    assert.equal((await client.queryAction({ ...query, runId: 'idle-timeout' })).success, true);
+    client.endRun('idle-timeout', { outcome: LIMIT_OUTCOME.TIME });
+    assert.equal((await client.queryAction({ ...query, runId: 'next-run' })).success, true);
+    assert.deepEqual(closed, ['active-timeout', 'idle-timeout']);
+  } finally {
+    client.ws?.close();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
+  }
+});
+
+test('isolated done candidates keep run resources until completion or cancellation', { timeout: 5000 }, async (t) => {
+  const logPath = path.join(isolateTempDir(), 'dev.jsonl');
+  const previous = Object.fromEntries(['AGY_BRIDGE_DEV', 'AGY_BRIDGE_DEV_LOG', 'AGY_BRIDGE_DEV_RAW'].map((key) => [key, process.env[key]]));
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  delete process.env.AGY_BRIDGE_DEV_RAW;
+  resetDevLog();
+  const append = fs.promises.appendFile;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  t.mock.method(fs.promises, 'appendFile', async (file, ...args) => {
+    if (file === logPath) {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+    }
+    return append(file, ...args);
+  });
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetDevLog();
+  });
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  const image = { mimeType: 'image/png', data: 'AAAA' };
+  const resultSchema = { fields: { count: { type: 'number', required: true } } };
+  const previousAnswer = 'There are 37 items.';
+  const correctedAnswer = '{"count":37}';
+  const resultSchemaError = validateStructuredAnswer(previousAnswer, resultSchema).reason;
+  const requests = [];
+  const sessions = [];
+  const closes = [];
+  const correctionStarted = Promise.withResolvers();
+  setSessionFactory((msg, options) => {
+    const session = new CliSession({ ...msg, ...options }, {
+      supportsImages: true,
+      createTransport: () => ({
+        async request(prompt, { images, signal }) {
+          requests.push({ session, prompt, images });
+          if (!prompt.includes('Format correction only')) {
+            if (msg.runId === 'reanchor') session.turns = REANCHOR_TURN_LIMIT - 1;
+            return { text: JSON.stringify({ action: 'done', message: previousAnswer }) };
+          }
+          if (msg.runId === 'cancel') {
+            await new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+              correctionStarted.resolve();
+            });
+          }
+          if (prompt.includes(previousAnswer)) {
+            return { text: JSON.stringify({ action: 'done', message: correctedAnswer }) };
+          }
+          throw new Error('Missing previous answer');
+        },
+        async close() { closes.push(session); },
+      }),
+    }, {});
+    sessions.push(session);
+    return session;
+  });
+  const endRun = (runId, outcome) => new Promise((resolve) => {
+    const receive = (data) => {
+      const msg = JSON.parse(data);
+      if (msg.type !== 'end_run_ack' || msg.runId !== runId) return;
+      ws.off('message', receive);
+      resolve();
+    };
+    ws.on('message', receive);
+    ws.send(JSON.stringify({ type: 'end_run', runId, outcome }));
+  });
+
+  try {
+    await once(ws, 'open');
+    const serverWs = [...wss.clients].at(-1);
+    for (const runId of ['reuse', 'reanchor', 'cancel']) {
+      const context = { runId, backend: 'claude', scope: 'local-read', resultSchema };
+      const query = (id, fields) => reply(ws, { type: 'query_action', id, ...buildQueryActionPayload({ ...context, ...fields }) });
+      const first = await query('initial', { ...page, attachments: [image] });
+      assert.equal(first.action.message, previousAnswer);
+      const original = requests.at(-1);
+      assert.deepEqual(original.images, [image]);
+      assert.deepEqual(runImagesFor(serverWs, runId), [image]);
+      assert.ok(!closes.includes(original.session));
+
+      const correction = query('correction', {
+        ...page, lastResults: [{ detail: 'Large previous page result' }],
+        resultSchemaError: runId === 'reuse' ? undefined : resultSchemaError,
+        resultSchemaPreviousAnswer: previousAnswer,
+      });
+      if (runId === 'cancel') {
+        await correctionStarted.promise;
+        const ended = endRun(runId, 'stopped');
+        assert.equal((await correction).aborted, true);
+        await ended;
+      } else {
+        assert.equal((await correction).action.message, correctedAnswer);
+        assert.deepEqual(runImagesFor(serverWs, runId), [image]);
+        await endRun(runId, 'done');
+      }
+      const corrected = requests.at(-1);
+      assert.equal(corrected.session !== original.session, runId === 'reanchor');
+      assert.ok(corrected.prompt.includes(previousAnswer));
+      if (runId !== 'reuse') assert.ok(corrected.prompt.includes(resultSchemaError));
+      assert.ok(corrected.prompt.includes(JSON.stringify(resultSchema)));
+      assert.doesNotMatch(corrected.prompt, /A product page|Large previous page result/);
+      assert.equal(corrected.images, undefined);
+      assert.deepEqual(runImagesFor(serverWs, runId), []);
+      assert.ok(closes.includes(corrected.session));
+    }
+    assert.equal(sessions.length, 4);
+    await writeStarted.promise;
+    assert.equal(fs.existsSync(logPath), false);
+    releaseWrite.resolve();
+    await flushDevLog();
+    const events = fs.readFileSync(logPath, 'utf8').trim().split(/\n/).map((line) => JSON.parse(line));
+    assert.deepEqual(
+      events.filter((event) => event.kind === 'query.start' && event.runId === 'reuse').map((event) => event.data.phase),
+      ['action', 'correction'],
+    );
+  } finally {
+    releaseWrite.resolve();
+    ws.terminate();
+    await flushDevLog();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
   }
 });
 

@@ -6,9 +6,10 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
-import { spawnCliProcess, stopCliGroup } from '../bridge/cli-process-group.js';
-import { createGrokBackend, grokBackend } from '../bridge/grok-backend.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { spawnCliProcess, stopCliGroup } from '../bridge/backends/cli-process-group.js';
+import { createGrokBackend, grokBackend } from '../bridge/backends/grok-backend.js';
 
 const SESSION = 'grok-session-1';
 const withRpc = (message) => ({ jsonrpc: '2.0', ...message });
@@ -17,6 +18,10 @@ const chunk = (text, sessionUpdate = 'agent_message_chunk', sessionId = SESSION)
   params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } },
 });
 const complete = (requestId) => ({ method: 'test/turn_complete', params: { sessionId: SESSION, requestId } });
+const grokComplete = (frame, overrides) => ({
+  method: '_x.ai/session/prompt_complete',
+  params: { sessionId: SESSION, promptId: frame.params._meta.promptId, stopReason: 'end_turn', ...overrides },
+});
 const verifiedBackend = createGrokBackend({
   supportsCli: () => true,
   effectiveTools: (session) => session.testEffectiveTools,
@@ -24,7 +29,11 @@ const verifiedBackend = createGrokBackend({
     frame.params?.sessionId === sessionId && frame.params?.requestId === requestId,
 });
 
-async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], onPrompt, onCancel, stallPromptWrite = false } = {}) {
+async function fixture(t, {
+  apiKey, authMethods, authError, effectiveTools = [], availableCommandTools, foreignCommandTools,
+  version = 'grok 1.0.45 (c33bff361a6f) [stable]', versionExitCode = 0,
+  exitBeforeInitialize = false, keepPipesOpenOnExit = false, onPrompt, onCancel, stallPromptWrite = false,
+} = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const launches = [];
@@ -49,18 +58,36 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
       proc.stdin = new PassThrough();
       proc.stdout = new PassThrough();
       proc.stderr = new PassThrough();
+      if (args[0] === '--version') {
+        queueMicrotask(() => {
+          proc.stdout.end(`${version}\r\n`);
+          proc.stderr.end();
+          proc.emit('close', versionExitCode);
+        });
+        return proc;
+      }
       const frames = [];
-      const launch = { args, options, frames, killed: false };
+      const launch = { args, options, frames, killed: false, proc };
       launches.push(launch);
       const reader = createInterface({ input: proc.stdin, crlfDelay: Infinity });
       const emit = (...messages) => proc.stdout.write(messages.map((message) => `${JSON.stringify(withRpc(message))}\r\n`).join(''));
-      proc.kill = () => {
-        if (launch.killed) return false;
-        launch.killed = true;
+      let exited = false;
+      const exit = (code) => {
+        if (exited) return;
+        exited = true;
         reader.close();
+        if (keepPipesOpenOnExit) {
+          queueMicrotask(() => proc.emit('exit', code, null));
+          return;
+        }
         proc.stdout.end();
         proc.stderr.end();
-        queueMicrotask(() => proc.emit('close', null));
+        queueMicrotask(() => proc.emit('close', code));
+      };
+      proc.kill = () => {
+        if (launch.killed || exited) return false;
+        launch.killed = true;
+        exit(null);
         return true;
       };
       if (stallPromptWrite) {
@@ -80,6 +107,10 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
         const frame = JSON.parse(line);
         frames.push(frame);
         queueMicrotask(() => {
+          if (exitBeforeInitialize) {
+            exit(1);
+            return;
+          }
           const { id } = frame;
           switch (frame.method) {
             case 'initialize':
@@ -89,6 +120,13 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
               emit(authError ? { id, error: authError } : { id, result: {} });
               break;
             case 'session/new':
+              for (const [sessionId, tools] of [[SESSION, availableCommandTools], ['another-session', foreignCommandTools]]) {
+                if (tools === undefined) continue;
+                emit({
+                  method: 'session/update',
+                  params: { sessionId, update: { sessionUpdate: 'available_commands_update', _meta: { tools } } },
+                });
+              }
               emit({ id, result: {
                 sessionId: SESSION,
                 testEffectiveTools: effectiveTools ?? undefined,
@@ -96,7 +134,7 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
               } });
               break;
             case 'session/prompt':
-              onPrompt({ emit, frame, frames });
+              onPrompt({ emit, frame, frames, exit });
               break;
             case 'session/cancel':
               onCancel?.({ emit, frame });
@@ -128,32 +166,61 @@ test('Grok rejects unverified CLI versions before starting the process', async (
   await transport.close();
 });
 
-test('Default grokBackend verifies empty tools from available_commands_update and completes on end_turn', { timeout: 5000 }, async (t) => {
+test('Grok rejects a custom protocol without a turn completion function before probing the CLI', async () => {
+  const backend = createGrokBackend({
+    supportsCli() { assert.fail('Incomplete protocol probed the CLI'); },
+  });
+  const cli = { spawn() { assert.fail('Incomplete protocol started the CLI'); } };
+  const status = await backend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
+
+  const transport = backend.createTransport({ cli });
+  try {
+    await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
+  } finally {
+    await transport.close();
+  }
+});
+
+test('Default Grok classifies version probe timeouts as timeout without opening ACP', async () => {
+  const cli = { spawn() { assert.fail('ACP started after a version timeout'); } };
+  for (const error of [
+    Object.assign(new Error('Version probe timed out'), { code: 'timeout' }),
+    new DOMException('Status check timed out', 'TimeoutError'),
+  ]) {
+    const status = await grokBackend.checkStatus({
+      cli,
+      async run(args, { timeoutMs }) {
+        assert.deepEqual(args, ['--version']);
+        assert.equal(timeoutMs, 5_000);
+        throw error;
+      },
+    });
+    assert.deepEqual(status, { installed: true, loggedIn: false, reason: 'timeout', error: error.message });
+  }
+});
+
+test('Default Grok waits for the matching completion and end_turn in either order', { timeout: 5000 }, async (t) => {
+  let turns = 0;
+  const earlyFrames = Promise.withResolvers();
+  const finishTurn = Promise.withResolvers();
   const { cli, launches } = await fixture(t, {
+    availableCommandTools: [],
+    foreignCommandTools: ['foreign-tool'],
     onPrompt({ emit, frame }) {
-      emit(
-        chunk('{"action":"done"}'),
-        { id: frame.id, result: { stopReason: 'end_turn' } },
-      );
+      const result = { id: frame.id, result: { stopReason: 'end_turn' } };
+      if (++turns === 1) {
+        emit(chunk('{"action":'), chunk('"done"}'), grokComplete(frame), result);
+        return;
+      }
+      emit(chunk('{"action":"done"'), result, grokComplete(frame, { sessionId: 'another-session' }),
+        grokComplete(frame, { promptId: 'browser-bridge-4' }), grokComplete(frame, { stopReason: 'cancelled' }));
+      earlyFrames.resolve();
+      void finishTurn.promise.then(() => emit(chunk('}'), grokComplete(frame)));
     },
   });
-  const origSpawn = cli.spawn;
-  cli.spawn = (args, options) => {
-    const proc = origSpawn(args, options);
-    const origWrite = proc.stdin.write.bind(proc.stdin);
-    proc.stdin.write = (chunkToWrite, callback) => {
-      if (String(chunkToWrite).includes('"session/new"')) {
-        queueMicrotask(() => {
-          proc.stdout.write(`${JSON.stringify(withRpc({
-            method: 'session/update',
-            params: { sessionId: SESSION, update: { sessionUpdate: 'available_commands_update', _meta: { tools: [] } } },
-          }))}\r\n`);
-        });
-      }
-      return origWrite(chunkToWrite, callback);
-    };
-    return proc;
-  };
 
   assert.deepEqual(await grokBackend.checkStatus({ cli }), {
     installed: true,
@@ -161,36 +228,61 @@ test('Default grokBackend verifies empty tools from available_commands_update an
     availableModels: ['grok-build'],
   });
   const transport = grokBackend.createTransport({ cli });
-  const response = await transport.request('page text');
-  assert.deepEqual(response, { text: '{"action":"done"}' });
-  await transport.close();
+  t.after(() => transport.close());
+  assert.deepEqual(await transport.request('page text'), { text: '{"action":"done"}' });
+  let delivered = false;
+  const response = transport.request('next page').then((value) => {
+    delivered = true;
+    return value;
+  });
+  await earlyFrames.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    assert.equal(delivered, false);
+  } finally {
+    finishTurn.resolve();
+  }
+  assert.deepEqual(await response, { text: '{"action":"done"}' });
   assert.equal(launches.length, 2);
 });
 
-test('Default grokBackend rejects non-empty tools in available_commands_update', { timeout: 5000 }, async (t) => {
-  const { cli } = await fixture(t, {});
-  const origSpawn = cli.spawn;
-  cli.spawn = (args, options) => {
-    const proc = origSpawn(args, options);
-    const origWrite = proc.stdin.write.bind(proc.stdin);
-    proc.stdin.write = (chunkToWrite, callback) => {
-      if (String(chunkToWrite).includes('"session/new"')) {
-        queueMicrotask(() => {
-          proc.stdout.write(`${JSON.stringify(withRpc({
-            method: 'session/update',
-            params: { sessionId: SESSION, update: { sessionUpdate: 'available_commands_update', _meta: { tools: ['run_terminal_command'] } } },
-          }))}\r\n`);
-        });
-      }
-      return origWrite(chunkToWrite, callback);
-    };
-    return proc;
-  };
+test('Default Grok requires an empty registry from its own session', { timeout: 5000 }, async (t) => {
+  for (const availableCommandTools of [undefined, ['run_terminal_command']]) {
+    const { cli } = await fixture(t, { availableCommandTools, foreignCommandTools: [] });
+    const status = await grokBackend.checkStatus({ cli });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, false);
+    assert.equal(status.reason, 'unsupported');
+    assert.match(status.error, /empty effective tool list/);
+  }
+});
+
+test('Default Grok never opens ACP for an unverified version or failed version command', { timeout: 5000 }, async (t) => {
+  for (const options of [
+    { version: 'grok 1.0.104 (c886b8920efa) [stable]' },
+    { version: 'grok 1.0.45 (unknown) [stable]' },
+    { version: 'grok 1.0.45-rc.1 (c33bff361a6f)' },
+    { versionExitCode: 1 },
+  ]) {
+    const { cli, launches } = await fixture(t, options);
+    const status = await grokBackend.checkStatus({ cli });
+    assert.equal(status.reason, 'unsupported');
+    assert.match(status.error, /1\.0\.45 \(c33bff361a6f\)/);
+    const transport = grokBackend.createTransport({ cli });
+    await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
+    await transport.close();
+    assert.deepEqual(launches, []);
+  }
+});
+
+test('Default grokBackend reports a startup failure before initialize', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, { exitBeforeInitialize: true });
 
   const status = await grokBackend.checkStatus({ cli });
   assert.equal(status.installed, true);
   assert.equal(status.loggedIn, false);
-  assert.equal(status.reason, 'unsupported');
+  assert.equal(status.reason, 'exited');
+  assert.match(status.error, /Grok ACP process exited \(1\)/);
 });
 
 test('Grok withholds the first prompt unless ACP confirms an empty tool list', async (t) => {
@@ -202,6 +294,75 @@ test('Grok withholds the first prompt unless ACP confirms an empty tool list', a
     assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize', 'authenticate', 'session/new']);
     assert.equal(launches[0].killed, true);
   }
+});
+
+test('Grok corrects malformed JSON and missing action separately before accepting a locally validated action', async (t) => {
+  const prompts = [];
+  const replies = ['{broken', '{"reason":"Open details"}', '{"action":"click","ref":12}'];
+  const { cli, launches } = await fixture(t, {
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      const index = prompts.push(frame.params.prompt[0].text) - 1;
+      emit(chunk(replies[index]), grokComplete(frame), {
+        id: frame.id, result: { stopReason: 'end_turn', _meta: { usage: index === 2 ? { totalTokens: 12 } : {} } },
+      });
+    },
+  });
+  const session = new CliSession({ backend: 'grok', goal: 'Open details' }, grokBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const turn = await session.ask({ step: 1, snapshotText: 'Details' });
+  assert.equal(turn.action.action, 'click');
+  assert.equal(turn.action.ref, 12);
+  assert.equal(turn.retries, 2);
+  assert.equal(turn.usage.totalTokens, undefined);
+  assert.equal(turn.usage.minimumTotalTokens, 12);
+  assert.equal(turn.usage.incomplete, true);
+  assert.match(prompts[0], /top-level "action" string/);
+  assert.doesNotMatch(prompts[0], /Example: \{"action"/);
+  assert.match(prompts[1], /valid JSON object, without Markdown/);
+  assert.doesNotMatch(prompts[1], /action-named key/);
+  assert.match(prompts[2], /top-level "action" string/);
+  assert.doesNotMatch(prompts[2], /without Markdown/);
+  assert.equal(launches.length, 1);
+  assert.ok(!launches[0].args.includes('--json-schema'));
+});
+
+test('Grok plan retry rejects a browser action and asks for a corrected plan', async (t) => {
+  const prompts = [];
+  const { cli } = await fixture(t, {
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      const index = prompts.push(frame.params.prompt[0].text) - 1;
+      emit(chunk(index === 0 ? '{"action":"click","ref":12}' : '{"action":"plan","goalSummary":"Read details"}'),
+        { id: frame.id, result: { stopReason: 'end_turn' } }, grokComplete(frame));
+    },
+  });
+  const session = new CliSession({ backend: 'grok', goal: 'Read details' }, grokBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const turn = await session.ask({ step: 1, planOnly: true });
+  assert.deepEqual(turn.action, { action: 'plan', goalSummary: 'Read details', expectedHosts: [] });
+  assert.equal(turn.retries, 1);
+  assert.equal(turn.usage?.totalTokens, undefined);
+  assert.match(prompts[0], /Plan only; do not execute an action/);
+  assert.match(prompts[1], /corrected plan with "action":"plan"/);
+  assert.doesNotMatch(prompts[1], /"estimatedSteps"/);
+});
+
+test('Grok structured action output still goes through local scope validation', async (t) => {
+  const { cli } = await fixture(t, {
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      emit(grokComplete(frame), {
+        id: frame.id, result: { stopReason: 'end_turn', _meta: { structuredOutput: { action: 'click', ref: 12 } } },
+      });
+    },
+  });
+  const session = new CliSession({ backend: 'grok', goal: 'Read details', scope: 'read-only' }, grokBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  await assert.rejects(session.ask({ step: 1 }), { attempts: 3, errorType: 'action_not_allowed' });
 });
 
 function assertReply(frames, id, reply) {
@@ -285,6 +446,7 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   const profileText = await readFile(profile, 'utf8');
   assert.match(profileText, /injectDefaultTools: false/);
   assert.match(profileText, /disallowedTools: \['GrokBuild:todo_write'\]/);
+  assert.match(profileText, /exactly one JSON object with a top-level "action" string, without Markdown or surrounding text/);
   assert.deepEqual(frames.slice(0, 3), [
     withRpc({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } }),
     withRpc({ id: 2, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } }),
@@ -303,10 +465,10 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.deepEqual(await transport.request('continue'), { text: 'second turn' });
   assert.deepEqual(frames.filter((frame) => frame.method === 'session/prompt'), [
     withRpc({ id: 4, method: 'session/prompt', params: {
-      sessionId: SESSION, prompt: [{ type: 'text', text: longPrompt }], _meta: { verbatim: true },
+      sessionId: SESSION, prompt: [{ type: 'text', text: longPrompt }], _meta: { verbatim: true, promptId: 'browser-bridge-4' },
     } }),
     withRpc({ id: 5, method: 'session/prompt', params: {
-      sessionId: SESSION, prompt: [{ type: 'text', text: 'continue' }], _meta: { verbatim: true },
+      sessionId: SESSION, prompt: [{ type: 'text', text: 'continue' }], _meta: { verbatim: true, promptId: 'browser-bridge-5' },
     } }),
   ]);
   assertReply(frames, 'ask-permission', { result: { outcome: { outcome: 'cancelled' } } });
@@ -492,18 +654,19 @@ test('Grok abort before the prompt write flushes discards immediately and never 
   assert.equal(launches[0].killed, true);
 });
 
-test('Grok discards the action and ACP session when tool notifications arrive', { timeout: 5000 }, async (t) => {
+test('Default Grok discards the action and ACP session when tool notifications arrive before completion', { timeout: 5000 }, async (t) => {
   for (const sessionUpdate of ['tool_call', 'tool_call_update']) {
     await t.test(sessionUpdate, async (t) => {
       const { cli, launches } = await fixture(t, {
+        availableCommandTools: [],
         onPrompt({ emit, frame }) {
-          const update = chunk('', sessionUpdate, 'another-session');
+          const update = chunk('', sessionUpdate, sessionUpdate === 'tool_call' ? SESSION : 'another-session');
           const result = { id: frame.id, result: { stopReason: 'end_turn' } };
-          emit(chunk('{"action":"done"}'), result, complete(frame.id + 1));
-          setImmediate(() => emit(sessionUpdate === 'tool_call' ? update : { ...update, id: 'agent-request' }, complete(frame.id)));
+          emit(chunk('{"action":"done"}'), result);
+          setImmediate(() => emit(update, grokComplete(frame)));
         },
       });
-      const transport = verifiedBackend.createTransport({ cli });
+      const transport = grokBackend.createTransport({ cli });
       t.after(() => transport.close());
       await assert.rejects(transport.request('Prompt'), /emitted a tool event/);
       assert.equal(launches[0].killed, true);
@@ -526,4 +689,68 @@ test('Grok reports per-prompt usage on RPC errors without treating the failed tu
   const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
   await assert.rejects(transport.request('prompt'), { message: /Inference interrupted/, usage: { inputTokens: 25, outputTokens: 0 } });
+});
+
+test('Grok checkStatus bounds cleanup and releases owned resources when pipes stay open after exit', { timeout: 5000 }, async (t) => {
+  const fastCloseBackend = createGrokBackend({
+    supportsCli: () => true,
+    effectiveTools: (session) => session.testEffectiveTools,
+    isTurnComplete: () => false,
+    closeTimeoutMs: 80,
+  });
+
+  const { cli: stuckOnExitCli, launches: exitLaunches } = await fixture(t, {
+    exitBeforeInitialize: true,
+    keepPipesOpenOnExit: true,
+  });
+  await assert.rejects(fastCloseBackend.checkStatus({ cli: stuckOnExitCli }), { code: 'cliCleanupFailed' });
+  assert.equal(exitLaunches[0].proc.stdin.destroyed, true);
+  assert.equal(exitLaunches[0].proc.stdout.destroyed, true);
+  assert.equal(exitLaunches[0].proc.stderr.destroyed, true);
+  await assert.rejects(readdir(exitLaunches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+
+  const { cli: stuckOnCloseCli, launches: closeLaunches } = await fixture(t, {
+    keepPipesOpenOnExit: true,
+  });
+  await assert.rejects(fastCloseBackend.checkStatus({ cli: stuckOnCloseCli }), { code: 'cliCleanupFailed' });
+  assert.equal(closeLaunches[0].killed, true);
+  assert.equal(closeLaunches[0].proc.stdin.destroyed, true);
+  assert.equal(closeLaunches[0].proc.stdout.destroyed, true);
+  assert.equal(closeLaunches[0].proc.stderr.destroyed, true);
+  await assert.rejects(readdir(closeLaunches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+
+  const { cli: healthyCli } = await fixture(t);
+  assert.deepEqual(await fastCloseBackend.checkStatus({ cli: healthyCli }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+  });
+});
+
+test('Grok fails an in-flight prompt when the process exits with open pipes and lets a new transport run', { timeout: 5000 }, async (t) => {
+  const { cli: stuckCli, launches } = await fixture(t, {
+    keepPipesOpenOnExit: true,
+    onPrompt({ exit }) {
+      exit(1);
+    },
+  });
+  const transport = verifiedBackend.createTransport({ cli: stuckCli, closeTimeoutMs: 80 });
+  await assert.rejects(transport.request('prompt'), {
+    code: 'sessionEnded',
+    message: /Grok ACP process exited \(1\)/,
+  });
+  await assert.rejects(transport.close(), { code: 'cliCleanupFailed' });
+  assert.equal(launches[0].proc.stdin.destroyed, true);
+  assert.equal(launches[0].proc.stdout.destroyed, true);
+  assert.equal(launches[0].proc.stderr.destroyed, true);
+  await assert.rejects(readdir(launches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+
+  const { cli: healthyCli } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      emit(chunk('recovered'), { id: frame.id, result: { stopReason: 'end_turn' } }, complete(frame.id));
+    },
+  });
+  const next = verifiedBackend.createTransport({ cli: healthyCli });
+  t.after(() => next.close());
+  assert.deepEqual(await next.request('retry'), { text: 'recovered' });
 });

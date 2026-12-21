@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ESLint } from 'eslint';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_ESLINT_SUPPRESSIONS = 16;
@@ -31,6 +32,7 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
       mkdirSync(path.join(directory, subdir));
       writeFileSync(path.join(directory, subdir, 'ok.js'), 'export {};\n');
     }
+    copyFileSync(path.join(root, 'extension', 'build-constants.js'), path.join(directory, 'extension', 'build-constants.js'));
 
     const syntaxErrorFile = path.join(directory, 'scripts', 'syntax-error.js');
     const unusedBindingFile = path.join(directory, 'scripts', 'unused-binding.js');
@@ -69,5 +71,68 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('lint rejects cross-layer and Node imports outside the shared module boundary', async () => {
+  const eslint = new ESLint({ cwd: root });
+  const cases = [
+    ['extension/module.js', "import '../bridge/server.js';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "export * from '../../bridge/mcp.js';", 'no-restricted-imports'],
+    ['extension/agent/cdp/module.js', "import '../../../bridge/server.js';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "import '../../bridge/server.js';", 'no-restricted-imports'],
+    ['extension/module.js', "import 'node:fs';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "import 'node:fs';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "await import('../../bridge/server.js');", 'no-restricted-syntax'],
+    ['extension/module.js', 'await import(`node:fs`);', 'no-restricted-syntax'],
+    ['extension/build-identity.js', "import 'node:fs';", 'no-restricted-imports'],
+    ['extension/build-identity.js', "await import('node:child_process');", 'no-restricted-syntax'],
+    ['extension/build-identity.js', "await import('../bridge/server.js');", 'no-restricted-syntax'],
+    ['extension/build-identity.js', "await import('node:fs');"],
+    ['extension/ui/module.js', "import '../sidepanel.js';", 'no-restricted-imports'],
+    ['extension/settings/module.js', "await import('../background.js');", 'no-restricted-syntax'],
+    ['extension/ui/module.js', "import '../shared/i18n.js';"],
+    ['extension/ui/module.js', "import './../sidepanel.js';", 'no-restricted-imports'],
+    ['extension/ui/module.js', "await import('./../background.js');", 'no-restricted-syntax'],
+    ['extension/ui/module.js', "import '.././sidepanel.js';", 'no-restricted-imports'],
+    ['extension/ui/module.js', "import './../shared/i18n.js';"],
+    ['extension/ui/module.js', "import './markdown.js';"],
+    ['extension/locales/module.js', "import '../sidepanel.js';", 'no-restricted-imports'],
+    ['extension/locales/module.js', "await import('./../background.js');", 'no-restricted-syntax'],
+    ['extension/locales/module.js', "import '../shared/limit-outcomes.js';"],
+    ['extension/agent/cdp/module.js', "import '../../ui/markdown.js';", 'no-restricted-imports'],
+    ['extension/agent/loop/module.js', "import '../../history/run-history.js';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "import '../schedule/scheduler.js';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "await import('../connection/bridge-client.js');", 'no-restricted-syntax'],
+    ['extension/agent/cdp/module.js', "import '../../sidepanel.js';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "import './page-tools.js';"],
+    ['extension/agent/cdp/module.js', "import '../../shared/exec-scope.js';"],
+    ['extension/agent/cdp/module.js', "import '../../settings/secret-values.js';"],
+    ['extension/agent/module.js', "import './../schedule/scheduler.js';", 'no-restricted-imports'],
+    ['extension/agent/cdp/module.js', "import './../../ui/markdown.js';", 'no-restricted-imports'],
+    ['extension/agent/cdp/module.js', "import './../../shared/exec-scope.js';"],
+    ['extension/shared/module.js', "import '../agent/page-tools.js';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "import '../ui/markdown.js';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "await import('../settings/site-notes.js');", 'no-restricted-syntax'],
+    ['extension/shared/module.js', "import '../sidepanel.js';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "import '../locales/panel.js';"],
+    ['extension/shared/module.js', "import './../agent/page-tools.js';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "await import('./../settings/site-notes.js');", 'no-restricted-syntax'],
+    ['extension/shared/module.js', "import './../locales/panel.js';"],
+    ['extension/shared/module.js', "import './i18n.js';"],
+    ['bridge/module.js', "import '../extension/sidepanel.js';", 'no-restricted-imports'],
+    ['bridge/module.js', "export * from '../extension/background.js';", 'no-restricted-imports'],
+    ['bridge/backends/module.js', "import '../../extension/agent/loop/agent-loop.js';", 'no-restricted-imports'],
+    ['bridge/backends/module.js', 'await import(`../../extension/agent/cdp/cdp-controller.js`);', 'no-restricted-syntax'],
+    ['bridge/backends/module.js', "import '../../extension/shared/exec-scope.js';"],
+    ['bridge/module.js', "await import('../extension/mcp/mcp-shared.js');"],
+    ['bridge/module.js', "await import('../extension/shared/exec-scope.js');"],
+    ['bridge/module.js', 'await import(`../extension/locales/panel.js`);'],
+    ['bridge/module.js', "import 'node:fs';"],
+  ];
+
+  for (const [filePath, source, rule] of cases) {
+    const [result] = await eslint.lintText(source, { filePath });
+    assert.deepEqual(result.messages.map(({ ruleId }) => ruleId), rule ? [rule] : [], `${filePath}: ${source}`);
   }
 });

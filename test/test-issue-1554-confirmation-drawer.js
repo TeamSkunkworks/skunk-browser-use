@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { findOpenDrawer, syncConfirmationPendingBanner } from '../extension/drawer-focus.js';
+import { runInNewContext } from 'node:vm';
+import { findOpenDrawer, focusFirstAvailable, syncConfirmationPendingBanner } from '../extension/ui/drawer-focus.js';
 import { messages } from '../extension/locales/panel.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../extension/sidepanel.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../extension/sidepanel.css', import.meta.url), 'utf8');
-const historyViewSource = readFileSync(new URL('../extension/history-view.js', import.meta.url), 'utf8');
+const historyViewSource = readFileSync(new URL('../extension/history/history-view.js', import.meta.url), 'utf8');
 
 function functionBody(name) {
   const match = source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
@@ -110,7 +111,7 @@ test('설정·기록 서랍 본문 앞 배너는 화면과 스크린 리더에 �
 test('계획 카드는 서랍이 열려 있으면 포커스를 빼앗지 않고 안전한 중지 버튼을 배너에 연결한다', () => {
   const body = functionBody('promptUserPlanConfirmation');
   assert.match(body, /const safeButton = card\.querySelector\('\[data-decision="stop"\]'\);/);
-  assert.match(body, /const pending = \{ textKey: 'plan\.waiting', safeButton \};/);
+  assert.match(body, /const pending = \{ textKey: 'plan\.waiting', card, safeButton \};/);
   assert.match(body, /pendingConfirmation = pending;/);
   assert.match(body, /renderConfirmationPendingBanner\(\);/);
   assert.match(body, /if \(!findOpenDrawer\(settingsDrawer\.parentElement\)\) safeButton\?\.focus\(\);/);
@@ -120,19 +121,50 @@ test('계획 카드는 서랍이 열려 있으면 포커스를 빼앗지 않고 
 test('위험 카드는 서랍이 열려 있으면 포커스를 빼앗지 않고 건너뛰기 또는 중지 버튼을 배너에 연결한다', () => {
   const body = functionBody('promptUserRiskyConfirmation');
   assert.match(body, /const safeButton = card\.querySelector\('\[data-decision="skip"\]'\) \|\| card\.querySelector\('\[data-decision="stop"\]'\);/);
-  assert.match(body, /const pending = \{ textKey: 'risk\.waiting', safeButton \};/);
+  assert.match(body, /const pending = \{ textKey: 'risk\.waiting', card, safeButton \};/);
   assert.match(body, /pendingConfirmation = pending;/);
   assert.match(body, /renderConfirmationPendingBanner\(\);/);
   assert.match(body, /if \(!findOpenDrawer\(settingsDrawer\.parentElement\)\) safeButton\?\.focus\(\);/);
   assert.match(body, /if \(pendingConfirmation === pending\) pendingConfirmation = null;/);
 });
 
-test('배너 버튼은 열린 서랍을 모두 닫고 정확한 카드의 안전한 버튼으로 포커스를 옮긴다', () => {
-  const body = functionBody('jumpToPendingConfirmation');
-  assert.match(body, /if \(!settingsDrawer\.classList\.contains\('hidden'\)\) closeSettingsDrawer\(\);/);
-  assert.match(body, /if \(historyView\.isOpen\(\)\) historyView\.close\(\);/);
-  assert.match(body, /scrollChatToBottom\(true\);/);
-  assert.match(body, /focusFirstAvailable\(pending\.safeButton\);/);
+test('배너 버튼은 열린 서랍을 닫은 뒤 대기 카드와 안전한 버튼을 보여 준다', () => {
+  const settingsDrawer = { classList: fakeClassList() };
+  let historyOpen = true;
+  let visible;
+  const ownerDocument = {};
+  const card = {
+    scrollIntoView() {
+      assert.ok(settingsDrawer.classList.contains('hidden'));
+      assert.equal(historyOpen, false);
+      visible = card;
+    },
+  };
+  const safeButton = {
+    isConnected: true,
+    ownerDocument,
+    scrollIntoView() {
+      assert.equal(visible, card);
+      visible = safeButton;
+    },
+    getClientRects: () => [1],
+    focus({ preventScroll }) {
+      assert.equal(preventScroll, true);
+      assert.equal(visible, safeButton);
+      ownerDocument.activeElement = safeButton;
+    },
+  };
+  runInNewContext(`${functionBody('jumpToPendingConfirmation')}\njumpToPendingConfirmation();`, {
+    pendingConfirmation: { card, safeButton },
+    settingsDrawer,
+    closeSettingsDrawer: () => settingsDrawer.classList.add('hidden'),
+    historyView: { isOpen: () => historyOpen, close: () => { historyOpen = false; } },
+    focusFirstAvailable,
+  });
+  assert.equal(ownerDocument.activeElement, safeButton);
+});
+
+test('대기 배너의 이동 버튼을 현재 확인 카드에 연결한다', () => {
   const renderBody = functionBody('renderConfirmationPendingBanner');
   assert.match(renderBody, /t\(pendingConfirmation\.textKey\)/);
   assert.match(renderBody, /onJump: jumpToPendingConfirmation/);

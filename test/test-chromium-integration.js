@@ -1,4 +1,5 @@
-import { after, before, test } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -7,15 +8,15 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
-import { pageIdentities } from '../bridge/agy-client.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/dom-snapshot.js';
-import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
-import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
-import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
+import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
+import { pageIdentities } from '../bridge/backends/agy-client.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS, pageModalHelpersSource } from '../extension/agent/snapshot/dom-snapshot.js';
+import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/loop/agent-loop.js';
+import { bytesFromBase64, jpegPixelSize } from '../extension/agent/media/gif-frames.js';
+import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/snapshot/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
-import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
+import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/media/screen-capture.js';
 import { assertChromiumVersion, isChromium125Required, minimumChromiumMajor, resolveChromium125Executable } from '../scripts/check-chromium-125.js';
 
 const TAB_ID = 1;
@@ -941,6 +942,8 @@ function startServer() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+const chromeStore = new AsyncLocalStorage();
+
 function installChromeDebuggerShim(session, context = null) {
   const listeners = new Set();
   const rejected = [];
@@ -948,33 +951,8 @@ function installChromeDebuggerShim(session, context = null) {
   const tabCreatedListeners = new Set();
   const tabRemovedListeners = new Set();
   let nextTabId = TAB_ID + 1;
-  const attachSessionEvents = (tabId, targetSession) => {
-    const emit = targetSession.emit.bind(targetSession);
-    targetSession.emit = (method, ...args) => {
-      if (typeof method === 'string' && method.includes('.') && tabs.get(tabId)?.attached) {
-        for (const listener of listeners) listener({ tabId }, method, args[0]);
-      }
-      return emit(method, ...args);
-    };
-  };
-  attachSessionEvents(TAB_ID, session);
-  if (context) {
-    context.on('page', async (popupPage) => {
-      popupPage.on('dialog', () => {});
-      const popupSession = await context.newCDPSession(popupPage).catch(() => null);
-      if (!popupSession) return;
-      const popupTabId = nextTabId++;
-      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false, page: popupPage });
-      attachSessionEvents(popupTabId, popupSession);
-      popupPage.on('close', () => {
-        tabs.delete(popupTabId);
-        for (const listener of tabRemovedListeners) listener(popupTabId);
-      });
-      for (const listener of tabCreatedListeners) listener({ id: popupTabId, openerTabId: TAB_ID });
-    });
-  }
   const runtime = { lastError: undefined };
-  globalThis.chrome = {
+  const chromeObj = {
     runtime,
     tabs: {
       query: async () => [...tabs.values()].map(({ id, openerTabId }) => ({ id, openerTabId })),
@@ -1012,12 +990,12 @@ function installChromeDebuggerShim(session, context = null) {
           return;
         }
         entry.session.send(method, params).then(
-          (result) => callback(result),
+          (result) => chromeStore.run(chromeObj, () => callback(result)),
           (error) => {
             rejected.push({ method, params, message: error.message });
             runtime.lastError = { message: error.message };
             try {
-              callback();
+              chromeStore.run(chromeObj, () => callback());
             } finally {
               runtime.lastError = undefined;
             }
@@ -1031,22 +1009,74 @@ function installChromeDebuggerShim(session, context = null) {
       onDetach: { addListener() {}, removeListener() {} },
     },
   };
-  return rejected;
+  const attachSessionEvents = (tabId, targetSession) => {
+    const emit = targetSession.emit.bind(targetSession);
+    targetSession.emit = (method, ...args) => {
+      if (typeof method === 'string' && method.includes('.') && tabs.get(tabId)?.attached) {
+        chromeStore.run(chromeObj, () => {
+          for (const listener of listeners) listener({ tabId }, method, args[0]);
+        });
+      }
+      return emit(method, ...args);
+    };
+  };
+  attachSessionEvents(TAB_ID, session);
+  if (context) {
+    context.on('page', (popupPage) => chromeStore.run(chromeObj, async () => {
+      popupPage.on('dialog', () => {});
+      const popupSession = await context.newCDPSession(popupPage).catch(() => null);
+      if (!popupSession) return;
+      const popupTabId = nextTabId++;
+      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false, page: popupPage });
+      attachSessionEvents(popupTabId, popupSession);
+      popupPage.on('close', () => chromeStore.run(chromeObj, () => {
+        tabs.delete(popupTabId);
+        for (const listener of tabRemovedListeners) listener(popupTabId);
+      }));
+      for (const listener of tabCreatedListeners) listener({ id: popupTabId, openerTabId: TAB_ID });
+    }));
+  }
+  return { chrome: chromeObj, rejected };
 }
 
-async function waitUntil(predicate, message) {
-  const deadline = Date.now() + COMMAND_TIMEOUT_MS;
+async function waitUntil(predicate, message, timeoutMs = COMMAND_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error(message);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
+const INTEGRATION_CONCURRENCY = os.availableParallelism() >= 4 ? 2 : 1;
+
 let server;
 let base;
 let browser;
+let originalChrome;
 
 before(async () => {
+  originalChrome = globalThis.chrome;
+  globalThis.chrome = new Proxy({}, {
+    get(_target, prop) {
+      return chromeStore.getStore()?.[prop];
+    },
+    set(_target, prop, value) {
+      const store = chromeStore.getStore();
+      if (!store) return false;
+      store[prop] = value;
+      return true;
+    },
+    has(_target, prop) {
+      return prop in (chromeStore.getStore() || {});
+    },
+    ownKeys() {
+      return Reflect.ownKeys(chromeStore.getStore() || {});
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      const store = chromeStore.getStore();
+      return store ? Reflect.getOwnPropertyDescriptor(store, prop) : undefined;
+    },
+  });
   server = await startServer();
   base = `http://127.0.0.1:${server.address().port}`;
   if (!chromium125Required) {
@@ -1058,6 +1088,7 @@ after(async () => {
   try {
     await browser?.close();
   } finally {
+    globalThis.chrome = originalChrome;
     server?.closeAllConnections();
     server?.close();
   }
@@ -1065,29 +1096,45 @@ after(async () => {
 
 async function withController(path, scenario, contextOptions) {
   const context = await browser.newContext(contextOptions);
-  const page = await context.newPage();
-  page.on('dialog', () => {});
-  const session = await context.newCDPSession(page);
-  installChromeDebuggerShim(session, context);
-  const ctl = new CdpController();
-  ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
-    await ctl.beginSession(TAB_ID);
-    await page.goto(base + path);
-    await scenario({ page, ctl, session });
+    const page = await context.newPage();
+    page.on('dialog', () => {});
+    const session = await context.newCDPSession(page);
+    const { chrome: chromeShim } = installChromeDebuggerShim(session, context);
+    await chromeStore.run(chromeShim, async () => {
+      const ctl = new CdpController();
+      ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
+      try {
+        await ctl.beginSession(TAB_ID);
+        await page.goto(base + path);
+        await scenario({ page, ctl, session });
+      } finally {
+        await ctl.endSession().catch(() => {});
+      }
+    });
   } finally {
-    await ctl.endSession().catch(() => {});
-    await context.close();
+    await context.close().catch(() => {});
   }
 }
 
+const parallelTests = [];
+const serialTests = [];
+
+const SERIAL_REQUIRED = /timeoutMs:\s*(?:[1-5]\d\d|\d{1,2})\b|withExtensionController|assertDebuggerAccess|assertPdfViewerObservation/;
+
 function run(name, scenario, { chromium125Scenario = false } = {}) {
   if (chromium125Required) {
-    if (!chromium125Scenario) return;
-  } else if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) {
+    if (chromium125Scenario) test(name, scenario);
     return;
   }
-  return test(name, scenario);
+  if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
+  (SERIAL_REQUIRED.test(String(scenario)) ? serialTests : parallelTests).push({ name, scenario });
+}
+
+function runSerial(name, scenario) {
+  if (chromium125Required) return;
+  if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
+  serialTests.push({ name, scenario });
 }
 
 async function assertDebuggerAccess(httpUrl) {
@@ -1108,27 +1155,36 @@ async function assertDebuggerAccess(httpUrl) {
     if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
     const probe = async (url) => {
       const tab = await chrome.tabs.create({ url, active: false });
-      await new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
-          resolve();
-        };
-        const onUpdated = (tabId, info) => {
-          if (tabId === tab.id && info.status === 'complete') finish();
-        };
-        chrome.tabs.onUpdated.addListener(onUpdated);
-        setTimeout(finish, 5000);
-      });
-      const current = await chrome.tabs.get(tab.id);
       try {
-        await chrome.debugger.attach({ tabId: tab.id }, '1.3');
-        try { await chrome.debugger.detach({ tabId: tab.id }); } catch {}
-        return { ok: true, message: '', url: current.url || url };
-      } catch (error) {
-        return { ok: false, message: String(error && error.message ? error.message : error), url: current.url || url };
+        await new Promise((resolve) => {
+          let settled = false;
+          let timer;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
+            resolve();
+          };
+          const onUpdated = (tabId, info) => {
+            if (tabId === tab.id && info.status === 'complete') finish();
+          };
+          chrome.tabs.onUpdated.addListener(onUpdated);
+          chrome.tabs.get(tab.id).then((current) => {
+            if (current?.status === 'complete') finish();
+          }).catch(() => {});
+          timer = setTimeout(finish, 5000);
+        });
+        const current = await chrome.tabs.get(tab.id);
+        try {
+          await chrome.debugger.attach({ tabId: tab.id }, '1.3');
+          try { await chrome.debugger.detach({ tabId: tab.id }); } catch {}
+          return { ok: true, message: '', url: current.url || url };
+        } catch (error) {
+          return { ok: false, message: String(error && error.message ? error.message : error), url: current.url || url };
+        }
+      } finally {
+        await chrome.tabs.remove(tab.id).catch(() => {});
       }
     };
     const open = await worker.evaluate(probe, httpUrl);
@@ -1139,8 +1195,8 @@ async function assertDebuggerAccess(httpUrl) {
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', worker.url()).href);
     const localResult = await extensionPage.evaluate(async (url) => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const ctl = new CdpController();
       const loop = new AgentLoop({ cdpController: ctl });
       const initial = await chrome.tabs.create({ url: 'about:blank' });
@@ -1224,13 +1280,15 @@ async function assertPdfViewerObservation(pdfUrl) {
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', worker.url()).href);
     const observed = await extensionPage.evaluate(async (url) => {
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const tab = await chrome.tabs.create({ url, active: true });
       await new Promise((resolve) => {
         let settled = false;
+        let timer;
         const finish = () => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
           resolve();
         };
@@ -1241,7 +1299,7 @@ async function assertPdfViewerObservation(pdfUrl) {
         chrome.tabs.get(tab.id).then((current) => {
           if (current?.status === 'complete') finish();
         }).catch(() => {});
-        setTimeout(finish, 5000);
+        timer = setTimeout(finish, 5000);
       });
       const ctl = new CdpController();
       try {
@@ -1560,12 +1618,12 @@ for (const kind of ['link', 'submit']) {
 
 function restrictedGoalLoop(page, ctl) {
   chrome.tabs.get = async (id) => ({ id, url: page.url() });
-  return Object.assign(new AgentLoop({ cdpController: ctl }), {
+  const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
     mcpGoal: true,
     mcpAllowedHosts: [new URL(page.url()).hostname],
-    initialTabId: TAB_ID,
-    targetTabId: TAB_ID,
   });
+  loop.tabs.reset(TAB_ID);
+  return loop;
 }
 
 for (const [event, action, variant] of [
@@ -1602,7 +1660,7 @@ for (const [event, action, variant] of [
     }));
 }
 
-run('MCP blocks a delayed document redirect to a disallowed host', () =>
+runSerial('MCP blocks a delayed document redirect to a disallowed host', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<a id="link" href="/mcp-delayed-redirect">Continue</a>');
     const snapshot = await ctl.takeSnapshot(TAB_ID);
@@ -1613,7 +1671,7 @@ run('MCP blocks a delayed document redirect to a disallowed host', () =>
     assert.match(request.failure()?.errorText, /ERR_BLOCKED_BY_CLIENT/);
   }));
 
-run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
+runSerial('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const outsideRequests = [];
     page.context().on('request', (request) => {
@@ -1656,7 +1714,7 @@ run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before
     assert.deepEqual(await loop.executeAction({ action: 'click', ref: setContentLink.ref }, setContentLink),
       { ok: false, reason: 'mcp_host_not_allowed' });
     await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(page.context().pages().length, pagesBefore);
+    await waitUntil(() => page.context().pages().length === pagesBefore, '차단된 팝업 페이지가 닫히지 않았습니다');
     assert.deepEqual(outsideRequests, []);
   }));
 
@@ -1824,8 +1882,8 @@ run('MCP Space rechecks the submit destination between keydown and keyup', () =>
 run('MCP type rechecks the form and default submitter after input with risk confirmation off', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const loop = restrictedGoalLoop(page, ctl);
-    loop.confirmRiskyActions = false;
-    loop.riskyHostRules = [];
+    loop.actionGuard.confirmRiskyActions = false;
+    loop.actionGuard.riskyHostRules = [];
     const target = { sourceOrigin: new URL(page.url()).origin };
     for (const changed of ['action', 'formaction', 'implicit-action', null]) {
       await page.setContent(`
@@ -1848,7 +1906,7 @@ run('MCP type rechecks the form and default submitter after input with risk conf
         });
       }, changed);
       const action = { action: 'type', ref: 1, text: 'sample', press_enter: true };
-      const decision = await loop.enforceRiskyAction({ url: page.url() }, action, target);
+      const decision = await loop.actionGuard.enforceRiskyAction({ url: page.url() }, action, target);
       const result = await loop.executeAction(action, target, decision.enterDestination);
       if (changed) assert.deepEqual(result, { ok: false, reason: 'submit_destination_changed' }, changed);
       else assert.equal(result.ok, true);
@@ -1882,7 +1940,7 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
       return [...ctl.childSessions.values()].some((child) => child.type === 'iframe');
     }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
     const execute = () => extensionPage.evaluate(async () => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
       const { ctl, tabId } = globalThis.__extWorkerTest;
       const snapshot = await ctl.takeSnapshot(tabId, { vision: false });
       const link = snapshot.interactiveElements.find((el) => el.id === 'destination');
@@ -1890,9 +1948,8 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
       const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
         mcpGoal: true,
         mcpAllowedHosts: [new URL(snapshot.url).hostname, new URL(link.sourceOrigin).hostname],
-        initialTabId: tabId,
-        targetTabId: tabId,
       });
+      loop.tabs.reset(tabId);
       return loop.executeAction({ action: 'click', ref: link.ref }, link);
     });
     const link = iframe.locator('#destination');
@@ -1901,6 +1958,47 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
     await link.evaluate((el) => { el.href = '/quiet'; });
     assert.equal((await execute()).ok, true);
     assert.equal(await link.getAttribute('data-clicked'), 'yes');
+  }, { args: ['--site-per-process'] }));
+
+run('nested OOPIF ref click leaves the top-level button untouched', () =>
+  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    const outer = page.frameLocator('#f');
+    await page.locator('#f').evaluate((frame) => {
+      frame.style.cssText += ';position:absolute;left:300px;top:100px;border:0';
+      document.body.insertAdjacentHTML('beforeend',
+        '<button id="decoy" style="position:absolute;left:70px;top:40px;width:60px;height:30px">Decoy</button>');
+      const decoy = document.querySelector('#decoy');
+      decoy.addEventListener('click', () => { decoy.dataset.clicked = 'yes'; });
+    });
+    await outer.locator('body').evaluate((body) => {
+      body.innerHTML = '<iframe id="inner" src="/quiet" style="position:absolute;left:70px;top:40px;width:200px;height:100px;border:0"></iframe>';
+    });
+    const inner = outer.frameLocator('#inner');
+    await inner.locator('body').evaluate((body) => {
+      body.innerHTML = '<button id="nested-button" style="position:absolute;left:0;top:0;width:60px;height:30px">Nested button</button>';
+      const button = body.querySelector('#nested-button');
+      button.addEventListener('click', () => { button.dataset.clicks = Number(button.dataset.clicks || 0) + 1; });
+    });
+    await page.bringToFront();
+    const results = await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const readDomSnapshot = ctl.readDomSnapshot;
+      ctl.readDomSnapshot = function (scope, ...args) {
+        if (scope.target.sessionId && !scope.contextId) throw new Error('OOPIF root snapshot unavailable');
+        return readDomSnapshot.call(this, scope, ...args);
+      };
+      const snapshot = await ctl.takeSnapshot(tabId).finally(() => { delete ctl.readDomSnapshot; });
+      const button = snapshot.interactiveElements.find((element) => element.id === 'nested-button');
+      if (!button?.frameId || !button.sessionId) throw new Error('Expected both IDs on a nested OOPIF ref');
+      return [
+        await ctl.click(tabId, { ...button, frameId: 'unknown-frame' }),
+        await ctl.click(tabId, button),
+      ];
+    });
+    assert.equal(results[0].ok, false);
+    assert.equal(results[1].ok, true, JSON.stringify(results[1]));
+    assert.equal(await inner.locator('#nested-button').getAttribute('data-clicks'), '1');
+    assert.equal(await page.locator('#decoy').getAttribute('data-clicked'), null);
   }, { args: ['--site-per-process'] }));
 
 run('MCP Enter blocks external and unresolvable SVG XLink destinations', () =>
@@ -2607,6 +2705,82 @@ run('open shadow 본문과 슬롯은 관찰과 read에 한 번씩 포함되고 �
   }),
 );
 
+run('read(ref)는 shadow DOM 표의 빈 열과 행을 보존한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<table>
+        <tr><td></td><td><div>A</div><div>B</div></td><td style="visibility:hidden">hidden</td><td>C</td><td></td></tr>
+        <tr><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td></td></tr>
+        <tr><td style="display:none">omitted</td><td>D</td><td style="opacity:0">transparent</td><td>E</td></tr>
+      </table>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, '\tA B\t\tC\t\n\t\t\t\t\n\nD\t\tE');
+  }),
+);
+
+run('read(ref)는 shadow DOM에서 명시적 행이 없는 table-cell도 구분한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<style>span { display: table-cell }</style>
+        <span></span>
+        <span><div>A</div><div>B</div></span>
+        <span></span>
+        <span style="display:none">omitted</span>
+        <span style="visibility:hidden">hidden</span>
+        <span>C</span>
+        <span></span>
+        <div>다음 내용</div>
+        <span>D</span><span style="opacity:0">transparent</span><span>E</span>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, '\tA B\t\t\tC\t\n다음 내용\nD\t\tE');
+  }),
+);
+
+run('read(ref)는 행 없는 table-cell 사이의 숨김 형제와 display:contents 래퍼로 행을 끊지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<style>span { display: table-cell }</style>
+        <span>A</span><b style="visibility:hidden">x</b><span></span><span>B</span><span style="display:contents"><span>C</span></span>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, 'A\t\tB\tC');
+  }),
+);
+
+run('read(ref)는 명시적 table-row 안의 display:contents 래퍼 아래 table-cell도 같은 행으로 읽는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<style>.row { display: table-row } span { display: table-cell }</style>
+        <div class="row"><span>A</span><div style="display:contents"><span>B</span></div></div>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, 'A\tB');
+  }),
+);
+
 run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<main><table>
@@ -2629,7 +2803,7 @@ run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   }),
 );
 
-run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
+runSerial(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
   withController('/quiet', async ({ ctl }) => {
     const started = Date.now();
     await ctl.waitForSettle(TAB_ID);
@@ -2680,7 +2854,7 @@ for (const visibility of ['visible', 'hidden']) {
   }
 }
 
-run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
+runSerial('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
     const started = Date.now();
@@ -2695,7 +2869,7 @@ run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환
   }),
 );
 
-run('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
+runSerial('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
     await page.evaluate(() => {
@@ -2806,16 +2980,18 @@ run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 �
       return Array.from(ctl.childSessions.values()).some((child) => child.type === 'iframe');
     }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
 
-    const opened = await extensionPage.evaluate((point) => {
+    const opened = await extensionPage.evaluate(async () => {
       const { ctl, tabId } = globalThis.__extWorkerTest;
-      return ctl.click(tabId, point);
-    }, center(alertBox));
+      const snap = await ctl.takeSnapshot(tabId, { vision: false });
+      const btn = snap.interactiveElements.find((el) => el.text === '경고');
+      return btn ? ctl.click(tabId, { ref: btn.ref, frameId: btn.frameId, sessionId: btn.sessionId }) : { ok: false, error: 'missing btn' };
+    });
     assert.equal(opened.ok, true, JSON.stringify(opened));
     await waitUntil(() => extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.hasBlockingDialog()),
       '교차 사이트 iframe의 alert가 열리지 않음');
 
     const { dialog, blocked, ack, clicked } = await extensionPage.evaluate(async (point) => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
       const { ctl, tabId } = globalThis.__extWorkerTest;
       const loop = new AgentLoop({ cdpController: ctl });
       loop.targetTabId = tabId;
@@ -2868,7 +3044,7 @@ run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초�
   }),
 );
 
-run('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
+runSerial('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
   withController('/popup-dialog-opener', async ({ page, ctl }) => {
     await page.evaluate(() => { window.open('/popup', 'pay', 'width=420,height=320'); });
     await waitUntil(() => Boolean(ctl.pendingDialog), '팝업 대화상자가 열리지 않음');
@@ -3898,6 +4074,29 @@ run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한
   }),
 );
 
+run('#1775: End가 옆 입력칸으로 포커스를 옮기면 덧붙이지 않는다', () =>
+  withController('/rich-editor', async ({ page, ctl }) => {
+    await page.setContent('<form><input id="source" value="기존"><input id="neighbor" value="유지"></form>');
+    await page.locator('#source').evaluate((input) => {
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'End') input.form.elements.namedItem('neighbor').focus();
+      }, { once: true });
+    });
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const { source } = await readRefs(page);
+    const args = { ref: source, text: ' 추가', append: true };
+
+    assert.deepEqual(await ctl.type(TAB_ID, args), { ok: false, reason: 'input_focus_changed' });
+    assert.equal(await page.locator('#neighbor').inputValue(), '유지');
+    assert.equal(await page.locator('#source').inputValue(), '기존');
+
+    const result = await ctl.type(TAB_ID, args);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(await page.locator('#source').inputValue(), '기존 추가');
+    assert.equal(await page.locator('#neighbor').inputValue(), '유지');
+  }),
+);
+
 run('type은 기존 글 뒤에 덧붙이고 교체·비우기에서 사라진 글자 수를 보고한다', () =>
   withController('/rich-editor', async ({ page, ctl }) => {
     await page.setContent(`<input id="input" value="기존"><textarea id="area">기존 메모</textarea><div id="ce" contenteditable="true"><p>인사</p><blockquote>인용문</blockquote><p>서명</p></div>`);
@@ -4411,10 +4610,10 @@ run('form_input: 비활성화되거나 클릭을 막은 체크박스는 성공�
     await ctl.takeSnapshot(TAB_ID, { vision: false });
     const refs = await readRefs(page);
 
-    for (const id of ['locked', 'blocked']) {
+    for (const [id, expectedReason] of [['locked', 'not_editable'], ['blocked', 'not_applied']]) {
       const result = await ctl.formInput(TAB_ID, { ref: refs[id], checked: true });
       assert.equal(result.ok, false, `${id}: ${JSON.stringify(result)}`);
-      assert.equal(result.reason, 'not_applied', `${id}: ${JSON.stringify(result)}`);
+      assert.equal(result.reason, expectedReason, `${id}: ${JSON.stringify(result)}`);
       assert.equal(await page.locator(`#${id}`).isChecked(), false, `${id}: DOM이 바뀌었다`);
     }
     assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
@@ -4941,6 +5140,42 @@ run('스냅샷 캐시: placeholder만 바뀌어도 캐시 대신 새 관찰을 �
     assert.equal(after.interactiveElements.find((el) => el.id === 'q')?.placeholder, 'Find products');
     assert.notEqual(ctl.cachedFingerprint, cachedFingerprint);
     assert.notEqual(pageSignature(after), pageSignature(before));
+  }),
+);
+
+run('스냅샷 캐시와 스톨 판정: 본문과 좌표가 같아도 이름, 옵션 표시명, 혼합 체크 상태가 바뀌면 갱신한다 (#1784)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const prefix = 'a'.repeat(45);
+    await page.setContent(`
+      <span id="first" hidden>${prefix} old</span><span id="second" hidden>${prefix} new</span>
+      <button id="save" aria-labelledby="first">Save</button>
+      <select id="status" style="width:150px"><option value="open">Open</option><option value="closed">Closed</option></select>
+      <button id="aria-check" role="checkbox" aria-checked="false">All</button>
+      <input id="native-check" type="checkbox" checked>
+    `);
+    const snapshot = () => ctl.takeSnapshot(TAB_ID, { vision: false });
+    const element = (observation, id) => observation.interactiveElements.find((item) => item.id === id);
+    for (const [id, field, beforeValue, afterValue, mutate] of [
+      ['save', 'ariaLabel', `${prefix} old`, `${prefix} new`, (el) => el.setAttribute('aria-labelledby', 'second')],
+      ['status', 'options', ['Open', 'Closed'], ['Open', 'Archived'], (el) => { el.options[1].label = 'Archived'; }],
+      ['status', 'value', 'Open', 'Active', (el) => { el.options[0].label = 'Active'; }],
+      ['aria-check', 'state', '', 'mixed', (el) => el.setAttribute('aria-checked', 'mixed')],
+      ['native-check', 'state', 'checked', 'mixed', (el) => { el.indeterminate = true; }],
+    ]) {
+      const before = await snapshot();
+      const fingerprint = ctl.cachedFingerprint;
+      assert.ok(fingerprint);
+      assert.deepEqual(element(before, id)[field], beforeValue);
+      await page.locator(`#${id}`).evaluate(mutate);
+      const after = await snapshot();
+      assert.equal(after.visibleText, before.visibleText);
+      assert.deepEqual(element(after, id).rect, element(before, id).rect);
+      assert.deepEqual(element(after, id)[field], afterValue);
+      assert.notEqual(ctl.cachedFingerprint, fingerprint);
+      assert.notEqual(pageSignature(after), pageSignature(before));
+      assert.notEqual(stallSignature(after), stallSignature(before));
+      assert.strictEqual((await snapshot()).interactiveElements, after.interactiveElements);
+    }
   }),
 );
 
@@ -5729,7 +5964,7 @@ run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 
     const conditions = { url: '/wait-scopes', text: 'Payment approved' };
     assert.equal((await ctl.waitFor(TAB_ID, conditions)).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 1000 }), { ok: false, reason: 'timeout' });
   }),
 );
 
@@ -5749,6 +5984,184 @@ run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 �
   withController('/wait-late', async ({ ctl }) => {
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Late shadow text', timeoutMs: 3000 })).ok, true, '나중에 붙은 shadow root 글을 기다리지 못함');
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Payment approved', timeoutMs: 3000 })).ok, true, '나중에 붙은 iframe 글을 기다리지 못함');
+  }),
+);
+
+for (const kind of ['native', 'aria']) {
+  run(`wait text 모달 ${kind}: 열린 모달 뒤의 배경 글과 배경 iframe 글은 숨김으로, 모달 글은 표시로 판정한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.setContent(`
+        <main><p>BG unique phrase</p></main>
+        <iframe srcdoc="<p>BG frame phrase</p>" style="width:200px;height:100px"></iframe>
+        ${kind === 'native'
+          ? '<dialog id="modal"><p>Modal unique phrase</p></dialog>'
+          : '<div id="modal" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><p>Modal unique phrase</p></div>'}`);
+      if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
+
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Modal unique phrase', timeoutMs: 3000 })).ok, true);
+
+      await page.evaluate((modalKind) => {
+        const modal = document.getElementById('modal');
+        if (modalKind === 'native') modal.close();
+        else modal.hidden = true;
+      }, kind);
+
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 3000 })).ok, true);
+    }),
+  );
+}
+
+for (const reverseDom of [false, true]) {
+  run(`wait text 중첩 네이티브 모달${reverseDom ? ' (역순 DOM)' : ''}: 최상단 모달의 본문·iframe만 표시로 판정하고 위 모달을 닫으면 아래 모달이 복원된다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      const lower = `<dialog id="lower"><p>Lower modal phrase</p><iframe srcdoc="<p>Lower frame phrase</p>" style="width:200px;height:100px"></iframe></dialog>`;
+      const upper = `<dialog id="upper"><p>Upper modal phrase</p><iframe srcdoc="<p>Upper frame phrase</p>" style="width:200px;height:100px"></iframe></dialog>`;
+      await page.setContent(reverseDom ? `${upper}${lower}` : `${lower}${upper}`);
+      await page.evaluate(() => {
+        document.getElementById('lower').showModal();
+        document.getElementById('upper').showModal();
+      });
+
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 3000 })).ok, true);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /Upper modal phrase/);
+      assert.doesNotMatch(snapshot.visibleText, /Lower modal phrase/);
+
+      await page.evaluate(() => document.getElementById('upper').close());
+
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 3000 })).ok, true);
+    }),
+  );
+}
+
+run('wait text 중첩 네이티브 모달 (역순 DOM, pointer-events: none): 히트 테스트가 위 모달을 빗겨가도 최상단 모달만 표시로 판정하고 스타일을 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.setContent(`
+      <style>
+        #upper, #upper::backdrop { pointer-events: none; }
+        #upper button { pointer-events: auto; }
+      </style>
+      <dialog id="upper" style="margin:0;top:10px;left:10px">
+        <p>Upper modal phrase</p>
+        <button type="button" style="position:fixed;bottom:10px;right:10px">OK</button>
+        <iframe srcdoc="<p>Upper frame phrase</p>" style="width:200px;height:100px"></iframe>
+      </dialog>
+      <dialog id="lower"><p>Lower modal phrase</p><iframe srcdoc="<p>Lower frame phrase</p>" style="width:200px;height:100px"></iframe></dialog>
+    `);
+    await page.evaluate(() => {
+      document.getElementById('lower').showModal();
+      document.getElementById('upper').showModal();
+    });
+
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 3000 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 3000 })).ok, true);
+
+    const restored = await page.evaluate(() => ({
+      modal: getComputedStyle(document.getElementById('upper')).pointerEvents,
+      backdrop: getComputedStyle(document.getElementById('upper'), '::backdrop').pointerEvents,
+      sheetCount: document.adoptedStyleSheets.length,
+    }));
+    assert.deepEqual(restored, { modal: 'none', backdrop: 'none', sheetCount: 0 });
+
+    await page.evaluate(() => document.getElementById('upper').close());
+
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 3000 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 3000 })).ok, true);
+  }),
+);
+
+run('wait text 중첩 네이티브 모달: 히트 테스트가 실패하면 DOM 순서로 최상단을 추정하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<dialog id="upper">Upper fallback phrase</dialog><dialog id="lower">Lower fallback phrase</dialog>');
+    await page.evaluate(() => {
+      document.getElementById('lower').showModal();
+      document.getElementById('upper').showModal();
+      document.elementFromPoint = () => null;
+    });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper fallback phrase', timeoutMs: 3000 })).ok, true);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(snapshot.visibleText, /Upper fallback phrase/);
+    const selected = await page.evaluate(`(() => { ${pageModalHelpersSource()} return activeModalsIn(document).map((modal) => modal.id); })()`);
+    assert.deepEqual(selected.sort(), ['lower', 'upper']);
+  }),
+);
+
+for (const failure of ['missing', 'throw', 'adopt', 'no-hit']) {
+  run(`wait text 중첩 네이티브 모달: 임시 스타일 적용 실패 (${failure}) 시 모든 모달을 유지한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <style>#upper, #upper::backdrop { pointer-events: none; }</style>
+        <dialog id="upper">Upper fallback phrase</dialog>
+        <dialog id="lower">Lower fallback phrase</dialog>
+      `);
+      await page.evaluate((mode) => {
+        const lower = document.getElementById('lower');
+        lower.showModal();
+        document.getElementById('upper').showModal();
+        document.elementFromPoint = () => mode === 'no-hit' ? null : lower;
+        if (mode === 'missing') window.CSSStyleSheet = undefined;
+        if (mode === 'throw') {
+          window.CSSStyleSheet = class {
+            replaceSync() { throw new Error('stylesheet unavailable'); }
+          };
+        }
+        if (mode === 'adopt') {
+          Object.defineProperty(document, 'adoptedStyleSheets', {
+            get: () => [],
+            set: () => { throw new Error('stylesheet adoption unavailable'); },
+          });
+        }
+      }, failure);
+      const selected = await page.evaluate(`(() => { ${pageModalHelpersSource()} return activeModalsIn(document).map((modal) => modal.id); })()`);
+      assert.deepEqual(selected.sort(), ['lower', 'upper']);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper fallback phrase', timeoutMs: 3000 })).ok, true);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /Upper fallback phrase/);
+    }),
+  );
+}
+
+run('wait text 중첩 iframe: 바깥 문서의 모달 뒤에 있는 프레임의 글을 제외한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<iframe id="outer" style="width:300px;height:200px"></iframe><dialog id="modal">Modal phrase</dialog>');
+    const outer = page.frameLocator('#outer');
+    await outer.locator('body').evaluate((body) => {
+      body.innerHTML = '<iframe id="inner" style="width:200px;height:100px"></iframe>';
+      body.querySelector('#inner').contentDocument.body.innerHTML = '<p>Nested frame phrase</p>';
+    });
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+    await page.evaluate(() => document.getElementById('modal').close());
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', timeoutMs: 3000 })).ok, true);
+  }),
+);
+
+run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visible은 성공하고 hidden은 타임아웃된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<dialog id="dup"><p>확인</p><p>확인</p></dialog>');
+    await page.evaluate(() => document.getElementById('dup').showModal());
+
+    assert.equal((await ctl.waitFor(TAB_ID, { text: '확인 확인', timeoutMs: 3000 })).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: '확인 확인', state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
   }),
 );
 
@@ -6446,7 +6859,7 @@ for (const [label, path] of [
   ['롱폴링 루프가', '/longpoll'],
   ['주기적 DOM 변화(ticker)가', '/ticker'],
 ]) {
-  run(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
+  runSerial(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
     withController(path, async ({ page, ctl }) => {
       await page.waitForTimeout(300);
       for (let i = 0; i < SETTLE_RUNS; i++) {
@@ -6459,7 +6872,7 @@ for (const [label, path] of [
   );
 }
 
-run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
+runSerial('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
   withController('/busy', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#b').boundingBox();
@@ -6474,7 +6887,7 @@ run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으�
   }),
 );
 
-run('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
+runSerial('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
   withController('/delayed', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#b').boundingBox();
@@ -6499,7 +6912,7 @@ run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅�
   }),
 );
 
-run('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
+runSerial('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
   withController('/smooth-scroll', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#jump').boundingBox();
@@ -6557,7 +6970,7 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
     await page.evaluate(() => {
       setTimeout(() => { throw 'plain string thrown'; }, 0);
     });
-    await page.waitForTimeout(300);
+    await waitUntil(() => ctl.consoleLogs.length >= 2, '미처리 예외 2건이 기록되지 않음');
     const texts = ctl.consoleLogs.map((row) => row.text);
     assert.ok(texts.some((text) => text.startsWith('Error: uncaught thing')), JSON.stringify(ctl.consoleLogs));
     assert.ok(texts.includes('plain string thrown'), JSON.stringify(ctl.consoleLogs));
@@ -6697,7 +7110,7 @@ run('logs: history.back()으로 이전 문서로 돌아가면 bfcache 복원 여
     await Promise.all([
       mainFrameNavigated,
       page.waitForURL(`${base}/log-document-a`),
-      page.evaluate(() => history.back()),
+      page.evaluate(() => { setTimeout(() => history.back(), 0); }),
     ]);
 
     const restoredFromBfcache = await page.evaluate(() => window.__bfcacheRestored === true);
@@ -6780,7 +7193,7 @@ run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로�
   }),
 );
 
-run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
+runSerial('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
   const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
   let context;
@@ -6801,7 +7214,7 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
     await extensionPage.evaluate(async (url) => {
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
       const ctl = new CdpController();
       await ctl.beginSession(tab.id);
@@ -6841,7 +7254,7 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
       return ctl.consoleDetail().includes('log: OOPIF_IMMEDIATE') &&
         heldEvents.some(([, method, params]) => method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_DELAYED') &&
         heldEvents.some(([, method, params]) => method === 'Runtime.exceptionThrown' && params.exceptionDetails.exception?.description.includes('OOPIF_EXCEPTION'));
-    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다');
+    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다', 10000);
 
     await page.goto(base + '/iframe-cross-host?document=b');
     await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
@@ -6864,14 +7277,17 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
-    await page.waitForTimeout(300);
+    await waitUntil(
+      () => ctl.networkLogs.some((row) => row.url.includes('/api/orders') && row.status === 'net::ERR_UNSAFE_PORT'),
+      '연결 실패 네트워크 로그가 기록되지 않음',
+    );
     assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
       { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT', sourceOrigin: new URL(page.url()).origin },
     ], JSON.stringify(ctl.networkLogs));
   }),
 );
 
-run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
+runSerial('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const wsBase = base.replace(/^http:/, 'ws:');
     await page.evaluate(async (origin) => {
@@ -6944,7 +7360,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
     await extensionPage.evaluate(async (url) => {
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
       const ctl = new CdpController();
       await ctl.beginSession(tab.id);
@@ -6957,7 +7373,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
   }
 }
 
-run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
+runSerial('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
     await page.evaluate((origin) => {
       const code = `
@@ -7103,16 +7519,21 @@ run('oopif: 교차 사이트 iframe이 이미지를 반복 로드해도 부모 w
 
 run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
   const context = await browser.newContext();
-  const page = await context.newPage();
-  const rejected = installChromeDebuggerShim(await context.newCDPSession(page));
-  const ctl = new CdpController();
-  ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
-    await ctl.beginSession(TAB_ID);
-    assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
+    const page = await context.newPage();
+    const { chrome: chromeShim, rejected } = installChromeDebuggerShim(await context.newCDPSession(page));
+    await chromeStore.run(chromeShim, async () => {
+      const ctl = new CdpController();
+      ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
+      try {
+        await ctl.beginSession(TAB_ID);
+        assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
+      } finally {
+        await ctl.endSession().catch(() => {});
+      }
+    });
   } finally {
-    await ctl.endSession().catch(() => {});
-    await context.close();
+    await context.close().catch(() => {});
   }
 });
 
@@ -7178,7 +7599,7 @@ run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운�
   }),
 );
 
-run('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
+runSerial('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
   withController('/agent-refs', async ({ page, ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
     await page.evaluate(() => setTimeout(() => { while (true) {} }, 0));
@@ -7199,7 +7620,7 @@ run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관�
   }),
 );
 
-run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
+runSerial('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
     const downloadClicks = [];
@@ -7380,11 +7801,11 @@ run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 
   }),
 );
 
-run('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
+runSerial('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
   assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'),
 );
 
-run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
+runSerial('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
   assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
 );
 
@@ -8915,7 +9336,7 @@ run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평�
 
 run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
   withController('/srcdoc-and-blank-frames', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.detail, 'hidden');
 
@@ -8926,7 +9347,7 @@ run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait h
 
 run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 때 wait hidden은 성공과 함께 읽지 못한 프레임을 보고하고, 모든 프레임을 읽으면 보고하지 않는다', () =>
   withController('/real-frame-cap-hidden', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.unreadFrames?.length, 1, JSON.stringify(hidden));
     assert.ok(hidden.unreadFrames[0].endsWith('/table-frame'), JSON.stringify(hidden));
@@ -8936,13 +9357,13 @@ run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 �
 
 run('모든 자식 프레임을 읽은 상태에서 없는 문구로 wait hidden이 성공하면 unreadFrames를 보고하지 않는다', () =>
   withController('/table-iframe-host', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.deepEqual(hidden, { ok: true, detail: 'hidden' });
   }));
 
 run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
   withController('/many-blank-frames', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.detail, 'hidden');
 
@@ -9069,24 +9490,25 @@ run('스냅샷은 상한(8)을 넘긴 about:blank iframe을 visibleText에 읽�
   });
 });
 
-run('상한(8) 밖의 about:blank iframe은 확인 상한을 넘기면 확인하지 못한 개수만 visibleText에 알린다', () =>
+run('about:blank iframe은 전체 탐색 상한 안의 읽지 못한 프레임과 탐색 중단을 visibleText에 알린다', () =>
   withController('/non-empty-blank-probe-cap', async ({ ctl }) => {
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.visibleText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10, about:blank #11, about:blank #12, about:blank #13 외 27개]'), snapshot.visibleText);
-    assert.ok(snapshot.visibleText.includes('[about:blank 프레임 1개 확인 못 함]'), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]'), snapshot.visibleText);
   }));
 
-run('상한(8)과 확인 예산(32)을 넘는 srcdoc iframe은 label을 about:srcdoc으로 적고 앞 5개만 안내에 넣는다', () =>
+run('전체 탐색 상한을 넘는 srcdoc iframe은 읽지 못한 프레임과 탐색 중단을 따로 알린다', () =>
   withController('/srcdoc-frames-over-cap', async ({ ctl }) => {
-    const notice = '[읽지 못한 프레임: about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc 외 28개]';
+    const notice = '[읽지 못한 프레임: about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc 외 27개]';
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.visibleText.includes('SRC-7'), snapshot.visibleText);
     assert.ok(!snapshot.visibleText.includes('SRC-8'), snapshot.visibleText);
     assert.ok(snapshot.visibleText.includes(notice), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]'), snapshot.visibleText);
 
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
-    assert.ok(read.detail.includes(notice), read.detail);
+    assert.ok(read.detail.includes('about:srcdoc 외 28개]'), read.detail);
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
@@ -10517,3 +10939,15 @@ run('scroll { ref }가 끝에 닿지 않은 안쪽 스크롤러는 그대로 안
     assert.equal(await page.evaluate(() => window.scrollY), 500);
   }),
 );
+
+if (parallelTests.length) {
+  describe('chromium integration', { concurrency: INTEGRATION_CONCURRENCY }, () => {
+    for (const { name, scenario } of parallelTests) test(name, scenario);
+  });
+}
+
+if (serialTests.length) {
+  describe('chromium integration (serial)', { concurrency: 1 }, () => {
+    for (const { name, scenario } of serialTests) test(name, scenario);
+  });
+}

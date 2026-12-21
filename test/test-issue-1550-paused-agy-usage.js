@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { AgySession } from '../bridge/agy-session.js';
-import { devLog } from '../bridge/dev-log.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 function createMockSession(runId = 'run-1') {
   const session = new AgySession({ runId });
@@ -98,17 +98,31 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
   process.env.AGY_BRIDGE_DEV_LOG = supportPath;
   process.env.AGY_BRIDGE_DEV_RAW_LOG = rawPath;
 
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     devLog('late usage recorded', '', {
       kind: 'usage.late',
       runId: 'run-late-1',
+      requestId: 'server_uuid_99',
+      attempt: 2,
+      data: { revives: 1, private: 'not for support logs' },
       usage: { inputTokens: 12, outputTokens: 28, totalTokens: 40 },
+      usageUnit: 'per-turn',
       toConsole: false,
     });
+    await flushDevLog();
 
     const supportEntries = fs.readFileSync(supportPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(supportEntries.at(-1)?.kind, 'usage.late');
+    assert.equal(supportEntries.at(-1)?.requestId, 'server_uuid_99');
+    assert.equal(supportEntries.at(-1)?.attempt, 2);
+    assert.deepEqual(supportEntries.at(-1)?.data, { revives: 1 });
     assert.deepEqual(supportEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
+    assert.equal(supportEntries.at(-1)?.usageUnit, 'per-turn');
 
     const deadline = Date.now() + 5000;
     let rawText = '';
@@ -121,8 +135,15 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     }
     const rawEntries = rawText.split('\n').map((line) => JSON.parse(line));
     assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
+    assert.equal(rawEntries.at(-1)?.requestId, 'server_uuid_99');
+    assert.equal(rawEntries.at(-1)?.attempt, 2);
+    assert.equal(rawEntries.at(-1)?.data.revives, 1);
     assert.deepEqual(rawEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
+    assert.equal(rawEntries.at(-1)?.usageUnit, 'per-turn');
   } finally {
+    await flushDevLog();
+    setDevLogWindowsRawWriterForTests(null);
+    resetDevLog();
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -301,7 +322,9 @@ test('AgySession.ask preserves client queryId separately from server requestId f
     loop.recordLateUsage(payload.usage, payload.step, payload.queryId);
   };
 
-  session.onDiscardedUsage = (usage, runId, step, queryId) => {
+  let discardedOrigin;
+  session.onDiscardedUsage = (usage, runId, step, queryId, origin) => {
+    discardedOrigin = origin;
     client.onLateUsage({
       type: 'late_usage',
       runId,
@@ -322,6 +345,7 @@ test('AgySession.ask preserves client queryId separately from server requestId f
       goal: 'test',
     },
     ac.signal,
+    { revives: 1 },
   );
   await new Promise((r) => setTimeout(r, 0));
   ac.abort('paused');
@@ -331,6 +355,9 @@ test('AgySession.ask preserves client queryId separately from server requestId f
 
   assert.equal(forwardedPayload?.queryId, 'ws_req_42');
   assert.equal(forwardedPayload?.step, 2);
+  assert.equal(discardedOrigin?.requestId, 'server_uuid_99');
+  assert.equal(discardedOrigin?.attempt, 1);
+  assert.equal(discardedOrigin?.revives, 1);
   const unavailable = await loop.pauseAfterQuery(null, query);
   assert.equal(unavailable, '');
   assert.equal(confirmCalls, 0);

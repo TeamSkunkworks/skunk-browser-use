@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
+import { DuplicateShortcutError, SchedulerManager } from '../extension/schedule/scheduler.js';
 
 function createMemoryStorage(initial = {}) {
   const store = { ...initial };
@@ -43,7 +43,7 @@ test('sidepanel exposes shortcut edit and cancel controls wired to existing shor
   assert.match(html, /id="btnCreateShortcut"/);
 
   assert.match(js, /class="btn btn-secondary btn-sm btn-edit"/);
-  assert.match(js, /startEditShortcut\(item\)/);
+  assert.match(js, /startEditShortcut\(item, approvalEpoch\)/);
   assert.match(js, /\.\.\.\(targetShortcutId \? \{ id: targetShortcutId \} : \{\}\)/);
   assert.match(js, /btnCancelShortcut\.onclick = resetShortcutForm/);
   assert.match(js, /if \(editingShortcutId === item\.id\) resetShortcutForm\(\)/);
@@ -54,12 +54,10 @@ test('sidepanel exposes shortcut edit and cancel controls wired to existing shor
   assert.match(js, /preserveSchedule \? targetScheduleState\.closeTabsOnSuccess/);
   assert.match(js, /preserveSchedule \? targetScheduleState\.notifyOnChangeOnly/);
   assert.match(js, /preserveSchedule \? targetScheduleState\.saveOnComplete/);
-  assert.match(js, /latestConfirmRisky && latestEditingShortcut\?\.allowRisky === true/);
   assert.match(js, /toggle\.disabled = savingShortcut \|\| row\.dataset\.shortcutId === editingShortcutId/);
   assert.match(js, /if \(savingShortcut \|\| editingShortcutId === item\.id\) return;/);
   assert.match(js, /if \(savingShortcut\) return;/);
   assert.match(js, /async function openShortcutForm\([\s\S]*?if \(savingShortcut\) return;/);
-  assert.match(js, /await scheduler\.withShortcutLock\(async \(\) => \{[\s\S]*?chrome\.storage\.local\.get\('confirmRiskyActions'\)[\s\S]*?scheduler\.readShortcutsBody\(\)[\s\S]*?scheduler\.saveShortcutBody\(/);
 });
 
 test('editing an existing shortcut preserves id, createdAt, and scheduled run record links', async () => {
@@ -206,45 +204,53 @@ test('editing a shortcut to another existing command still throws DuplicateShort
   }
 });
 
-test('withShortcutLock prevents restoring allowRisky when setConfirmRiskyActions(false) runs concurrently', async () => {
-  const prevChrome = globalThis.chrome;
-  const mem = createMemoryStorage({ confirmRiskyActions: true });
-  globalThis.chrome = mem.api;
-
-  try {
-    const scheduler = new SchedulerManager();
-    const now = new Date(2026, 4, 10, 8, 0, 0, 0);
-    await scheduler.saveShortcut({
+for (const order of ['save first', 'save while off', 'save after re-enable']) {
+  test(`a pending shortcut save cannot restore a revoked approval: ${order}`, async (t) => {
+    const previous = globalThis.chrome;
+    const mem = createMemoryStorage();
+    globalThis.chrome = mem.api;
+    t.after(() => { globalThis.chrome = previous; });
+    const editingPanel = new SchedulerManager();
+    const settingsPanel = new SchedulerManager();
+    const now = new Date(2026, 4, 10, 8);
+    const [created] = await editingPanel.saveShortcut({
       command: '/risky-check',
-      title: '위험 작업 확인',
       prompt: '목표',
       allowRisky: true,
-      schedule: { enabled: false, type: 'daily', time: '09:00' },
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
     }, now);
-
-    const [created] = await scheduler.getShortcuts(now);
     assert.equal(created.allowRisky, true);
 
-    const disablePromise = scheduler.setConfirmRiskyActions(false);
-    const savePromise = scheduler.withShortcutLock(async () => {
-      const stored = await globalThis.chrome.storage.local.get('confirmRiskyActions');
-      const latestConfirmRisky = stored.confirmRiskyActions !== false;
-      const latest = (await scheduler.readShortcutsBody(now)).find((item) => item.id === created.id);
-      await scheduler.saveShortcutBody({
-        id: created.id,
-        command: created.command,
-        title: '수정된 제목',
-        prompt: created.prompt,
-        allowRisky: latestConfirmRisky && latest?.allowRisky === true,
-        schedule: created.schedule,
-      }, now);
-    });
+    const approvalEpoch = mem.store.riskyApprovalEpoch;
+    const save = () => editingPanel.saveShortcut({ ...created, title: '수정된 제목' }, now, approvalEpoch);
+    if (order === 'save first') {
+      await Promise.all([save(), settingsPanel.setConfirmRiskyActions(false)]);
+    } else if (order === 'save while off') {
+      const disable = settingsPanel.setConfirmRiskyActions(false);
+      const [updated] = await save();
+      await disable;
+      assert.equal(updated.allowRisky, undefined);
 
-    await Promise.all([disablePromise, savePromise]);
-    const [updated] = await scheduler.getShortcuts(now);
+      const [attempted] = await editingPanel.saveShortcut(created, now, mem.store.riskyApprovalEpoch);
+      assert.equal(attempted.allowRisky, undefined);
+      await save();
+    } else {
+      await Promise.all([
+        settingsPanel.setConfirmRiskyActions(false),
+        settingsPanel.setConfirmRiskyActions(true),
+        save(),
+      ]);
+    }
+    await settingsPanel.setConfirmRiskyActions(true);
+
+    const [updated] = await editingPanel.getShortcuts(now);
     assert.equal(updated.title, '수정된 제목');
+    assert.equal(updated.schedule.enabled, true);
     assert.equal(updated.allowRisky, undefined);
-  } finally {
-    globalThis.chrome = prevChrome;
-  }
-});
+
+    const [reviewed] = await editingPanel.saveShortcut({
+      ...updated, allowRisky: true,
+    }, now, mem.store.riskyApprovalEpoch);
+    assert.equal(reviewed.allowRisky, true);
+  });
+}

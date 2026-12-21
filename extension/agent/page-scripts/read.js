@@ -1,6 +1,6 @@
-import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../dom-snapshot.js';
-import { createInteractionScope } from '../interaction-scope.js';
-import { ignoreErrorSource } from '../ignore-error.js';
+import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../snapshot/dom-snapshot.js';
+import { createInteractionScope } from '../snapshot/interaction-scope.js';
+import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
 import { elementShownSource, findRefSource, refOfSource, sanitizeRef } from './shared.js';
 export function buildFindScript(query, storedSecretValues = []) {
@@ -300,16 +300,99 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
       const needsTraversal = tag === 'DETAILS' || Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.tagName === 'DETAILS' || node.shadowRoot || isSensitiveValueControl(node));
-      function shadowAwareText(node, parentShown = true) {
-        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
-        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
-        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
-        const style = getComputedStyle(node);
-        if (hiddenStyle(style) || style.opacity === '0') return '';
-        const shown = style.visibility === 'visible';
-        if (node.tagName === 'BR') return shown ? '\\n' : '';
-        const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
-        return (block ? '\\n' : '') + Array.from(visibleChildNodesOf(node), (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
+      function cellText(node, shown, style) {
+        let text = '';
+        collectText(node, shown, (part) => { text += part; }, (row) => { text += ' ' + row + ' '; }, style);
+        return text.replace(/\\s+/g, ' ').trim();
+      }
+      function collectText(node, shown, append, appendRow, computedStyle, appendCell, flushCells) {
+        if (node.nodeType === 3) {
+          if (shown) append(node.textContent || '');
+          return;
+        }
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return;
+        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return;
+        const style = computedStyle || getComputedStyle(node);
+        if (hiddenStyle(style) || style.opacity === '0') return;
+        const visible = style.visibility === 'visible';
+        if (node.tagName === 'BR') {
+          if (visible) append('\\n');
+          return;
+        }
+        const children = visibleChildNodesOf(node);
+        if (style.display === 'table-row' && style.visibility !== 'collapse') {
+          const cells = [];
+          const collectRowCells = (nodes) => {
+            for (const child of nodes) {
+              if (child.nodeType !== 1) continue;
+              const childStyle = getComputedStyle(child);
+              if (childStyle.display === 'table-cell') {
+                cells.push(cellText(child, visible, childStyle));
+              } else if (childStyle.display === 'contents' && !hiddenStyle(childStyle) && childStyle.opacity !== '0') {
+                collectRowCells(visibleChildNodesOf(child));
+              }
+            }
+          };
+          collectRowCells(children);
+          if (cells.length) {
+            appendRow(cells.join('\\t'));
+            return;
+          }
+        }
+        const block = visible && !['inline', 'contents', 'inline-block', 'table-cell'].includes(style.display);
+        if (block) {
+          flushCells?.();
+          append('\\n');
+        }
+        for (const child of children) {
+          const childStyle = child.nodeType === 1 ? getComputedStyle(child) : undefined;
+          if (appendCell && childStyle?.display === 'table-cell') {
+            appendCell(cellText(child, visible, childStyle));
+            continue;
+          }
+          collectText(child, visible, append, appendRow, childStyle, appendCell, flushCells);
+        }
+        if (block) {
+          flushCells?.();
+          append('\\n');
+        }
+      }
+      function shadowAwareText() {
+        const lines = [];
+        let text = '';
+        let cells = null;
+        const flushCells = () => {
+          if (!cells) return;
+          lines.push(cells.join('\\t'));
+          cells = null;
+        };
+        const flush = () => {
+          for (const line of text.split('\\n')) {
+            const normalized = line.replace(/[^\\S\\t]+/g, ' ').replace(/^ +| +$/g, '');
+            if (normalized.trim()) {
+              flushCells();
+              lines.push(normalized);
+            }
+          }
+          text = '';
+        };
+        const appendText = (part) => {
+          if (cells && part.trim()) flushCells();
+          text += part;
+        };
+        const appendRow = (row) => {
+          flush();
+          flushCells();
+          lines.push(row);
+        };
+        const appendCell = (cell) => {
+          flush();
+          (cells ??= []).push(cell);
+        };
+        collectText(el, true, appendText, appendRow, undefined, appendCell, flushCells);
+        flush();
+        flushCells();
+        return lines.join('\\n');
       }
       function selectText(selectEl, keepRaw = false) {
         if (!selectEl.selectedOptions) {
@@ -337,7 +420,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         : nativeFieldValue
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
-            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
+            ? shadowAwareText()
             : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };
@@ -359,14 +442,30 @@ export function buildExtractTableScript(ref, options = {}) {
   const cellCap = clampInt(options.maxCellChars, 1, 20000, 20000);
   const rowCap = clampInt(options.maxRows, 1, 1000, 1000);
   const pageBudget = clampInt(options.maxLength, 200, 20000, 8000);
-  const locate = ref
+  const locateRef = ref
     ? `${findRefSource(cleanRef)}
       const hit = findRef();
       if (!hit) return { ok: false, reason: 'not_found' };
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
-      if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
+      if (!el) return { ok: false, reason: 'no_table' };
+      const tableDoc = el.ownerDocument;`
+    : 'const tableDoc = document;';
+  const locate = ref
+    ? `if (!tableEligible(el)) return { ok: false, reason: 'no_table' };
+      for (let doc = tableDoc; doc.defaultView?.frameElement;) {
+        const host = doc.defaultView.frameElement;
+        doc = host.ownerDocument;
+        const hostStyle = styleFor(doc);
+        if (!reachableNode(doc, host, hostStyle) || hostStyle(host).visibility === 'hidden') {
+          return { ok: false, reason: 'no_table' };
+        }
+        const modals = activeModalsIn(doc, hostStyle);
+        if (modals.length && !modals.some((modal) => insideNode(host, modal))) {
+          return { ok: false, reason: 'no_table' };
+        }
+      }
       const source = 'ref ${cleanRef}';`
-    : `const el = collectTables(document).find(pickable) || null;
+    : `const el = collectTables(tableDoc).find(pickable) || null;
       if (!el) return { ok: false, reason: 'no_table', hasActiveModal: activeModals.length > 0 };
       const source = 'page';`;
   return `(() => {
@@ -382,13 +481,14 @@ export function buildExtractTableScript(ref, options = {}) {
     ${pageModalHelpersSource()}
     ${textHelpersSource()}
     ${stripPrivateUse.toString()}
-    const styleOf = styleFor(document);
-    const activeModals = activeModalsIn(document, styleOf);
+    ${locateRef}
+    const styleOf = styleFor(tableDoc);
+    const activeModals = activeModalsIn(tableDoc, styleOf);
     const isPresentational = (node) => ['presentation', 'none'].includes(node.getAttribute('role'));
     const isHiddenNode = (node) => hiddenStyle(styleOf(node)) || (typeof node.checkVisibility === 'function' && !node.checkVisibility());
     const tableEligible = (node) => {
       if (isPresentational(node) || isHiddenNode(node) || styleOf(node).visibility === 'hidden') return false;
-      if (!reachableNode(document, node, styleOf)) return false;
+      if (!reachableNode(tableDoc, node, styleOf)) return false;
       return activeModals.length === 0 || activeModals.some((modal) => insideNode(node, modal));
     };
     const isTableElement = (node) => node.tagName === 'TABLE' || /^(table|grid|treegrid)$/.test(node.getAttribute?.('role') || '');
@@ -412,13 +512,13 @@ export function buildExtractTableScript(ref, options = {}) {
     let cacheBodySnaps = null;
     let cachePlacements = 0;
     try {
-      if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && document.documentElement) {
+      if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && tableDoc.documentElement) {
         const cacheStoreKey = Symbol.for('agy.extractTableCache');
         cacheStore = window[cacheStoreKey] || (window[cacheStoreKey] = { byTable: new WeakMap() });
         cacheHeaderSnaps = [];
         cacheBodySnaps = [];
         const existingCache = cacheStore.byTable.get(el);
-        if (existingCache && !existingCache.dirty && existingCache.doc === document && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
+        if (existingCache && !existingCache.dirty && existingCache.doc === tableDoc && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
       }
     } catch (e) { cacheStore = null; cacheHit = null; cacheHeaderSnaps = null; cacheBodySnaps = null; }
     let columnsBounded = false;
@@ -547,9 +647,9 @@ export function buildExtractTableScript(ref, options = {}) {
         });
         entry.observer = observer;
         const observeOptions = { subtree: true, childList: true, attributes: true, characterData: true };
-        observer.observe(document.documentElement, observeOptions);
+        observer.observe(tableDoc.documentElement, observeOptions);
         const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
-        if (rootNode && rootNode !== document) observer.observe(rootNode, observeOptions);
+        if (rootNode && rootNode !== tableDoc) observer.observe(rootNode, observeOptions);
         for (const shadowRoot of shadowRootsInside(el)) observer.observe(shadowRoot, observeOptions);
         cacheStore.byTable.set(el, entry);
         armCacheExpiry(entry);
@@ -704,7 +804,14 @@ export function buildExtractTableScript(ref, options = {}) {
         digest: cacheHit.digest,
       });
     }
+    let groupEnd = 0;
     visible.forEach((row, r) => {
+      if (r >= groupEnd) {
+        const group = rowGroupOf(row);
+        groupEnd = r + 1;
+        while (groupEnd < visible.length && rowGroupOf(visible[groupEnd]) === group) groupEnd += 1;
+      }
+      const groupRemaining = Math.max(1, groupEnd - r);
       const cells = cellsOf(row).filter((cell) => !hiddenStyle(styleOf(cell)));
       const isHeader = cells.length > 0 && cells.every(isHeaderCell);
       const asHeader = headerOpen && isHeader;
@@ -727,14 +834,8 @@ export function buildExtractTableScript(ref, options = {}) {
         }
         let rawColSpan = spanCount(cell, 'colSpan', 'aria-colspan');
         let rawRowSpan = spanCount(cell, 'rowSpan', 'aria-rowspan');
-        if (rawRowSpan === 0) {
-          const group = rowGroupOf(row);
-          let end = r + 1;
-          while (end < visible.length && rowGroupOf(visible[end]) === group) end += 1;
-          rawRowSpan = Math.max(1, end - r);
-        }
         const colSpan = Math.min(rawColSpan, MAX_COLUMNS - col);
-        const rowSpan = Math.min(rawRowSpan, visible.length - r);
+        const rowSpan = rawRowSpan === 0 ? groupRemaining : Math.min(rawRowSpan, groupRemaining);
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
         const keyed = cellText(cell, true);
@@ -800,7 +901,7 @@ export function buildExtractTableScript(ref, options = {}) {
     const digest = (hash >>> 0).toString(16).padStart(8, '0');
     const hasRowIndices = indices.some((index) => index != null);
     rememberTableCache({
-      doc: document,
+      doc: tableDoc,
       cellCap: MAX_CELL_CHARS,
       dirty: false,
       observer: null,

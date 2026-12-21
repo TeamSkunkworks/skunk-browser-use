@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CliSession } from '../bridge/agent-backends.js';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/agy-session.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/backends/agy-session.js';
 import { estimatedModelTurns, summarize } from '../scripts/summarize-dev-log.js';
 
 function cliSession(request) {
@@ -62,7 +62,7 @@ test('a paused CLI turn counts once after the prompt is committed and not before
     assert.equal(committed.session.turns, 0);
     assert.equal(committed.session.introduced, true);
     assert.equal(committed.session.dead, false);
-    assert.equal(shouldReanchor(committed.session, page), true);
+    assert.equal(shouldReanchor(committed.session, page), false);
   } finally {
     await committed.session.close();
   }

@@ -51,7 +51,7 @@ function makeNode({ tagName = 'INPUT', attrs = {}, parentElement = null, type = 
   return { node, doc };
 }
 
-function runScript(script, { doc, node }) {
+function runScript(script, { doc }) {
   const fn = new Function(
     'document',
     'window',

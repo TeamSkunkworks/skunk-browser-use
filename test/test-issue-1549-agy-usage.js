@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgySession, addUsage, normalizeUsage } from '../bridge/agy-session.js';
+import { AgySession, addUsage, normalizeUsage } from '../bridge/backends/agy-session.js';
 
 const DETAIL_KEYS = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens'];
 
@@ -84,6 +84,7 @@ test('a reported total is kept and unreported details are not summed as a comple
     outputTokens: 2,
     thinkingTokens: 1,
     cacheReadTokens: 0,
+    minimumTotalTokens: 13,
     incomplete: true,
   });
 });

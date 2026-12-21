@@ -4,30 +4,8 @@ on:
   schedule:
     - cron: '23 4 * * 1'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'bridge/**'
-      - 'extension/**'
-      - 'scripts/**'
-      - 'test/**'
-      - 'eslint.config.js'
-      - 'eslint-suppressions.json'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
-    paths:
-      - 'bridge/**'
-      - 'extension/**'
-      - 'scripts/**'
-      - 'test/**'
-      - 'eslint.config.js'
-      - 'eslint-suppressions.json'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
@@ -37,9 +15,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  lint:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: free-tier-amd-2
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=false
+          docs=false
+          merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              bridge/*|extension/*|scripts/*|test/*|eslint.config.js|eslint-suppressions.json|package.json|package-lock.json|.github/workflows/ci.yml)
+                code=true
+                ;;
+              *)
+                docs=true
+                ;;
+            esac
+          done < <(git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA")
+          {
+            echo "code=$code"
+            echo "docs=$docs"
+          } >> "$GITHUB_OUTPUT"
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: free-tier-amd-2
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -51,10 +68,69 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: 'npm'
+
+      - name: Check markdown links and fences
+        run: node scripts/check-docs.js
+
+      - name: Check docs workflow contracts
+        run: node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js
+
+  security:
+    if: github.event_name == 'pull_request'
+    runs-on: free-tier-amd-2
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan for leaked secrets
+        id: trufflehog
+        continue-on-error: true
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
+          version: 3.100.1
+          extra_args: --results=verified,unknown
+
+      - name: Scan dependencies with OSV-Scanner
+        id: osv-scanner
+        if: ${{ !cancelled() }}
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            ./
+
+      - name: Verify security scans
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.trufflehog.outcome }}" != "success" ] || [ "${{ steps.osv-scanner.outcome }}" != "success" ]; then
+            echo "Security scan failed (trufflehog=${{ steps.trufflehog.outcome }}, osv-scanner=${{ steps.osv-scanner.outcome }})" >&2
+            exit 1
+          fi
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: free-tier-amd-2
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Audit production dependencies
         run: npm audit --omit=dev
@@ -63,24 +139,29 @@ jobs:
         continue-on-error: true
         run: npm audit
 
-      - name: Lint JavaScript
-        run: npm run lint
-
-      - name: Verify lint suppressions are not stale
+      - name: Lint JavaScript and verify suppressions
+        env:
+          REPO_ID: ${{ github.repository_id }}
         run: |
-          npx eslint --prune-suppressions bridge extension scripts test
+          mkdir -p "$HOME/.cache"
+          npm run lint -- --prune-suppressions --cache --cache-location "$HOME/.cache/eslint-${REPO_ID}" --cache-strategy content
           git diff --exit-code eslint-suppressions.json
 
-      - name: Verify lint regression
-        run: node --test test/test-lint.js
+      - name: Verify lint and coverage reporting
+        run: node --test test/test-lint.js test/test-coverage-report.js
 
       - name: Verify test files are registered in CI
         run: node scripts/check-test-registry.js
 
   test:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: free-tier-amd-2
+    timeout-minutes: 60
+    outputs:
+      coverage-line: ${{ steps.unit-tests.outputs.line }}
+      coverage-branch: ${{ steps.unit-tests.outputs.branch }}
+      coverage-function: ${{ steps.unit-tests.outputs.function }}
     strategy:
       fail-fast: false
       matrix:
@@ -96,36 +177,55 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Get Playwright version
+      - name: Prepare Playwright Chromium
         id: playwright
-        run: node -p "'version=' + require('playwright/package.json').version" >> "$GITHUB_OUTPUT"
+        run: |
+          node --input-type=commonjs - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { chromium } = require('playwright');
+          const pwPkg = require.resolve('playwright/package.json');
+          const version = require(pwPkg).version;
+          const exe = chromium.executablePath();
+          const chromDir = path.dirname(path.dirname(exe));
+          const cacheDir = path.dirname(chromDir);
+          let ready = false;
+          try {
+            const coreDir = path.dirname(require.resolve('playwright-core/package.json', { paths: [path.dirname(pwPkg)] }));
+            const browsers = JSON.parse(fs.readFileSync(path.join(coreDir, 'browsers.json'), 'utf8')).browsers;
+            const shellRev = browsers.find((b) => b.name === 'chromium-headless-shell')?.revision;
+            ready = fs.existsSync(exe)
+              && fs.existsSync(path.join(chromDir, 'INSTALLATION_COMPLETE'))
+              && Boolean(shellRev)
+              && fs.existsSync(path.join(cacheDir, 'chromium_headless_shell-' + shellRev, 'INSTALLATION_COMPLETE'));
+          } catch {}
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nchrome-path=${exe}\nready=${ready}\n`);
+          EOF
 
-      - name: Restore Playwright Chromium cache
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-
-      - name: Install Playwright system dependencies
-        run: sudo env "PATH=$PATH" npx playwright install-deps chromium
+      - name: Check preinstalled Playwright system dependencies
+        run: |
+          if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
+            echo "::error::Chromium system dependencies must be preinstalled on the self-hosted Linux runner by its administrator."
+            exit 1
+          fi
 
       - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install chromium
+        if: steps.playwright.outputs.ready != 'true'
+        run: node ./node_modules/playwright/cli.js install chromium
 
-      - name: Run tests
+      - name: Run tests with coverage
         id: unit-tests
         continue-on-error: true
+        env:
+          CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
           set -o pipefail
           mkdir -p "${{ runner.temp }}/test-logs"
-          CHROME_PATH="$(node -p "require('playwright').chromium.executablePath()")" npm test 2>&1 | tee "${{ runner.temp }}/test-logs/unit-tests.log"
+          npm run test:coverage 2>&1 | tee "${{ runner.temp }}/test-logs/unit-tests.log"
 
       - name: Run Chromium integration tests
         id: chromium-tests
@@ -152,10 +252,72 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  coverage-comment:
+    needs: test
+    if: >-
+      !cancelled() &&
+      needs.test.outputs.coverage-line != '' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post or update unit test coverage
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          COVERAGE_LINE: ${{ needs.test.outputs.coverage-line }}
+          COVERAGE_BRANCH: ${{ needs.test.outputs.coverage-branch }}
+          COVERAGE_FUNCTION: ${{ needs.test.outputs.coverage-function }}
+        with:
+          script: |
+            const marker = '<!-- coverage-report -->';
+            const values = [process.env.COVERAGE_LINE, process.env.COVERAGE_BRANCH, process.env.COVERAGE_FUNCTION];
+            const percentage = /^(?:100\.00|[0-9]{1,2}\.[0-9]{2})$/;
+            if (!values.every(value => percentage.test(value))) {
+              throw new Error('Invalid coverage percentages');
+            }
+
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            if (existing?.body.includes(`<!-- coverage-run: ${context.runId} -->`)) return;
+
+            const previous = existing?.body.match(/<!-- coverage-totals: ([\d.]+) ([\d.]+) ([\d.]+) -->/)?.slice(1);
+            const hasPrevious = previous?.every(value => percentage.test(value));
+            const rows = ['Line', 'Branch', 'Function'].map((metric, index) => {
+              const value = values[index];
+              if (!hasPrevious) return `| ${metric} | ${value}% |`;
+              const delta = Math.round((Number(value) - Number(previous[index])) * 100) / 100;
+              return `| ${metric} | ${value}% | ${delta > 0 ? '+' : ''}${delta.toFixed(2)} pp |`;
+            });
+            const body = [
+              marker,
+              `<!-- coverage-run: ${context.runId} -->`,
+              `<!-- coverage-totals: ${values.join(' ')} -->`,
+              '### Unit test coverage',
+              '',
+              hasPrevious ? '| Metric | Coverage | vs. previous report |' : '| Metric | Coverage |',
+              hasPrevious ? '| --- | ---: | ---: |' : '| --- | ---: |',
+              ...rows,
+              '',
+              `[Per-file coverage in the workflow summary](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`,
+            ].join('\n');
+
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
+
   test-windows:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: windows-latest
-    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,36 +328,49 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Get Playwright version
+      - name: Prepare Playwright Chromium
         id: playwright
         run: |
-          node -p "'version=' + require('playwright/package.json').version" >> $env:GITHUB_OUTPUT
-          "cache-path=$(Join-Path $env:LOCALAPPDATA 'ms-playwright')" >> $env:GITHUB_OUTPUT
-
-      - name: Restore Playwright Chromium cache
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.playwright.outputs.cache-path }}
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          @'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { chromium } = require('playwright');
+          const pwPkg = require.resolve('playwright/package.json');
+          const exe = chromium.executablePath();
+          const chromDir = path.dirname(path.dirname(exe));
+          const cacheDir = path.dirname(chromDir);
+          let ready = false;
+          try {
+            const coreDir = path.dirname(require.resolve('playwright-core/package.json', { paths: [path.dirname(pwPkg)] }));
+            const browsers = JSON.parse(fs.readFileSync(path.join(coreDir, 'browsers.json'), 'utf8')).browsers;
+            const shellRev = browsers.find((b) => b.name === 'chromium-headless-shell')?.revision;
+            ready = fs.existsSync(exe)
+              && fs.existsSync(path.join(chromDir, 'INSTALLATION_COMPLETE'))
+              && Boolean(shellRev)
+              && fs.existsSync(path.join(cacheDir, 'chromium_headless_shell-' + shellRev, 'INSTALLATION_COMPLETE'));
+          } catch {}
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `chrome-path=${exe}\nready=${ready}\n`);
+          '@ | node --input-type=commonjs -
+          exit $LASTEXITCODE
 
       - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install chromium
+        if: steps.playwright.outputs.ready != 'true'
+        run: node ./node_modules/playwright/cli.js install chromium
 
       - name: Run tests
         id: unit-tests
         continue-on-error: true
+        env:
+          CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          $env:CHROME_PATH = node -p "require('playwright').chromium.executablePath()"
-          npm test 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
+          $testArgs = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.test -split ' ' | Where-Object { $_ -ne 'node' -and $_ -notlike '--test-concurrency=*' }
+          node --test-concurrency=1 @testArgs 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
           exit $LASTEXITCODE
 
       - name: Run Chromium integration tests
@@ -204,7 +379,8 @@ jobs:
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          npm run test:chromium 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
+          $testArgs = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.'test:chromium' -split ' ' | Where-Object { $_ -ne 'node' -and $_ -notlike '--test-concurrency=*' }
+          node --test-concurrency=1 @testArgs 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
           exit $LASTEXITCODE
 
       - name: Verify test suites
@@ -225,7 +401,9 @@ jobs:
           if-no-files-found: ignore
 
   chromium-125:
-    runs-on: ubuntu-24.04
+    needs: changes
+    if: !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
+    runs-on: free-tier-amd-2
     timeout-minutes: 20
     steps:
       - name: Checkout repository

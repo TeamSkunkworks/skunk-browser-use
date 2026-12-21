@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { createStatusVerifier } from '../extension/status-verifier.js';
-import { setLocale, t } from '../extension/i18n.js';
+import { runConnectionDiagnostics } from '../extension/connection/connection-diagnostics.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { chooseBridgeTokenFile } from '../extension/connection/bridge-token-file.js';
+import { createStatusVerifier } from '../extension/connection/status-verifier.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
-import { summarizeThread } from '../extension/run-history.js';
+import { summarizeThread } from '../extension/history/run-history.js';
 import { extensionRevision, MESSAGE_CONTRACT_ID } from '../extension/build-identity.js';
 
 const LOCAL_TOKEN = 'local-token-value';
@@ -158,24 +159,25 @@ test('only an authentication failure for the selected CLI clears readiness and s
   socket.onopen();
   await connected;
   const receive = (msg) => socket.onmessage({ data: JSON.stringify(msg) });
-  const ready = () => receive({ type: 'status_result', id: socket.request.id, ...readyStatus({ backend: 'claude' }) });
-  const initial = verifier.verify({ backend: 'claude' });
+  const ready = () => receive({ type: 'status_result', id: socket.request.id, ...readyStatus({ backend: 'agy' }) });
+  const initial = verifier.verify({ backend: 'agy' });
   ready();
   await initial;
   const failure = { type: 'action_result', id: 'query', success: false };
-  receive(failure);
+  receive({ ...failure, error: 'No JSON object found in response: Please sign in to the website' });
   receive({ ...failure, authFailedBackend: 'codex' });
+  assert.equal(status.loggedIn, true);
   assert.deepEqual(states, ['ready']);
 
-  const pending = verifier.verify({ backend: 'claude' });
-  receive({ ...failure, authFailedBackend: 'claude' });
+  const pending = verifier.verify({ backend: 'agy' });
+  receive({ ...failure, authFailedBackend: 'agy' });
   ready();
   await pending;
   assert.equal(client.isConnected, true);
   assert.equal(status.loggedIn, false);
   assert.deepEqual(states, ['ready', 'notLoggedIn']);
 
-  const retry = verifier.verify({ backend: 'claude', force: true });
+  const retry = verifier.verify({ backend: 'agy', force: true });
   ready();
   await retry;
   assert.equal(status.loggedIn, true);
@@ -346,10 +348,10 @@ test('marks the token as a mismatch when the served token differs from the clien
   assert.ok(rows.token.guidance);
 });
 
-for (const [name, fetchBridgeToken, state] of [
-  ['unreadable response', async () => { throw new TypeError('Failed to fetch'); }, 'skip'],
-  ['missing response', async () => null, 'skip'],
-  ['denied request', async () => ({ denied: true }), 'fail'],
+for (const [name, fetchBridgeToken, state, value, guidance] of [
+  ['unreadable response', async () => { throw new TypeError('Failed to fetch'); }, 'skip', 'diag.token.unknown'],
+  ['missing response', async () => null, 'skip', 'diag.token.unknown'],
+  ['denied request', async () => ({ denied: true }), 'fail', 'diag.token.denied', 'diag.token.guidance'],
 ]) {
   test(`shows both connection checks for a ${name} without claiming a token mismatch`, async () => {
     const rows = byKey(await run({
@@ -362,7 +364,47 @@ for (const [name, fetchBridgeToken, state] of [
     assert.ok(rows.bridge.guidance.includes(EXTENSION_ID));
     assert.match(rows.bridge.guidance, /AGY_EXTENSION_ID/);
     assert.equal(rows.token.state, state);
-    assert.notEqual(rows.token.value, t('diag.token.mismatch'));
+    assert.equal(rows.token.value, t(value));
+    assert.equal(rows.token.guidance, guidance ? t(guidance) : '');
+  });
+}
+
+for (const event of ['onerror', 'onabort']) {
+  test(`saving a bridge token file rejects and closes the database on ${event}`, async (context) => {
+    const error = new DOMException('Could not save the token file handle', 'QuotaExceededError');
+    const close = context.mock.fn();
+    const transaction = {
+      error: event === 'onabort' ? error : null,
+      objectStore: () => ({
+        put: () => {
+          queueMicrotask(() => transaction[event]?.());
+          return { error };
+        },
+      }),
+    };
+    const globals = {
+      showOpenFilePicker: async () => [{
+        getFile: async () => ({ size: 52, text: async () => `agy-${'a'.repeat(48)}` }),
+      }],
+      indexedDB: {
+        open() {
+          const request = { result: { transaction: () => transaction, close } };
+          queueMicrotask(() => request.onsuccess());
+          return request;
+        },
+      },
+    };
+    for (const [key, value] of Object.entries(globals)) {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+      context.after(() => {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      });
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    }
+
+    await assert.rejects(chooseBridgeTokenFile(), (reason) => reason === error);
+    assert.equal(close.mock.callCount(), 1);
   });
 }
 
@@ -414,7 +456,7 @@ for (const newerCheck of [false, true]) {
       ...(newerCheck ? [{ type: 'check_status', force: false }] : []),
     ]);
     const rows = byKey(await result);
-    assert.deepEqual(states, [newerCheck ? 'ready' : 'error']);
+    assert.deepEqual(states, [newerCheck ? 'ready' : 'checkTimeout']);
     for (const key of ['agyPath', 'agyLogin']) {
       assert.equal(rows[key].state, 'fail');
       assert.equal(rows[key].value, t('conn.statusResponseTimeout'));
@@ -525,6 +567,33 @@ test('compares the budget against the last turn of the latest manual run, not th
   assert.equal(rows.budget.state, 'ok');
   assert.equal(rows.budget.value, t('diag.budget.used', { used: formatTokenCount(4000), budget: formatTokenCount(10000) }));
   assert.ok(rows.usage.value.includes(formatTokenCount(25000)));
+});
+
+test('distinguishes a minimum thread sum from the last turn budget and retains confirmed warnings', async () => {
+  const turn = (totalTokens, partial) => ({
+    outcome: 'done',
+    metrics: { totals: { totalTokens, tokenReports: 1, tokenTotalReports: 1, steps: partial ? 2 : 1 } },
+  });
+  const diagnose = async (...turns) => byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [summarizeThread({ turns })] }),
+  }));
+  const exactLast = await diagnose(turn(1051, true), turn(4000, false));
+  assert.equal(exactLast.usage.value, '전체 최소 5,051 토큰 · 성공');
+  assert.equal(exactLast.budget.state, 'ok');
+  assert.equal(exactLast.budget.value, t('diag.budget.used', { used: '4.0k', budget: '10k' }));
+
+  for (const [used, label, state, guidance] of [
+    [0, '0', 'skip', 'diag.budget.partialGuidance'],
+    [7999, '7,999', 'skip', 'diag.budget.partialGuidance'],
+    [8000, '8,000', 'warn', 'diag.budget.nearGuidance'],
+    [10000, '10,000', 'warn', 'diag.budget.atLimitGuidance'],
+  ]) {
+    const { budget } = await diagnose(turn(200, false), turn(used, true));
+    assert.equal(budget.state, state);
+    assert.equal(budget.value, `최근 수동 실행 마지막 턴 최소 ${label} / 현재 예산 10k 토큰`);
+    assert.equal(budget.guidance, t(guidance));
+  }
 });
 
 test('skips the budget when the latest manual run has no last-turn tokens', async () => {

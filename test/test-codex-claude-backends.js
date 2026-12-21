@@ -6,13 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/agent-process.js';
-import { claudeBackend } from '../bridge/claude-backend.js';
-import { codexBackend } from '../bridge/codex-backend.js';
-import { cleanupError, cliGroupCleanup, spawnCliProcess } from '../bridge/cli-process-group.js';
-import { CliSession } from '../bridge/agent-backends.js';
-import { extractAndValidateAction, strictActionSchemaFor, strictPlanSchema } from '../bridge/agy-client.js';
-import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
+import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
+import { claudeBackend } from '../bridge/backends/claude-backend.js';
+import { codexBackend } from '../bridge/backends/codex-backend.js';
+import { cleanupError, cliGroupCleanup, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { extractAndValidateAction, strictActionSchemaFor, strictPlanSchema } from '../bridge/backends/agy-client.js';
+import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
 
 const THREAD_ID = '019b3308-6e30-7a75-b489-287a5c045ef5';
 const SESSION_ID = '781f9ead-63ab-49af-b493-a5b358e3448a';
@@ -289,11 +289,12 @@ test('Codex status requires --output-schema on both new and resumed exec help', 
   const execMissing = fakeCli([
     { stderr: 'Logged in using ChatGPT\n' },
     withoutSchema,
+    codexResumeHelp,
   ]);
   const status = await codexBackend.checkStatus({ cli: execMissing });
   assert.equal(status.reason, 'incompatible');
   assert.match(status.error, /--output-schema/);
-  assert.equal(execMissing.calls.length, 2);
+  assert.equal(execMissing.calls.length, 3);
 });
 
 test('Codex and Claude preserve input usage and report confirmed uncached input separately', async () => {
@@ -439,6 +440,38 @@ test('Codex maps stream auth errors and counts the full snapshot when there is n
   await assert.rejects(transport.request('Second'), { code: 'notLoggedIn' });
   assert.deepEqual((await transport.request('Third')).usage, { inputTokens: 150, totalInputTokens: 150, outputTokens: 30, totalTokens: 180 });
   assert.equal((await transport.request('Fourth')).usage, undefined);
+});
+
+test('Codex keeps the cumulative baseline across an unreported turn and marks the recovered increase as a minimum', async () => {
+  const cli = fakeCli([
+    codexTurn('First', {
+      input_tokens: 100, cached_input_tokens: 24, cache_write_input_tokens: 30, output_tokens: 30, reasoning_output_tokens: 4,
+    }),
+    codexTurn('Second'),
+    codexTurn('Third', {
+      input_tokens: 250, cached_input_tokens: 85, cache_write_input_tokens: 50, output_tokens: 50, reasoning_output_tokens: 9,
+    }),
+    codexTurn('Fourth', {
+      input_tokens: 300, cached_input_tokens: 100, cache_write_input_tokens: 60, output_tokens: 65, reasoning_output_tokens: 12,
+    }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  assert.deepEqual((await transport.request('First')).usage, {
+    inputTokens: 100, uncachedInputTokens: 46, outputTokens: 30, thinkingTokens: 4,
+    cacheReadTokens: 24, cacheWriteTokens: 30, totalInputTokens: 100, totalTokens: 130,
+  });
+  assert.equal((await transport.request('Second')).usage, undefined);
+  assert.deepEqual((await transport.request('Third')).usage, {
+    inputTokens: 150, uncachedInputTokens: 69, outputTokens: 20, thinkingTokens: 5,
+    cacheReadTokens: 61, cacheWriteTokens: 20, totalInputTokens: 150, totalTokens: 170,
+    minimumTotalTokens: 170, incomplete: true,
+  });
+  assert.deepEqual((await transport.request('Fourth')).usage, {
+    inputTokens: 50, uncachedInputTokens: 25, outputTokens: 15, thinkingTokens: 3,
+    cacheReadTokens: 15, cacheWriteTokens: 10, totalInputTokens: 50, totalTokens: 65,
+  });
+  assert.equal(valueAfter(cli.calls[2].args, 'resume'), THREAD_ID);
+  await transport.close();
 });
 
 test('Codex displays completed warning items and resumes the successful thread', async (t) => {
@@ -633,21 +666,70 @@ test('Claude captures the session at init, accepts at the first model output, an
   await streamSession.close();
 });
 
-test('Codex discards the resumed action if the paused thread has no usable usage snapshot', async () => {
+test('Codex validates resumed actions independently of usage after a pause', async (t) => {
+  const reported = { input_tokens: 100, output_tokens: 20 };
+  const action = '{"action":"snapshot"}';
+  const wrongThread = codexTurn(action);
+  wrongThread.events[0].thread_id = SESSION_ID;
+  const cases = [
+    ['reported', codexTurn(action, reported), 120],
+    ['partial', codexTurn(action, { input_tokens: 100 }), null],
+    ['unreported', codexTurn(action), null],
+    ['wrong thread', wrongThread, /expected thread ID/],
+    ['invalid action', codexTurn('{"action":"unknown"}'), /Failed to get valid action/],
+  ];
+  for (const [name, reply, expected] of cases) {
+    await t.test(name, { timeout: 5000 }, async (t) => {
+      const started = Promise.withResolvers();
+      const cli = fakeCli([
+        { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve },
+        reply, reply, reply,
+      ]);
+      const session = new CliSession({ backend: 'codex', scope: 'local-read', goal: 'Inspect the page' }, codexBackend, cli);
+      t.after(() => session.close());
+      await session.start();
+      const page = { url: 'https://example.test/', history: [], step: 1 };
+      const controller = new AbortController();
+      const paused = assert.rejects(session.ask(page, controller.signal), { code: 'PAUSED' });
+      await started.promise;
+      controller.abort(PAUSE_ABORT_REASON);
+      await paused;
+      const resumed = session.ask({ ...page, step: 2, remainingTokenBudget: 200 });
+      if (expected instanceof RegExp) {
+        await assert.rejects(resumed, expected);
+      } else {
+        const result = await resumed;
+        assert.equal(result.action.action, 'snapshot');
+        assert.equal(result.usage?.totalTokens ?? null, expected);
+      }
+      assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+    });
+  }
+});
+
+test('Codex does not charge cumulative usage spanning a cancelled turn to a resumed action', { timeout: 5000 }, async (t) => {
   const started = Promise.withResolvers();
   const cli = fakeCli([
-    { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve },
-    codexTurn('{"action":"click","ref":2}', { input_tokens: 100 }),
+    codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+    { events: codexTurn('Cancelled').events.slice(0, 2), onStarted: started.resolve },
+    codexTurn('Resumed'),
+    codexTurn('New baseline', { input_tokens: 150, output_tokens: 30 }),
+    codexTurn('Metered again', { input_tokens: 170, output_tokens: 35 }),
   ]);
   const transport = codexBackend.createTransport({ cli, cwd });
+  t.after(() => transport.close());
+  assert.equal((await transport.request('First')).usage.totalTokens, 60);
   const controller = new AbortController();
-  const paused = assert.rejects(transport.request('First', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON);
+  const paused = assert.rejects(transport.request('Pause', { signal: controller.signal }), PAUSE_ABORT_REASON);
   await started.promise;
   controller.abort(PAUSE_ABORT_REASON);
   await paused;
-  await assert.rejects(transport.request('Resume'), /did not report usable token usage/);
-  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
-  await transport.close();
+  for (const text of ['Resumed', 'New baseline']) {
+    const result = await transport.request(text);
+    assert.equal(result.text, text);
+    assert.equal(result.usage, undefined);
+  }
+  assert.equal((await transport.request('Metered again')).usage.totalTokens, 25);
 });
 
 test('closing Codex and Claude waits for the cancelled process to close', { timeout: 5000 }, async () => {
@@ -1247,11 +1329,15 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
 
   const codex = fakeCli([
     { code: 1, stderr: 'Not logged in\n' },
+    codexExecHelp,
+    codexResumeHelp,
     { stderr: 'Logged in using ChatGPT\n' },
     codexExecHelp,
     codexResumeHelp,
     codexCatalogProbe(),
     { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
+    codexExecHelp,
+    codexResumeHelp,
   ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
   assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'notLoggedIn');
   assert.equal((await codexBackend.checkStatus({ cli: codex })).loggedIn, true);
@@ -1265,7 +1351,11 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     codexResumeHelp,
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
+    codexExecHelp,
+    codexResumeHelp,
     { stderr: 'Logged in using ChatGPT\n' },
+    codexExecHelp,
+    codexResumeHelp,
     loggedOut,
     codexExecHelp,
     codexResumeHelp,
@@ -1307,4 +1397,97 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   assert.ok(claude.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
   assert.ok(claude.calls.every(({ options }) =>
     !Object.hasOwn(options.env, 'DBUS_SESSION_BUS_ADDRESS') && !Object.hasOwn(options.env, 'XDG_RUNTIME_DIR')));
+});
+
+test('Codex checkStatus runs required checks in parallel within a shared deadline and preserves confirmed login when model catalog is slow or skipped', async (t) => {
+  const cli = fakeCli([]);
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+
+  const runParallelBudgeted = (durations, responses) => {
+    const calls = [];
+    const run = async (args, opts) => {
+      const idx = calls.length;
+      const startedAt = now;
+      calls.push({ args, timeoutMs: opts.timeoutMs, startedAt, signal: opts.signal });
+      await Promise.resolve();
+      const finishedAt = startedAt + (durations[idx] ?? 0);
+      if (finishedAt > now) now = finishedAt;
+      const response = responses[idx];
+      if (response instanceof Error) throw response;
+      return response;
+    };
+    return { calls, run };
+  };
+
+  const reviewerScenario = runParallelBudgeted(
+    [9_000, 3_000, 2_000, 4_000 + 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+      Object.assign(new Error('CLI response timed out'), { code: 'timeout' }),
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: reviewerScenario.run }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.deepEqual(reviewerScenario.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 5_000, 4_000]);
+  assert.deepEqual(reviewerScenario.calls.slice(0, 3).map(({ startedAt }) => startedAt), [1_000, 1_000, 1_000]);
+  assert.equal(now - 1_000, 15_000);
+
+  now = 1_000;
+  const maxRequiredLimits = runParallelBudgeted(
+    [10_000, 5_000, 5_000, 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+      { code: 1, stdout: '', stderr: '' },
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: maxRequiredLimits.run }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.deepEqual(maxRequiredLimits.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 5_000, 3_000]);
+  assert.equal(now - 1_000, 12_000);
+
+  now = 1_000;
+  const exhaustedBeforeCatalog = runParallelBudgeted(
+    [10_000, 4_000, 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: exhaustedBeforeCatalog.run, timeoutMs: 12_000 }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.equal(exhaustedBeforeCatalog.calls.length, 3);
+
+  now = 1_000;
+  const loginTimedOut = runParallelBudgeted(
+    [10_000, 5_000, 5_000],
+    [
+      Object.assign(new Error('CLI response timed out'), { code: 'timeout' }),
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+    ],
+  );
+  const timedOut = await codexBackend.checkStatus({ cli, run: loginTimedOut.run });
+  assert.equal(timedOut.installed, true);
+  assert.equal(timedOut.loggedIn, false);
+  assert.equal(timedOut.reason, 'timeout');
+  assert.equal(loginTimedOut.calls[1].signal.aborted, true);
+  assert.equal(loginTimedOut.calls[2].signal.aborted, true);
 });

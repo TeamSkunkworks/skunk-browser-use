@@ -1,8 +1,8 @@
 import { pathToFileURL } from 'url';
 import { spawnSync } from 'child_process';
 import { StringDecoder } from 'string_decoder';
-import { AgySession, retryPendingCleanup } from '../bridge/agy-session.js';
-import { findAgyPath, readAgyVersion } from '../bridge/agy-client.js';
+import { AgySession, retryPendingCleanup } from '../bridge/backends/agy-session.js';
+import { findAgyPath, readAgyVersion } from '../bridge/backends/agy-client.js';
 
 const MIB = 1024 * 1024;
 

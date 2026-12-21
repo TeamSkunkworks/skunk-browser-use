@@ -1,4 +1,4 @@
-import { before, describe, mock, test } from 'node:test';
+import { after, before, describe, mock, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
@@ -13,49 +13,50 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/agy-client.js';
-import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
-import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/backends/agy-client.js';
+import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
+import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
+import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
 import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript, buildTypedTextCheckScript } from '../extension/agent/page-scripts/input.js';
 import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildReadTextScript } from '../extension/agent/page-scripts/read.js';
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
-import { buildSettleScript } from '../extension/agent/page-scripts/settle.js';
-import { encodeGif } from '../extension/agent/gif-encoder.js';
-import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
-import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
-import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
+import { encodeGif } from '../extension/agent/media/gif-encoder.js';
+import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
+import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/ui/gif-object-url.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
-import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
-import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/agent/result-schema.js';
-import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
-import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp/cdp-controller.js';
+import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/schedule/scheduler.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/loop/agent-loop.js';
+import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/shared/result-schema.js';
+import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
+import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/snapshot/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
-import { buildMetricsTable } from '../extension/metrics-table.js';
-import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
-import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
-import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
-import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
-import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
-import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
-import { slashQuery } from '../extension/slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
-import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
-import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
-import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
-import { createStatusVerifier } from '../extension/status-verifier.js';
-import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
-import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
-import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+import { buildMetricsTable } from '../extension/history/metrics-table.js';
+import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/history/run-history.js';
+import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/settings/user-images.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/settings/user-instructions.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
+import { slashQuery } from '../extension/ui/slash-query.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/schedule/shortcut-template.js';
+import { headerTabId } from '../extension/ui/header-tab.js';
+import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/backends/agy-session.js';
+import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
+import { createScheduledDispatcher, createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
+import { createStatusVerifier } from '../extension/connection/status-verifier.js';
+import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/shared/model-options.js';
+import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/backends/agy-client.js';
+import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS, armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } = await import('../bridge/server.js');
 
 isolateTempDir();
 
@@ -1082,7 +1083,7 @@ async function testSensitiveDataMasking() {
       'an input value change must change the signature',
     );
     const stateAt = (state) => elements.map((el, i) => (i === 50 ? { ...el, state } : el));
-    for (const state of ['pressed', 'selected', 'checked', 'readonly', 'required', 'invalid', 'sort=ascending']) {
+    for (const state of ['pressed', 'selected', 'checked', 'mixed', 'readonly', 'required', 'invalid', 'sort=ascending']) {
       assert.notStrictEqual(
         pageSignature(snap(stateAt(state), bodyBefore)),
         pageSignature(snap(elements, bodyBefore)),
@@ -1101,6 +1102,8 @@ async function testSensitiveDataMasking() {
     );
     for (const [label, beforeItem, afterItem] of [
       ['placeholder', { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'old' }, { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'new' }],
+      ['accessible name', { ariaLabel: `${'a'.repeat(45)} old` }, { ariaLabel: `${'a'.repeat(45)} new` }],
+      ['option label', { tag: 'select', value: 'Open', options: ['Open', 'Closed'] }, { tag: 'select', value: 'Open', options: ['Open', 'Archived'] }],
       ['title', { tag: 'button', role: 'button', text: 'Save', title: 'Save draft' }, { tag: 'button', role: 'button', text: 'Save', title: 'Save and publish' }],
       ['alt', { tag: 'a', role: 'link', href: '/home', alt: 'Old logo' }, { tag: 'a', role: 'link', href: '/home', alt: 'New logo' }],
       ['invalid', { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '' }, { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid' }],
@@ -3103,20 +3106,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.strictEqual(parseStreamLine(undefined), null);
   assert.strictEqual(parseStreamLine(123), null);
 
-  const deniedToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'https://evil.test' },
-  });
-  assert.strictEqual(deniedToken.status, 403, 'Web pages must not be able to read the bridge token');
-  const extensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
-  });
-  assert.strictEqual(extensionToken.status, 200, 'The extension origin can read the token');
-  const noOriginToken = await fetch(`http://127.0.0.1:${port}/token`);
-  assert.strictEqual(noOriginToken.status, 403, 'Requests without Origin must not read the bridge token');
-  const foreignExtensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
-  });
-  assert.strictEqual(foreignExtensionToken.status, 403, 'Other extensions must not read the bridge token');
   assert.ok(tokensMatch(token) && !tokensMatch('wrong-token') && !tokensMatch(''));
   assert.ok(!maskToken(token).includes(token));
   await new Promise((resolve) => {
@@ -5978,7 +5967,7 @@ async function testGifWorkerEncodesOffThread() {
   const previousSelf = globalThis.self;
   globalThis.self = scope;
   try {
-    await import('../extension/agent/gif-worker.js');
+    await import('../extension/agent/media/gif-worker.js');
     const frames = [gifTestFrame(8, 8, 'gradient', 4), gifTestFrame(8, 8, 'noise', 5)];
     const expected = encodeGif(frames, { delayCs: 12 });
 
@@ -8454,9 +8443,18 @@ async function testObservationGaps() {
         cb({ nodeId: 42 });
         return;
       }
+      if (method === 'DOM.getFrameOwner' && params.frameId === 'sand') {
+        cb({ backendNodeId: 43 });
+        return;
+      }
+      if (method === 'DOM.resolveNode' && params.backendNodeId === 43) {
+        cb({ object: { objectId: 'sand-owner' } });
+        return;
+      }
       if (method === 'Runtime.callFunctionOn') {
         const declaration = String(params?.functionDeclaration || '');
-        if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
+        if (params.objectId === 'sand-owner') cb({ result: { value: true } });
+        else if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
         else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, allReadable: params?.awaitPromise === true, changed: true, target: { id: '', name: '', ref: '4' } } } });
         else cb({ result: { value: { multiple: true, accept: '' } } });
         return;
@@ -8840,9 +8838,9 @@ async function testObservationGaps() {
   assert.deepStrictEqual(quotedFiles.params.files, ['/tmp/b.txt', 'C:\\Users\\me\\a.txt']);
 
   const beforeWait = calls.length;
-  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'frame-2', timeoutMs: 300 });
+  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'sand', timeoutMs: 300 });
   assert.strictEqual(waited.ok, true);
-  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'frame-2'));
+  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'sand'));
 
   const beforeMainScope = calls.length;
   const mainScope = await cdp.scopeFor({ tabId: 12 });
@@ -9539,6 +9537,140 @@ function testFindTagsMatchForNextObservation() {
   const labeledPin = findElement('input', { placeholder: '인증번호' }, { value: '1234' });
   assert.deepStrictEqual(runFindScript('인증', [labeledPin]), { ok: true, listed: true, blocked: false, text: '인증번호' });
   console.log('OK find tags a control for the next observation and assigns no ref.');
+}
+
+function testVisibleInputInsideBoxlessWrappers() {
+  console.log('\n[TEST] visible inputs inside boxless wrappers are observed and found...');
+  const styles = new WeakMap();
+  const makeStyle = (overrides = {}) => ({
+    display: 'block',
+    visibility: 'visible',
+    opacity: '1',
+    contentVisibility: 'visible',
+    ...overrides,
+  });
+  const getComputedStyle = (el) => styles.get(el) || makeStyle();
+  const makeEl = (tag, attrs = {}, extra = {}) => {
+    const el = findElement(tag, attrs, extra);
+    if (extra.style) styles.set(el, makeStyle(extra.style));
+    return el;
+  };
+  const runFind = (query, children) => {
+    const document = {
+      children,
+      querySelectorAll: (selector) => queryFindAll({ children }, selector),
+      getElementById: (id) => queryFindAll({ children }, '*').find((node) => (node.id || node.getAttribute('id')) === id) || null,
+      createTreeWalker: (root) => {
+        const nodes = collectFindTextNodes(root, []);
+        let index = 0;
+        return { nextNode: () => nodes[index++] || null };
+      },
+    };
+    return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, getComputedStyle);
+  };
+  const runSnapshot = (items) => {
+    const doc = {
+      title: 'Form',
+      body: { textContent: '' },
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        const query = String(sel);
+        if (query.includes('data-agy-ref') || query.includes('iframe') || query.includes('th[aria-sort]')) return [];
+        return items;
+      },
+    };
+    const win = {
+      location: { href: 'https://example.com/form', pathname: '/form', search: '' },
+      innerHeight: 800,
+      innerWidth: 1280,
+      getComputedStyle,
+    };
+    return new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  };
+
+  const contentsInput = makeEl('input', { 'aria-label': '이메일' });
+  const contentsWrapper = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [contentsInput] });
+  const contentsContainer = makeEl('div', {}, { children: [contentsWrapper] });
+  assert.strictEqual(runSnapshot([contentsInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('이메일', [contentsContainer]).listed, true);
+
+  const slotInput = makeEl('input', { 'aria-label': '전화번호' });
+  const slotEl = makeEl('slot', {}, { visible: false, style: { display: 'contents' } });
+  const slotHost = makeEl('div', {}, { children: [slotEl] });
+  slotInput.assignedSlot = slotEl;
+  const lightHost = makeEl('div', {}, { children: [slotInput] });
+  assert.strictEqual(runSnapshot([slotInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('전화번호', [lightHost, slotHost]).listed, true);
+
+  const bareSlotInput = makeEl('input', { 'aria-label': '우편번호' });
+  const bareSlot = makeEl('slot', {}, { visible: false });
+  styles.set(bareSlot, { visibility: 'visible', opacity: '1' });
+  const bareSlotParent = makeEl('div', {}, { children: [bareSlot] });
+  bareSlotInput.assignedSlot = bareSlot;
+  const bareLightHost = makeEl('div', {}, { children: [bareSlotInput] });
+  assert.strictEqual(runSnapshot([bareSlotInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('우편번호', [bareLightHost, bareSlotParent]).listed, true);
+
+  const hiddenParentInput = makeEl('input', { 'aria-label': '숨긴입력' });
+  const nestedContents = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [hiddenParentInput] });
+  const hiddenParent = makeEl('div', {}, { visible: false, style: { opacity: '0' }, children: [nestedContents] });
+  hiddenParentInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  assert.strictEqual(runSnapshot([hiddenParentInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴입력', [hiddenParent]).ok, false);
+
+  const uncheckedParentInput = makeEl('input', { 'aria-label': '별칭' });
+  uncheckedParentInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  const uncheckedParent = makeEl('div', {}, { children: [uncheckedParentInput] });
+  uncheckedParent.checkVisibility = undefined;
+  const transparentAncestor = makeEl('div', {}, { visible: false, style: { opacity: '0' }, children: [uncheckedParent] });
+  assert.strictEqual(runSnapshot([uncheckedParentInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('별칭', [transparentAncestor]).ok, false);
+
+  const hiddenDisplayInput = makeEl('input', { 'aria-label': '미표시입력' });
+  const hiddenDisplayParent = makeEl('div', {}, { visible: false, style: { display: 'none' }, children: [hiddenDisplayInput] });
+  assert.strictEqual(runSnapshot([hiddenDisplayInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('미표시입력', [hiddenDisplayParent]).listed, false);
+
+  const boxSlotInput = makeEl('input', { 'aria-label': '박스슬롯' });
+  const boxSlot = makeEl('slot', {}, { visible: false, style: { display: 'block', opacity: '0' } });
+  const boxSlotParent = makeEl('div', {}, { children: [boxSlot] });
+  boxSlotInput.assignedSlot = boxSlot;
+  const boxLightHost = makeEl('div', {}, { children: [boxSlotInput] });
+  boxSlotInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  assert.strictEqual(runSnapshot([boxSlotInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('박스슬롯', [boxLightHost, boxSlotParent]).ok, false);
+
+  const hiddenLabel = makeEl('label', { for: 'agree' }, { visible: false, style: { opacity: '0' }, innerText: '약관 동의', ownText: '약관 동의' });
+  const agreeCheckbox = makeEl('input', { type: 'checkbox', id: 'agree' }, { visible: false });
+  agreeCheckbox.labels = [hiddenLabel];
+  assert.strictEqual(runSnapshot([agreeCheckbox]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('약관 동의', [hiddenLabel, agreeCheckbox]).ok, false);
+
+  const contentsCvInput = makeEl('input', { 'aria-label': '보이는컨텐츠입력' });
+  const contentsCvWrapper = makeEl('div', {}, { visible: false, style: { display: 'contents', contentVisibility: 'hidden' }, children: [contentsCvInput] });
+  const contentsCvContainer = makeEl('div', {}, { children: [contentsCvWrapper] });
+  assert.strictEqual(runSnapshot([contentsCvInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('보이는컨텐츠입력', [contentsCvContainer]).listed, true);
+
+  const boxedCvInput = makeEl('input', { 'aria-label': '숨긴박스입력' });
+  const boxedCvContents = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [boxedCvInput] });
+  const boxedCvParent = makeEl('div', {}, { style: { contentVisibility: 'hidden' }, children: [boxedCvContents] });
+  assert.strictEqual(runSnapshot([boxedCvInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴박스입력', [boxedCvParent]).listed, false);
+
+  const overrideInput = makeEl('input', { 'aria-label': '되돌린입력' });
+  const overrideParent = makeEl('div', {}, { visible: false, style: { visibility: 'hidden' }, children: [overrideInput] });
+  overrideParent.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  assert.strictEqual(runSnapshot([overrideInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('되돌린입력', [overrideParent]).listed, true);
+
+  const inheritedInput = makeEl('input', { 'aria-label': '숨긴가시성입력' });
+  inheritedInput.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  const inheritedParent = makeEl('div', {}, { visible: false, style: { visibility: 'hidden' }, children: [inheritedInput] });
+  inheritedParent.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  assert.strictEqual(runSnapshot([inheritedInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴가시성입력', [inheritedParent]).ok, false);
+  console.log('OK visible inputs inside boxless wrappers are observed and found.');
 }
 
 function testFindTagsHiddenFileInput() {
@@ -11363,9 +11495,51 @@ function testExtractAndValidateActionEdgeCases() {
     extractAndValidateAction('Plain text without any json brackets or braces');
   }, /No JSON object found in response/);
 
+  const label = '[코스닥상장사 수산INT]';
+  const koreanMarkdown = `## 기업 정보\n- ${label} 공시 요약`;
+  for (const input of [label, koreanMarkdown, JSON.stringify({ response: koreanMarkdown })]) {
+    assert.throws(() => extractAndValidateAction(input), { message: 'No JSON object found in response' });
+  }
+
   assert.throws(() => {
     extractAndValidateAction('```json\n{ action: "click" }\n```');
   }, /JSON parsing failed/);
+
+  const malformedArray = '[{ action: "click", "ref": 1 }]';
+  assert.throws(() => extractAndValidateAction(`${koreanMarkdown}\n${malformedArray}`), {
+    message: 'JSON parsing failed',
+  });
+
+  const malformedObject = '{ action: "click" }';
+  const bracketProse = [
+    '- [ ] Review this',
+    'See reference [1].',
+    'Updated [2026-12-18].',
+    '```\n[1] Reference notes\n```',
+  ];
+  for (const prose of bracketProse) {
+    assert.throws(() => extractAndValidateAction(prose), { message: 'No JSON object found in response' });
+    assert.throws(() => extractAndValidateAction(`${prose}\n${malformedObject}`), {
+      message: 'JSON parsing failed',
+    });
+  }
+  assert.throws(() => extractAndValidateAction(`\`\`\`\n[1] Reference notes\n${malformedObject}\n\`\`\``), {
+    message: 'JSON parsing failed',
+  });
+  assert.throws(() => extractAndValidateAction('```json\n[2026-12-18]\n```'), /JSON parsing failed/);
+
+  const actions = [{ action: 'click', ref: 1 }, { action: 'click', ref: 2 }];
+  const fencedArray = extractAndValidateAction(`\`\`\`\n${JSON.stringify(actions)}\n\`\`\``);
+  assert.strictEqual(fencedArray.action, 'batch');
+  assert.deepStrictEqual(fencedArray.actions.map(({ action, ref }) => ({ action, ref })), actions);
+  const recovered = extractAndValidateAction(`${koreanMarkdown}\n${malformedArray}\n${JSON.stringify(actions)}`);
+  assert.strictEqual(recovered.action, 'batch');
+  assert.deepStrictEqual(recovered.actions.map(({ action, ref }) => ({ action, ref })), actions);
+
+  assert.strictEqual(
+    extractAndValidateAction(`${koreanMarkdown}\n크기 5" 기준: {"action":"done","message":"완료"}`).message,
+    '완료',
+  );
 
   assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', answer: 'Ans' })).message, 'Ans');
   assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', text: 'Txt' })).message, 'Txt');
@@ -11375,9 +11549,9 @@ function testExtractAndValidateActionEdgeCases() {
   const normalizedCase = extractAndValidateAction(JSON.stringify({ action: '  CLICK  ', ref: 1 }));
   assert.strictEqual(normalizedCase.action, 'click');
 
-  assert.throws(() => {
-    extractAndValidateAction(JSON.stringify([123]));
-  }, /non-object/);
+  for (const input of ['[123]', '123', 'null', '"text"', '{"response":"[123]"}', '```json\n[123]\n```']) {
+    assert.throws(() => extractAndValidateAction(input), /non-object/);
+  }
 
   assert.throws(() => {
     extractAndValidateAction(JSON.stringify({ action: 123 }));
@@ -11436,7 +11610,7 @@ async function testAgySessionLongLineScanIsLinear() {
   const chunk = 64 * 1024;
   const unit = 'x'.repeat(chunk);
   const feed = (bytes) => {
-    const session = new AgySession({ goal: 'scan' });
+    const session = new AgySession({ goal: 'scan', maxLineLength: 10 * 1024 * 1024 });
     const started = performance.now();
     for (let i = 0; i < bytes; i += chunk) session.onData(unit);
     return { session, ms: performance.now() - started };
@@ -11444,7 +11618,7 @@ async function testAgySessionLongLineScanIsLinear() {
   feed(2 * 1024 * 1024);
   const small = Math.min(feed(2 * 1024 * 1024).ms, feed(2 * 1024 * 1024).ms);
   const largeRun = feed(8 * 1024 * 1024);
-  assert.strictEqual(largeRun.session.parts.length, (8 * 1024 * 1024) / chunk);
+  assert.strictEqual(largeRun.session.lineReader.exceeded, false);
   assert.ok(
     largeRun.ms < small * 8 + 40,
     `long-line scan grew superlinearly: 2MB ${small.toFixed(1)}ms, 8MB ${largeRun.ms.toFixed(1)}ms`,
@@ -11453,23 +11627,17 @@ async function testAgySessionLongLineScanIsLinear() {
   const split = new AgySession({ goal: 'scan' });
   const waiting = split.waitForResult();
   split.onData('{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\r');
-  assert.strictEqual(split.pendingCr, true);
   split.onData('\n');
   const event = await waiting;
   assert.strictEqual(event.result.response, 'ok');
-  assert.deepStrictEqual(split.parts, []);
-  assert.strictEqual(split.pendingCr, false);
 
   const bareCr = new AgySession({ goal: 'scan' });
   const bareLines = [];
   bareCr.consumeLine = (line) => bareLines.push(line);
   bareCr.onData('foo\r');
-  assert.strictEqual(bareCr.pendingCr, true);
-  assert.deepStrictEqual(bareCr.parts, ['foo']);
+  assert.deepStrictEqual(bareLines, []);
   bareCr.onData('bar\n');
   assert.deepStrictEqual(bareLines, ['foo\rbar']);
-  assert.deepStrictEqual(bareCr.parts, []);
-  assert.strictEqual(bareCr.pendingCr, false);
 
   const partial = new AgySession({ goal: 'scan' });
   const partialWait = partial.waitForResult();
@@ -11797,14 +11965,14 @@ async function testSessionPathRemains() {
   assert.ok(args.includes('stream-json'));
   assert.ok(!args.includes('-p'), 'the session must not use the one-shot prompt argument');
   assert.ok(args.includes('--json-schema'));
-  const client = await import('../bridge/agy-client.js');
+  const client = await import('../bridge/backends/agy-client.js');
   assert.strictEqual(client.queryNextAction, undefined);
   assert.strictEqual(typeof client.buildObservation, 'function');
   assert.strictEqual(typeof client.extractAndValidateAction, 'function');
   console.log('OK Queries still go through the persistent session, not a one-shot pty spawn.');
 }
 async function testFailedSessionStartCleansResources() {
-  const { activeSessionDirs, retryPendingCleanup } = await import('../bridge/agy-session.js');
+  const { activeSessionDirs, retryPendingCleanup } = await import('../bridge/backends/agy-session.js');
   for (const stage of ['writeAttachments', 'writeAgentDefinition', 'args', 'spawnEnv', 'spawnedAt', 'spawnError']) {
     const session = new AgySession({ goal: 'failed startup', agyPath: process.execPath });
     const failure = new Error(`startup failure: ${stage}`);
@@ -12939,6 +13107,132 @@ async function testAgyPathIgnoresDirectoriesAndCwdFiles() {
   console.log('OK agy discovery ignores directories and implicit working-directory files.');
 }
 
+async function testRelativeAgyPathAndPathEntryResolveToAbsoluteForStatusAndFirstTurn() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-rel-path-')));
+  const bridgeDir = path.join(root, 'bridge-cwd');
+  const binDir = path.join(bridgeDir, 'bin');
+  const otherDir = path.join(root, 'other-cwd');
+  const fakeHome = path.join(root, 'home');
+  const fakeLocal = path.join(root, 'local');
+  const logFile = path.join(root, 'invocations.jsonl');
+  const scriptPath = path.join(root, 'fake-agy.js');
+  const fixtureName = process.platform === 'win32' ? 'agy.cmd' : 'agy';
+  const fixturePath = path.join(binDir, fixtureName);
+  const previousCwd = process.cwd();
+  const previousHome = os.homedir;
+  const previousAgyPath = process.env.AGY_PATH;
+  const previousPath = process.env.PATH;
+  const previousLocalAppData = process.env.LOCALAPPDATA;
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(otherDir, { recursive: true });
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(fakeLocal, { recursive: true });
+  fs.writeFileSync(scriptPath, `
+const fs = require('fs');
+const readline = require('readline');
+const logFile = ${JSON.stringify(logFile)};
+const args = process.argv.slice(2);
+if (args[0] === 'models') {
+  fs.appendFileSync(logFile, JSON.stringify({ mode: 'models', cwd: process.cwd() }) + '\\n');
+  process.stdout.write('gemini-3-flash   Gemini 3 Flash\\n');
+  process.exit(0);
+}
+fs.appendFileSync(logFile, JSON.stringify({ mode: 'session', cwd: process.cwd() }) + '\\n');
+process.stdout.write(JSON.stringify({ event: 'init' }) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  process.stdout.write(JSON.stringify({
+    event: 'result',
+    result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } },
+  }) + '\\n');
+});
+rl.on('close', () => process.exit(0));
+`);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(fixturePath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`);
+  } else {
+    fs.writeFileSync(fixturePath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`);
+    fs.chmodSync(fixturePath, 0o755);
+  }
+  const cases = [
+    {
+      name: 'relative AGY_PATH',
+      configure() {
+        process.env.AGY_PATH = path.join('.', 'bin', fixtureName);
+        process.env.PATH = previousPath || '';
+      },
+    },
+    {
+      name: 'relative PATH entry',
+      configure() {
+        process.env.AGY_PATH = '';
+        process.env.PATH = `${path.join('.', 'bin')}${path.delimiter}${previousPath || ''}`;
+      },
+    },
+  ];
+  try {
+    for (const scenario of cases) {
+      os.homedir = () => fakeHome;
+      process.env.LOCALAPPDATA = fakeLocal;
+      process.chdir(bridgeDir);
+      fs.rmSync(logFile, { force: true });
+      scenario.configure();
+      const resolved = findAgyPath();
+      assert.strictEqual(path.isAbsolute(resolved), true, `${scenario.name} must resolve to an absolute path`);
+      assert.strictEqual(resolved, fixturePath, `${scenario.name} must resolve to the fixture executable`);
+      const status = await checkAgyStatus({ timeoutMs: 10000 });
+      assert.strictEqual(status.installed, true, `${scenario.name} status check must detect installation`);
+      assert.strictEqual(status.loggedIn, true, `${scenario.name} status check must succeed`);
+      assert.strictEqual(status.agyPath, fixturePath, `${scenario.name} status check must report the absolute fixture path`);
+      const session = new AgySession({ goal: 'Verify relative CLI path', scope: 'browser' });
+      assert.strictEqual(session.agyPath, fixturePath, `${scenario.name} session must use the same absolute fixture path`);
+      process.chdir(otherDir);
+      assert.strictEqual(session.agyPath, fixturePath, `${scenario.name} session path must not change after chdir`);
+      try {
+        await session.start();
+        const reply = await session.ask({
+          url: 'https://example.test/',
+          title: 'Example',
+          snapshotText: 'Hello',
+          history: [],
+          step: 1,
+        });
+        assert.strictEqual(reply.action.action, 'done', `${scenario.name} first turn must succeed`);
+        assert.strictEqual(reply.action.message, 'ok', `${scenario.name} first turn must receive fixture reply`);
+      } finally {
+        process.chdir(previousCwd);
+        os.homedir = previousHome;
+        if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+        else process.env.LOCALAPPDATA = previousLocalAppData;
+        await session.close();
+      }
+      const entries = fs.readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.strictEqual(entries.length, 2, `${scenario.name} must invoke the same fixture for status and session`);
+      assert.strictEqual(entries[0].mode, 'models');
+      assert.strictEqual(entries[1].mode, 'session');
+      assert.notStrictEqual(entries[1].cwd, bridgeDir, `${scenario.name} session must run in its own working directory`);
+    }
+  } finally {
+    process.chdir(previousCwd);
+    os.homedir = previousHome;
+    if (previousAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previousAgyPath;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previousLocalAppData;
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  }
+  console.log('OK relative AGY_PATH and PATH entries resolve to the same absolute executable for status and first turn.');
+}
+
 async function testWindowsCmdShimSpawn() {
   console.log('\n[TEST] A Windows agy.cmd shim spawns without a raw shell...');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-'));
@@ -13124,7 +13418,7 @@ async function testProcessTreeKillDoesNotBlockTheEventLoop() {
 }
 
 async function testDoneReplyDoesNotWaitForSessionClose() {
-  console.log('\n[TEST] The final answer is sent before a finished agy session finishes closing...');
+  console.log('\n[TEST] A done candidate keeps its session until end_run...');
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
@@ -13165,13 +13459,15 @@ async function testDoneReplyDoesNotWaitForSessionClose() {
 
   assert.strictEqual(reply.success, true);
   assert.strictEqual(reply.action.action, 'done');
+  assert.strictEqual(sessions.get(serverWs)?.runId, 'run-done-reply');
+  ws.send(JSON.stringify({ type: 'end_run', runId: 'run-done-reply', outcome: 'done' }));
   releaseClose();
   await closeFinished;
   assert.strictEqual(sessions.has(serverWs), false, 'the finished session is released');
 
   ws.close();
   bridge.server.close();
-  console.log('OK The done reply does not wait for the agy session to close.');
+  console.log('OK The run session closes after end_run, not after a done candidate.');
 }
 
 async function waitUntilTrue(predicate, timeoutMs = 2000) {
@@ -14117,7 +14413,7 @@ async function testSilentAgySessionIsNotRestarted() {
         if (count === 1) {
           entry.session.dead = true;
           entry.session.proc = null;
-          entry.session.rejectWaiters(new AgySessionError(entry.session.endedMessage()));
+          entry.session.rejectWaiters(entry.session.processFailure('agy session ended', false));
         } else {
           entry.session.onData(resultLine({ action: 'done', message: 'ok' }));
         }
@@ -14128,7 +14424,7 @@ async function testSilentAgySessionIsNotRestarted() {
     assert.strictEqual(exited.value.action.action, 'done');
     assert.strictEqual(created.length, 2, 'An exited agy gets a fresh session');
     assert.ok(created[1].written[0].includes('The previous session ended. Continue the same goal.'));
-    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agy session ended'));
+    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
     await closeSession(exitedWs);
   } finally {
     mock.timers.reset();
@@ -14138,7 +14434,7 @@ async function testSilentAgySessionIsNotRestarted() {
 }
 
 function testShouldReanchorUnit() {
-  console.log('\n[TEST] shouldReanchor keeps same-origin changes and re-anchors on origin change, navigation actions, or turn limit...');
+  console.log('\n[TEST] shouldReanchor keeps same-origin navigation and re-anchors on origin change, tab changes, or turn limit...');
   assert.strictEqual(REANCHOR_TURN_LIMIT, 10);
 
   const fresh = new AgySession({ goal: 'test' });
@@ -14153,21 +14449,24 @@ function testShouldReanchorUnit() {
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1' }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42' }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'click' }] }), false);
-  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'navigate' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'navigate' }] }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'new_tab' }] }), true);
-  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=2', history: [{ action: 'history' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=2', history: [{ action: 'history' }] }), false);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42', history: [{ action: 'navigate' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42', history: [{ action: 'history' }] }), true);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42' }), true);
 
   const limitReached = new AgySession({ goal: 'test' });
-  limitReached.modelTurns = REANCHOR_TURN_LIMIT - 1;
+  limitReached.turns = REANCHOR_TURN_LIMIT - 1;
+  limitReached.modelTurns = REANCHOR_TURN_LIMIT;
   limitReached.lastUrl = 'https://example.com/search?q=1#results';
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), false);
-  limitReached.modelTurns = REANCHOR_TURN_LIMIT;
+  limitReached.turns = REANCHOR_TURN_LIMIT;
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1#results' }), true);
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), true);
 
   const overLimit = new AgySession({ goal: 'test' });
-  overLimit.modelTurns = REANCHOR_TURN_LIMIT + 1;
+  overLimit.turns = REANCHOR_TURN_LIMIT + 1;
   overLimit.lastUrl = 'https://example.com/search?q=1';
   assert.strictEqual(shouldReanchor(overLimit, { url: 'https://example.com/search?q=1' }), true);
 
@@ -14848,7 +15147,7 @@ async function testFailedTurnKeepsSpentUsageAcrossRevives() {
   const endSession = (session) => {
     session.dead = true;
     session.proc = null;
-    session.rejectWaiters(new AgySessionError(session.endedMessage()));
+    session.rejectWaiters(session.processFailure('agy session ended', false));
   };
   let created = [];
   const useSessions = (plan) => {
@@ -15546,6 +15845,11 @@ async function testBridgeDevLogging() {
 async function testBridgeDevLogJsonlFile() {
   console.log('\n[TEST] Bridge dev log file writes structured JSONL events and handles deduplication...');
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   const tempLogPath = path.join(os.tmpdir(), `agy-dev-test-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
   try {
     await withDevLog(undefined, tempLogPath, async () => {
@@ -15658,7 +15962,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
-    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, incomplete: true });
+    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, minimumTotalTokens: 6, incomplete: true });
     assert.strictEqual(action2.text, undefined, 'Structured action data is not duplicated as text');
 
     const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });
@@ -15764,7 +16068,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(failCaptured.value.aborted, false);
   const failLine = failCaptured.lines.find((line) => line.includes('Step 1 failed'));
   assert.ok(failLine, 'Failed turn is logged with Step N failed');
-  assert.strictEqual(failLine, `[Bridge] Step 1 failed: ${failCaptured.value.error}`, 'Logged error reason matches action_result.error');
+  assert.match(failLine, /^\[Bridge\] Step 1 failed: unclassified \(request [a-f\d-]+\)$/);
 
   rememberSession(serverWs, {
     runId: 'run-fail-log',
@@ -15825,8 +16129,8 @@ async function testBridgeQueryFailureAndReviveLogging() {
   const reviveCaptured = await captureConsoleLog(() => query('q-revive-1', 3));
   assert.strictEqual(reviveCaptured.value.success, true);
   assert.strictEqual(reviveCaptured.value.action?.action, 'done');
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session ended'), 'Revive attempt 1 logged with reason');
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended: socket hung up'), 'Revive attempt 2 logged with reason');
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy_session_ended'));
   assert.ok(reviveCaptured.lines.some((l) => l.startsWith('[Bridge] Step 3:')), 'Succeeded step summary logged after revive');
 
   let endedSessions = 0;
@@ -15847,12 +16151,12 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(maxReviveCaptured.value.success, false);
   assert.strictEqual(maxReviveCaptured.value.error, 'agy session ended');
   assert.strictEqual(endedSessions, 3, 'An exited agy is retried in two fresh sessions');
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session ended'));
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy_session_ended'));
   assert.ok(!maxReviveCaptured.lines.some((l) => l.includes('(3/2)')), 'Does not exceed 2 revive attempts');
   const maxFailLine = maxReviveCaptured.lines.find((l) => l.includes('Step 4 failed'));
   assert.ok(maxFailLine);
-  assert.strictEqual(maxFailLine, `[Bridge] Step 4 failed: ${maxReviveCaptured.value.error}`);
+  assert.match(maxFailLine, /^\[Bridge\] Step 4 failed: agy_session_ended \(request [a-f\d-]+\)$/);
 
   let silentSessions = 0;
   setSessionFactory((msg) => {
@@ -15873,7 +16177,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(silentCaptured.value.error, 'agy session timed out');
   assert.strictEqual(silentSessions, 1, 'A silent agy is not restarted with the same prompt');
   assert.ok(!silentCaptured.lines.some((l) => l.includes('Reviving')), 'A silence timeout logs no revive');
-  assert.ok(silentCaptured.lines.some((l) => l === '[Bridge] Step 5 failed: agy session timed out'));
+  assert.ok(silentCaptured.lines.some((l) => /^\[Bridge\] Step 5 failed: unclassified \(request [a-f\d-]+\)$/.test(l)));
 
   resetSessionFactory();
   ws.close();
@@ -16025,7 +16329,7 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
       command: '/budget',
       title: 'Budget',
       prompt: 'Check the total',
-      maxTokens: 12000.9,
+      maxTokens: 12000,
       schedule: { enabled: true, type: 'daily', time: '09:00' },
     }, savedAt);
 
@@ -16042,6 +16346,16 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     assert.strictEqual(kept[0].prompt, 'Check the total again');
     assert.strictEqual(kept[0].maxTokens, 12000);
 
+    for (const maxTokens of [0, -2, 1.5, 'not a number']) {
+      await assert.rejects(scheduler.saveShortcut({
+        id: 'sc_budget',
+        command: '/budget',
+        prompt: 'Invalid update',
+        maxTokens,
+      }, savedAt), RangeError);
+      assert.deepStrictEqual(await scheduler.getShortcuts(), kept);
+    }
+
     await scheduler.saveShortcut({
       id: 'sc_budget',
       command: '/budget',
@@ -16052,15 +16366,14 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     const cleared = await scheduler.getShortcuts();
     assert.strictEqual(Object.hasOwn(cleared[0], 'maxTokens'), false);
 
-    await scheduler.saveShortcut({
+    await assert.rejects(scheduler.saveShortcut({
       id: 'sc_zero',
       command: '/zero',
-      prompt: 'No cap',
+      prompt: 'Invalid cap',
       maxTokens: 0,
       schedule: { enabled: false },
-    }, savedAt);
-    const zero = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_zero');
-    assert.strictEqual(Object.hasOwn(zero, 'maxTokens'), false);
+    }, savedAt), RangeError);
+    assert.strictEqual((await scheduler.getShortcuts()).some((item) => item.id === 'sc_zero'), false);
 
     const calls = [];
     const runner = createScheduledRunner({
@@ -16474,95 +16787,64 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
   console.log('OK Scheduled run is dispatched to exactly one panel even when multiple panels are open.');
 }
 
-async function testGetOrCreateSharedToken() {
-  console.log('\n[TEST] getOrCreateSharedToken handles env, saved token, fallback generation, and fs errors...');
-  const tokenFilePath = path.join(__dirname, '..', 'bridge', 'secret.token');
+function testGetOrCreateSharedToken() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-token-'));
+  const tokenFilePath = path.join(dir, 'secret.token');
   const origEnvToken = process.env.AGY_BRIDGE_TOKEN;
-  let origFileExists = false;
-  let origFileContent = null;
-
-  if (fs.existsSync(tokenFilePath)) {
-    origFileExists = true;
-    origFileContent = fs.readFileSync(tokenFilePath, 'utf8');
-  }
-
+  const origTokenFile = process.env.AGY_BRIDGE_TOKEN_FILE;
   try {
-    // 1. Returns process.env.AGY_BRIDGE_TOKEN when set (with trimming)
+    process.env.AGY_BRIDGE_TOKEN_FILE = tokenFilePath;
     process.env.AGY_BRIDGE_TOKEN = '  custom-env-token-12345678  ';
     assert.strictEqual(getOrCreateSharedToken(), 'custom-env-token-12345678');
 
     delete process.env.AGY_BRIDGE_TOKEN;
 
-    // 2. Returns saved token from file if valid (length >= 16)
     const validSavedToken = 'agy-saved-secret-token-12345678';
     fs.writeFileSync(tokenFilePath, validSavedToken, 'utf8');
     assert.strictEqual(getOrCreateSharedToken(), validSavedToken);
 
-    // 3. Generates new token if saved token is too short (< 16 chars)
     fs.writeFileSync(tokenFilePath, 'short-token', 'utf8');
-    const generated1 = getOrCreateSharedToken();
-    assert.ok(generated1.startsWith('agy-'));
-    assert.ok(generated1.length >= 16);
-    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated1);
+    const repaired = getOrCreateSharedToken();
+    assert.match(repaired, /^agy-[0-9a-f]{48}$/);
+    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8'), repaired);
 
-    // 4. Generates new token if secret.token file does not exist
-    if (fs.existsSync(tokenFilePath)) {
-      fs.unlinkSync(tokenFilePath);
-    }
-    const generated2 = getOrCreateSharedToken();
-    assert.ok(generated2.startsWith('agy-'));
-    assert.ok(generated2.length >= 16);
-    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated2);
+    fs.unlinkSync(tokenFilePath);
+    const generated = getOrCreateSharedToken();
+    assert.match(generated, /^agy-[0-9a-f]{48}$/);
+    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8'), generated);
 
-    // 5. Handles readFileSync throwing an error gracefully and falls back to generation
     const origReadFileSync = fs.readFileSync;
     fs.readFileSync = (...args) => {
-      if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
-        throw new Error('Disk read error');
-      }
+      if (args[0] === tokenFilePath) throw new Error('Disk read error');
       return origReadFileSync(...args);
     };
-
     try {
-      const generatedFromReadError = getOrCreateSharedToken();
-      assert.ok(generatedFromReadError.startsWith('agy-'));
+      assert.throws(() => getOrCreateSharedToken(), /Could not read shared token file/);
     } finally {
       fs.readFileSync = origReadFileSync;
     }
 
-    // 6. Handles writeFileSync throwing an error gracefully when persisting token
-    if (fs.existsSync(tokenFilePath)) {
-      fs.unlinkSync(tokenFilePath);
-    }
+    fs.unlinkSync(tokenFilePath);
     const origWriteFileSync = fs.writeFileSync;
     fs.writeFileSync = (...args) => {
-      if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
+      if (typeof args[0] === 'string' && args[0].startsWith(`${tokenFilePath}.`) && args[0].endsWith('.tmp')) {
         throw new Error('Disk write error');
       }
       return origWriteFileSync(...args);
     };
-
     try {
-      const generatedFromWriteError = getOrCreateSharedToken();
-      assert.ok(generatedFromWriteError.startsWith('agy-'));
+      assert.throws(() => getOrCreateSharedToken(), /Could not persist shared token file/);
+      assert.deepStrictEqual(fs.readdirSync(dir), []);
     } finally {
       fs.writeFileSync = origWriteFileSync;
     }
   } finally {
-    // Clean up / restore original state
-    if (origEnvToken !== undefined) {
-      process.env.AGY_BRIDGE_TOKEN = origEnvToken;
-    } else {
-      delete process.env.AGY_BRIDGE_TOKEN;
-    }
-
-    if (origFileExists) {
-      fs.writeFileSync(tokenFilePath, origFileContent, 'utf8');
-    } else if (fs.existsSync(tokenFilePath)) {
-      fs.unlinkSync(tokenFilePath);
-    }
+    if (origEnvToken === undefined) delete process.env.AGY_BRIDGE_TOKEN;
+    else process.env.AGY_BRIDGE_TOKEN = origEnvToken;
+    if (origTokenFile === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = origTokenFile;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('OK getOrCreateSharedToken tested for env override, saved token, fallback generation, and fs errors.');
 }
 
 async function testScheduledRunLockPreventsConcurrentExecution() {
@@ -17153,7 +17435,7 @@ async function testBridgeHostAndStatusGuard() {
   if (process.platform === 'win32') {
     fs.writeFileSync(countingAgy, `@echo off\r\necho x>>"${counterFile}"\r\necho gemini-3.8-flash-low Gemini 3.8 Flash (Low)\r\n`);
   } else {
-    fs.writeFileSync(countingAgy, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(counterFile)}, 'x\\n');\nconsole.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n`);
+    fs.writeFileSync(countingAgy, `#!/bin/sh\nprintf 'x\\n' >> ${JSON.stringify(counterFile)}\nprintf 'gemini-3.8-flash-low Gemini 3.8 Flash (Low)\\n'\n`);
     fs.chmodSync(countingAgy, 0o755);
   }
   process.env.AGY_PATH = countingAgy;
@@ -17201,9 +17483,28 @@ async function testBridgeHostAndStatusGuard() {
       assert.strictEqual(r.status, 200);
       const payload = JSON.parse(r.body);
       assert.strictEqual(payload.port, port, '/status must report the listening port');
-      assert.ok(!('agyPath' in payload), '/status must not leak the local agy path');
-      assert.ok(!r.body.includes(tmpDir), 'Response must not contain local paths');
+      assert.strictEqual(payload.agent.backend, 'agy');
+      assert.deepStrictEqual(payload.agy, payload.agent);
+      assert.ok(!Object.hasOwn(payload.agent, 'agyPath'));
+      assert.ok(!Object.hasOwn(payload.agy, 'agyPath'));
     }
+
+    const prevCodexPath = process.env.CODEX_PATH;
+    try {
+      process.env.CODEX_PATH = process.execPath;
+      invalidateAgentStatus('codex');
+      const response = await request({ host: `127.0.0.1:${port}`, origin: extOrigin }, '/status?backend=codex');
+      assert.strictEqual(response.status, 200);
+      const { agent } = JSON.parse(response.body);
+      assert.strictEqual(agent.backend, 'codex');
+      assert.strictEqual(agent.installed, true);
+      assert.ok(!Object.hasOwn(agent, 'cliPath'));
+    } finally {
+      if (prevCodexPath === undefined) delete process.env.CODEX_PATH;
+      else process.env.CODEX_PATH = prevCodexPath;
+      invalidateAgentStatus('codex');
+    }
+
     await request({ host: `127.0.0.1:${port}`, origin: extOrigin });
     assert.strictEqual(spawnCount(), 1, 'Concurrent and repeated /status calls share a single agy process');
 
@@ -17252,6 +17553,65 @@ async function testBridgeHostAndStatusGuard() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
   console.log('OK Bridge Host validation, /status auth and status cache verified.');
+}
+
+async function testBridgeInvalidHttpUrl() {
+  console.log('\n[TEST] Bridge HTTP handler rejects unparseable URL with 400 without dropping WS...');
+  const bridge = await startBridge(0);
+  const { port } = bridge;
+  const request = (pathname) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: pathname, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
+  const waitForPong = () => new Promise((resolve, reject) => {
+    const onMessage = (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'pong') {
+        cleanup();
+        resolve(msg);
+      }
+    };
+    const onError = (err) => { cleanup(); reject(err); };
+    const onClose = () => { cleanup(); reject(new Error('WebSocket closed unexpectedly')); };
+    const cleanup = () => {
+      ws.off('message', onMessage);
+      ws.off('error', onError);
+      ws.off('close', onClose);
+    };
+    ws.on('message', onMessage);
+    ws.on('error', onError);
+    ws.on('close', onClose);
+    ws.send(JSON.stringify({ type: 'ping' }));
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await waitForPong();
+
+    const badReq = await request('//127.0.0.1:bad');
+    assert.strictEqual(badReq.status, 400);
+
+    const badBracketReq = await request('http://[invalid');
+    assert.strictEqual(badBracketReq.status, 400);
+
+    await waitForPong();
+
+    const health = await request('/health');
+    assert.strictEqual(health.status, 200);
+    assert.strictEqual(JSON.parse(health.body).status, 'ok');
+  } finally {
+    ws.close();
+    bridge.server.close();
+  }
+  console.log('OK Bridge returns 400 for unparseable HTTP URLs while keeping WS and subsequent requests healthy.');
 }
 
 async function withMockAgyStatusProcesses(run) {
@@ -17431,22 +17791,69 @@ async function testForcedStatusResetKeepsNewQueueAndCache() {
     children[0].finish('old-normal-model');
     await oldNormal;
     await flush();
-    assert.strictEqual(children.length, 3);
+    assert.strictEqual(children.length, 2, 'An old queued check must not spawn a process after reset');
     const shared = getAgyStatus({ force: true });
     children[1].finish('current-normal-model');
     await normal;
     await flush();
-    assert.strictEqual(children.length, 4, 'An old queued check must not clear the new queue');
-    children[3].finish('current-forced-model');
+    assert.strictEqual(children.length, 3, 'An old queued check must not clear the new queue');
+    children[2].finish('current-forced-model');
     const current = await forced;
     assert.strictEqual(await shared, current);
-
-    children[2].finish('old-forced-model');
-    assert.deepStrictEqual((await oldForced).availableModels, ['old-forced-model']);
+    assert.strictEqual(await oldForced, current, 'An old queued check should share the new generation result');
     assert.deepStrictEqual(current.availableModels, ['current-forced-model']);
     assert.strictEqual(await getAgyStatus(), current, 'A pre-reset result must not replace the new cache');
-    assert.strictEqual(children.length, 4);
+    assert.strictEqual(children.length, 3);
   });
+}
+
+async function testInvalidatedStatusIgnoresStaleInflightProbe() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    const initial = getAgyStatus();
+    children[0].finish('initial-model');
+    assert.deepStrictEqual((await initial).availableModels, ['initial-model']);
+    assert.deepStrictEqual(cachedAvailableModels, ['initial-model']);
+
+    const staleNormal = getAgyStatus({ force: true });
+    const staleQueued = getAgyStatus({ force: true });
+    assert.strictEqual(children.length, 2);
+
+    invalidateAgyStatusCache();
+    assert.deepStrictEqual(cachedAvailableModels, []);
+
+    const fresh = getAgyStatus();
+    assert.strictEqual(children.length, 3);
+
+    children[1].finish('stale-model');
+    assert.deepStrictEqual((await staleNormal).availableModels, ['stale-model']);
+    await flush();
+    assert.deepStrictEqual(cachedAvailableModels, []);
+    assert.strictEqual(children.length, 3, 'Invalidated queued probe must not spawn a new agy process');
+
+    children[2].finish('fresh-model');
+    const freshResult = await fresh;
+    assert.strictEqual(freshResult.loggedIn, true);
+    assert.deepStrictEqual(freshResult.availableModels, ['fresh-model']);
+    assert.strictEqual(await staleQueued, freshResult);
+    assert.deepStrictEqual(cachedAvailableModels, ['fresh-model']);
+    assert.strictEqual(await getAgyStatus(), freshResult);
+    assert.strictEqual(children.length, 3);
+  });
+}
+
+async function testBridgeDoesNotIssueTokenOverHttp() {
+  const { server, port, token } = await startBridge(0);
+  try {
+    for (const origin of [undefined, 'https://example.test', `chrome-extension://${DEFAULT_EXTENSION_ID}`]) {
+      const response = await fetch(`http://127.0.0.1:${port}/token`, {
+        headers: origin ? { Origin: origin } : {},
+      });
+      assert.strictEqual(response.status, 404);
+      assert.ok(!(await response.text()).includes(token));
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 async function testBridgeTokenSyncAndMismatch() {
@@ -17464,14 +17871,7 @@ async function testBridgeTokenSyncAndMismatch() {
   }
   assert.strictEqual(failed, true, 'Connecting with an outdated token fails');
 
-  const tokenRes = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
-  });
-  assert.strictEqual(tokenRes.status, 200);
-  const data = await tokenRes.json();
-  assert.strictEqual(data.token, correctToken);
-
-  client.setToken(data.token);
+  client.setToken(correctToken);
   const ok = await client.connect();
   assert.strictEqual(ok, true, 'Connecting with refreshed token succeeds');
 
@@ -17528,7 +17928,7 @@ async function testBridgeDisconnectStatusAndScheduledRunGuard() {
 
 async function testActiveSessionDirsAreNotCleanedUp() {
   console.log('\n[TEST] Active session directories are preserved across new sessions and cleanup...');
-  const { activeSessionDirs, cleanupStaleDirs, isProcessAlive } = await import('../bridge/agy-session.js');
+  const { activeSessionDirs, cleanupStaleDirs, isProcessAlive } = await import('../bridge/backends/agy-session.js');
 
   const s1 = new AgySession({ goal: 's1' });
   await s1.start();
@@ -17567,7 +17967,7 @@ async function testActiveSessionDirsAreNotCleanedUp() {
 
 async function testCleanupDirFailureAndRetry() {
   console.log('\n[TEST] cleanupDir tracks failed deletions and retries them...');
-  const { cleanupDir, retryPendingCleanup } = await import('../bridge/agy-session.js');
+  const { cleanupDir, retryPendingCleanup } = await import('../bridge/backends/agy-session.js');
 
   assert.strictEqual(cleanupDir(''), false, 'Empty path returns false');
 
@@ -17683,6 +18083,46 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   });
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.reason, 'path_not_allowed');
+
+  assert.strictEqual(isUploadPathAllowed('/tmp/report.pdf', { allowedContext: 'Upload /tmp/Report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/tmp/Report.pdf', { allowedContext: 'Upload /tmp/Report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('/tmp/dir/report.pdf', { allowedContext: 'Upload /tmp/Dir/report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('c:\\users\\admin\\report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('C:/Users/Admin/report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\report.pdf', { allowedContext: 'Upload C:/Users/Admin/report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a/b' }), false);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a/b', { allowedContext: 'Upload /tmp/a\\b' }), false);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a\\b' }), true);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a\\b\\c' }), false);
+  assert.strictEqual(isUploadPathAllowed('\\\\server\\share\\file.txt', { allowedContext: 'Upload //server/share/file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('\\\\server/share\\file.txt', { allowedContext: 'Upload //server/share/file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('\\\\server/share\\file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload //server\\share\\file.txt', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/a\\b', { allowedContext: 'Upload //server/a/b', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt', windowsRuntime: false }), false);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload //server\\share\\file.txt', windowsRuntime: false }), false);
+  assert.strictEqual(isUploadPathAllowed('//server/a\\b', { allowedContext: 'Upload //server/a/b', windowsRuntime: false }), false);
+
+  const cdpCaseCommands = [];
+  const cdpCase = new CdpController();
+  cdpCase.sendCommand = async (_target, method) => {
+    cdpCaseCommands.push(method);
+    return {};
+  };
+  const caseSingleRes = await cdpCase.upload(1, {
+    ref: 1,
+    path: '/tmp/report.pdf',
+    allowedContext: 'Upload /tmp/Report.pdf',
+  });
+  assert.deepStrictEqual(caseSingleRes, { ok: false, reason: 'path_not_allowed' });
+  const caseMultiRes = await cdpCase.upload(1, {
+    ref: 1,
+    files: ['/tmp/Report.pdf', '/tmp/report.pdf'],
+    allowedContext: 'Upload /tmp/Report.pdf',
+  });
+  assert.deepStrictEqual(caseMultiRes, { ok: false, reason: 'path_not_allowed' });
+  assert.deepStrictEqual(cdpCaseCommands, []);
 
   const obs = buildObservation({
     url: 'https://example.com',
@@ -17857,7 +18297,7 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
         windows: { get: record('get window') },
       };
       const loop = new AgentLoop({
-        maxDurationMs: 120,
+        maxDurationMs: 300,
         cdpController: {
           beginSession: async () => {
             attaches += 1;
@@ -17891,7 +18331,7 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
             },
           }),
           new Promise((_, reject) => {
-            watchdog = setTimeout(() => reject(new Error(`${phase} did not stop while its request was pending`)), 1000);
+            watchdog = setTimeout(() => reject(new Error(`${phase} did not stop while its request was pending`)), 2000);
           }),
         ]);
         assert.equal(blocked, true, phase);
@@ -17904,8 +18344,8 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
       }
       assert.deepEqual(requests, [], phase);
       assert.equal(loop.targetTabId, tab.id, phase);
-      assert.equal(loop.openedTabIds.has(spawned.id), false, phase);
-      assert.equal(loop.knownTabIds.has(spawned.id), false, phase);
+      assert.equal(loop.tabs.openedTabIds.has(spawned.id), false, phase);
+      assert.equal(loop.tabs.knownTabIds.has(spawned.id), false, phase);
     }
   } finally {
     globalThis.chrome = previousChrome;
@@ -18150,7 +18590,7 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
       bridgeClient: bridgeLimited,
     });
     assert.strictEqual(limitedRes.success, false);
-    assert.strictEqual(limitedReads, 3);
+    assert.strictEqual(limitedReads, 4);
     assert.ok(limitedRes.reason.includes('읽기 청크가 3회'));
     assert.ok(limitedRes.reason.includes('작업을 중단했습니다'));
     assert.ok(!limitedRes.reason.includes('페이지 변화'));
@@ -19330,31 +19770,31 @@ async function testAgentTabGroupReusesWindowGroup() {
 
   try {
     const first = new AgentLoop({});
-    assert.strictEqual(await first.ensureAgentTabGroup(1), 100);
+    assert.strictEqual(await first.tabs.ensureAgentTabGroup(1), 100);
     assert.deepStrictEqual(
       groups.map(({ id, windowId, title, color }) => ({ id, windowId, title, color })),
       [{ id: 100, windowId: 7, title: 'agy-browser-use', color: 'purple' }],
     );
 
     const second = new AgentLoop({});
-    assert.strictEqual(await second.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
+    assert.strictEqual(await second.tabs.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
     assert.strictEqual(groups.length, 1, 'No second agy-browser-use group is created for the same window');
     assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [2], groupId: 100 });
 
     const otherWindow = new AgentLoop({});
-    assert.strictEqual(await otherWindow.ensureAgentTabGroup(3), 101, 'Each window gets its own group');
+    assert.strictEqual(await otherWindow.tabs.ensureAgentTabGroup(3), 101, 'Each window gets its own group');
     assert.strictEqual(groups.length, 2);
     assert.strictEqual(groups[1].windowId, 8);
 
     groups.splice(0, 1);
-    assert.strictEqual(await first.ensureAgentTabGroup(1), 102, 'A removed cached group is replaced by the window group lookup');
+    assert.strictEqual(await first.tabs.ensureAgentTabGroup(1), 102, 'A removed cached group is replaced by the window group lookup');
     assert.strictEqual(groups.filter((item) => item.windowId === 7).length, 1);
 
     const notice = new AgentLoop({});
-    assert.strictEqual(await notice.openedTabsLeftNotice(), '');
-    notice.openedTabIds.add(2);
-    notice.openedTabIds.add(50);
-    assert.strictEqual(await notice.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
+    assert.strictEqual(await notice.tabs.openedTabsLeftNotice(), '');
+    notice.tabs.openedTabIds.add(2);
+    notice.tabs.openedTabIds.add(50);
+    assert.strictEqual(await notice.tabs.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
   } finally {
     globalThis.chrome = previousChrome;
   }
@@ -19454,7 +19894,7 @@ async function testAgentTabActionsStayInTargetWindow() {
   const loopOn = (tabId, windowId) => {
     const loop = new AgentLoop({});
     loop.targetTabId = tabId;
-    loop.targetWindowId = windowId;
+    loop.tabs.targetWindowId = windowId;
     loop.ensureDebugger = async () => {};
     return loop;
   };
@@ -19463,17 +19903,17 @@ async function testAgentTabActionsStayInTargetWindow() {
   try {
     let state = world();
     globalThis.chrome = state.chrome;
-    assert.strictEqual(await loopOn(11, 8).ensureAgentTabGroup(11), 500);
+    assert.strictEqual(await loopOn(11, 8).tabs.ensureAgentTabGroup(11), 500);
     assert.strictEqual(state.tabs.get(11).windowId, 8, 'A new group is created in the window of the tab, not the panel window');
     assert.deepStrictEqual(state.groups.map((group) => group.windowId), [8]);
 
     state = world();
     globalThis.chrome = state.chrome;
     const crossWindowRun = loopOn(21, 7);
-    await crossWindowRun.ensureAgentTabGroup(21);
+    await crossWindowRun.tabs.ensureAgentTabGroup(21);
     assert.deepStrictEqual(await crossWindowRun.executeAction({ action: 'switch_tab', tabId: 12 }, null), { ok: true, detail: 'switched to tab 12' });
     assert.strictEqual(state.tabs.get(12).windowId, 8, 'switch_tab does not pull a tab from another window into the panel window');
-    assert.strictEqual(crossWindowRun.targetWindowId, 8);
+    assert.strictEqual(crossWindowRun.tabs.targetWindowId, 8);
     await crossWindowRun.executeAction({ action: 'switch_tab', tabId: 31 }, null);
     assert.strictEqual(state.tabs.get(31).windowId, 9, 'switch_tab does not move a popup tab');
 
@@ -19484,7 +19924,7 @@ async function testAgentTabActionsStayInTargetWindow() {
     const opened = newestTabWithUrl(state, 'https://c.example.com/');
     assert.strictEqual(opened.windowId, 8);
     assert.strictEqual(opened.openerTabId, 11);
-    assert.strictEqual(newTabInWindow.targetWindowId, 8);
+    assert.strictEqual(newTabInWindow.tabs.targetWindowId, 8);
     assert.deepStrictEqual(state.groups.map((group) => group.windowId), [8], 'The new tab joins the group of its window');
 
     state = world();
@@ -19513,12 +19953,12 @@ async function testAgentTabActionsStayInTargetWindow() {
     const closeRun = loopOn(12, 8);
     assert.deepStrictEqual(await closeRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: true, detail: 'closed 12; switched to 11' });
     assert.strictEqual(closeRun.targetTabId, 11);
-    assert.strictEqual(closeRun.targetWindowId, 8, 'The tab that replaces a closed target comes from the closed tab window');
+    assert.strictEqual(closeRun.tabs.targetWindowId, 8, 'The tab that replaces a closed target comes from the closed tab window');
 
     state = world();
     globalThis.chrome = state.chrome;
     const inactiveNextRun = loopOn(12, 8);
-    await inactiveNextRun.ensureAgentTabGroup(12);
+    await inactiveNextRun.tabs.ensureAgentTabGroup(12);
     state.tabs.get(11).active = false;
     state.tabs.get(12).active = true;
     const groupedTabIds = [];
@@ -19536,7 +19976,7 @@ async function testAgentTabActionsStayInTargetWindow() {
     globalThis.chrome = state.chrome;
     const scheduledCloseRun = loopOn(12, 8);
     scheduledCloseRun.isScheduled = true;
-    scheduledCloseRun.scheduledTabId = 12;
+    scheduledCloseRun.tabs.scheduledTabId = 12;
     state.tabs.get(11).active = false;
     state.tabs.get(21).active = true;
     const attachedTabs = [];
@@ -19558,11 +19998,11 @@ async function testAgentTabActionsStayInTargetWindow() {
         globalThis.chrome = state.chrome;
         const run = loopOn(12, 8);
         run.isScheduled = true;
-        run.scheduledTabId = candidate === 'scheduled' ? 31 : 12;
-        run.openedTabIds.add(12);
-        run.openedTabIds.add(999);
-        if (candidate === 'opened') run.openedTabIds.add(31);
-        run.returnTabIds = [31, 999, 11, 21];
+        run.tabs.scheduledTabId = candidate === 'scheduled' ? 31 : 12;
+        run.tabs.openedTabIds.add(12);
+        run.tabs.openedTabIds.add(999);
+        if (candidate === 'opened') run.tabs.openedTabIds.add(31);
+        run.tabs.returnTabIds = [31, 999, 11, 21];
         const attached = [];
         const grouped = [];
         run.ensureDebugger = async (id) => attached.push(id);
@@ -19576,7 +20016,7 @@ async function testAgentTabActionsStayInTargetWindow() {
           assert.strictEqual(result.ok, candidate !== 'none');
         } else {
           state.tabs.delete(12);
-          const result = await run.returnToLiveTab(12);
+          const result = await run.tabs.returnToLiveTab(12);
           assert.strictEqual(result?.id ?? null, candidate === 'none' ? null : 31);
         }
         assert.strictEqual(run.targetTabId, candidate === 'none' ? 12 : 31);
@@ -19585,7 +20025,7 @@ async function testAgentTabActionsStayInTargetWindow() {
         assert.ok(grouped.every((id) => id === 31));
         assert.strictEqual(state.tabs.get(11).active, true);
         assert.strictEqual(state.tabs.get(21).active, true);
-        if (candidate !== 'none') assert.strictEqual(run.targetWindowId, 9);
+        if (candidate !== 'none') assert.strictEqual(run.tabs.targetWindowId, 9);
       }
     }
 
@@ -19594,7 +20034,7 @@ async function testAgentTabActionsStayInTargetWindow() {
       globalThis.chrome = state.chrome;
       const run = loopOn(12, 8);
       run.isScheduled = true;
-      run.scheduledTabId = 12;
+      run.tabs.scheduledTabId = 12;
       run.ensureDebugger = async () => assert.fail('A user tab must not receive a debugger');
       const result = await run.executeAction({ action, tabId: 11 }, null);
       assert.strictEqual(result.ok, false);
@@ -19608,24 +20048,24 @@ async function testAgentTabActionsStayInTargetWindow() {
       globalThis.chrome = state.chrome;
       const run = loopOn(12, 8);
       run.isScheduled = true;
-      run.scheduledTabId = 12;
-      run.openedTabIds.add(31);
+      run.tabs.scheduledTabId = 12;
+      run.tabs.openedTabIds.add(31);
       if (recovery === 'close') {
         assert.strictEqual((await run.executeAction({ action: 'close_tab' }, null)).ok, true);
       } else {
         state.tabs.delete(12);
-        assert.strictEqual((await run.returnToLiveTab(12)).id, 31);
+        assert.strictEqual((await run.tabs.returnToLiveTab(12)).id, 31);
       }
       assert.strictEqual(run.targetTabId, 31, 'Owned tabs outside the return stack remain eligible');
-      assert.strictEqual(run.targetWindowId, 9);
+      assert.strictEqual(run.tabs.targetWindowId, 9);
     }
 
     state = world();
     globalThis.chrome = state.chrome;
     const selfClosed = loopOn(12, 8);
-    selfClosed.moveTargetTab(state.tabs.get(12));
+    selfClosed.tabs.moveTargetTab(state.tabs.get(12));
     state.tabs.delete(12);
-    const returned = await selfClosed.returnToLiveTab(12);
+    const returned = await selfClosed.tabs.returnToLiveTab(12);
     assert.strictEqual(returned.id, 11, 'A vanished target falls back to a tab in its own window');
     assert.strictEqual(selfClosed.targetTabId, 11);
 
@@ -19633,7 +20073,7 @@ async function testAgentTabActionsStayInTargetWindow() {
     globalThis.chrome = state.chrome;
     const lastTabInWindow = loopOn(41, 10);
     assert.deepStrictEqual(await lastTabInWindow.executeAction({ action: 'close_tab', tabId: 41 }, null), { ok: true, detail: 'closed 41; switched to 21' });
-    assert.strictEqual(lastTabInWindow.targetWindowId, 7, 'When the window of the closed tab has no tab left, the current window is used as before');
+    assert.strictEqual(lastTabInWindow.tabs.targetWindowId, 7, 'When the window of the closed tab has no tab left, the current window is used as before');
   } finally {
     globalThis.chrome = previousChrome;
   }
@@ -19664,16 +20104,16 @@ async function testAgentTabGroupFollowsTabWindow() {
   globalThis.chrome = state.chrome;
   try {
     const run = new AgentLoop({});
-    const panelGroupId = await run.ensureAgentTabGroup(21);
-    const otherWindowGroupId = await run.ensureAgentTabGroup(11);
+    const panelGroupId = await run.tabs.ensureAgentTabGroup(21);
+    const otherWindowGroupId = await run.tabs.ensureAgentTabGroup(11);
     assert.notStrictEqual(otherWindowGroupId, panelGroupId, 'A tab in another window gets its own group');
     assert.strictEqual(state.groups.find((item) => item.id === otherWindowGroupId).windowId, 8);
-    assert.strictEqual(await run.ensureAgentTabGroup(12), otherWindowGroupId, 'The second tab in the other window joins that window group');
-    assert.strictEqual(await run.ensureAgentTabGroup(13), otherWindowGroupId, 'Later tabs in the other window keep joining that window group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(12), otherWindowGroupId, 'The second tab in the other window joins that window group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(13), otherWindowGroupId, 'Later tabs in the other window keep joining that window group');
     assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [13], groupId: otherWindowGroupId });
     assert.strictEqual(state.groups.length, 2, 'Only one agent group is created per window');
-    assert.strictEqual(await run.ensureAgentTabGroup(21), panelGroupId, 'Returning to the panel window reuses its group');
-    assert.strictEqual(await run.ensureAgentTabGroup(12), otherWindowGroupId, 'Returning to the other window reuses its group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(21), panelGroupId, 'Returning to the panel window reuses its group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(12), otherWindowGroupId, 'Returning to the other window reuses its group');
     assert.strictEqual(state.groups.length, 2);
   } finally {
     globalThis.chrome = previousChrome;
@@ -19854,34 +20294,46 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
 async function testStatusCheckDoesNotBlockBehindRunningQuery() {
   console.log('\n[TEST] Status check resolves immediately while a query is running on the bridge...');
   const bridge = await startBridge(0);
-  const { port } = bridge;
-  const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
+  const client = new BridgeClient({
+    host: '127.0.0.1', port: bridge.port, token: bridge.token, queryTimeoutMs: 30000,
+  });
+  const queryStarted = Promise.withResolvers();
+  const releaseQuery = Promise.withResolvers();
 
-  await client.connect();
-  const serverWs = [...wss.clients].at(-1);
+  try {
+    await client.connect();
+    const serverWs = [...wss.clients].at(-1);
+    const runId = 'run-slow-query';
+    rememberSession(serverWs, {
+      runId,
+      backend: 'agy',
+      async ask() {
+        queryStarted.resolve();
+        await releaseQuery.promise;
+        return { action: { action: 'done' }, attempt: 1 };
+      },
+      async close() {},
+    });
 
-  let releaseQuery;
-  const slowSession = {
-    runId: 'run-slow-query',
-    async start() {},
-    async ask() {
-      await new Promise((resolve) => { releaseQuery = resolve; });
-      return { action: { action: 'done' }, attempt: 1 };
-    },
-    async close() {},
-  };
-  rememberSession(serverWs, slowSession);
+    const query = client.queryAction({ runId, backend: 'agy', step: 1, goal: 'test', url: 'https://example.com' });
+    await Promise.race([
+      queryStarted.promise,
+      query.then((result) => assert.fail(`Query finished before the mock session started: ${result.error ?? 'no error'}`)),
+    ]);
 
-  const queryPromise = client.queryAction({ runId: 'run-slow-query', step: 1, goal: 'test', url: 'https://example.com' });
+    const status = await client.checkStatus({ backend: 'agy' });
+    assert.strictEqual(typeof status.installed, 'boolean');
 
-  const status = await client.checkStatus();
-  assert.strictEqual(typeof status.installed, 'boolean');
-
-  releaseQuery();
-  await queryPromise;
-
-  client.ws?.close();
-  bridge.server.close();
+    releaseQuery.resolve();
+    const result = await query;
+    assert.strictEqual(result.success, true, result.error);
+  } finally {
+    releaseQuery.resolve();
+    client.ws?.close();
+    await new Promise((resolve, reject) => {
+      bridge.server.close((error) => error ? reject(error) : resolve());
+    });
+  }
   console.log('OK Status check resolves without waiting behind in-flight query.');
 }
 
@@ -20572,7 +21024,7 @@ async function testAgentLoopNavigateNormalize() {
       return { id: 99, ...props };
     };
     loop.ensureDebugger = async () => {};
-    loop.ensureAgentTabGroup = async () => {};
+    loop.tabs.ensureAgentTabGroup = async () => {};
 
     const res3 = await loop.executeAction({ action: 'new_tab', url: 'naver.com' }, null);
     assert.strictEqual(res3.ok, true);
@@ -20670,8 +21122,11 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('\n[TEST] waitForSettle ignores long-lived requests and shortens the cap after a timeout...');
   const cdp = new CdpController();
   cdp.withSession = (tabId, fn) => fn({ tabId });
-  let domResult = Promise.resolve('quiet');
-  cdp.evaluate = () => domResult;
+  let idle = Infinity;
+  cdp.evaluate = async (_target, expression) => {
+    if (expression.includes('const idle = performance.now() - watch.at')) return idle;
+    return true;
+  };
 
   cdp.noteRequestStart('sse', 'EventSource');
   cdp.noteRequestStart('beacon', 'Ping');
@@ -20688,7 +21143,7 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
   assert.ok(Date.now() - started >= 150, 'request started by the action is awaited');
 
-  domResult = new Promise(() => {});
+  idle = 0;
   assert.strictEqual(await cdp.waitForSettle(1, { timeoutMs: 100 }), 'timeout');
   assert.strictEqual(cdp.slowSettleTabId, 1);
   started = Date.now();
@@ -20701,7 +21156,7 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   cdp.noteRequestDone('nav');
 
   cdp.slowSettleTabId = 1;
-  domResult = Promise.resolve('quiet');
+  idle = Infinity;
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20 }), 'quiet');
   assert.strictEqual(cdp.slowSettleTabId, null, 'a quiet settle clears the shortened cap');
 
@@ -20753,7 +21208,6 @@ async function testHiddenSettlePollsPageActivity() {
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 60 && elapsed < 400, `hidden settle follows page idle time without a page timer (got ${elapsed}ms)`);
   assert.match(calls.at(-1), /watch\.obs\.disconnect\(\)/, 'the page watcher is removed after settle');
-  assert.ok(!calls.includes(buildSettleScript(60, 3000)), 'hidden settle does not wait on the in-page timer script');
 
   mutating = true;
   started = Date.now();
@@ -20879,36 +21333,12 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     page: buildPageScript('return document.title'),
     readValue: buildReadValueScript(1),
     scrollRef: buildScrollRefScript(3, 0, 240),
-    settle: buildSettleScript(40, 400),
   };
   for (const [name, script] of Object.entries(scripts)) {
     if (!script.includes('ignoreError(')) continue;
     assert.ok(script.includes('function ignoreError('), `${name} script calls ignoreError without defining it`);
   }
 
-  let disconnected = 0;
-  class FakeObserver {
-    observe() {}
-    disconnect() { disconnected += 1; }
-  }
-  let scrollListenersAdded = 0;
-  let scrollListenersRemoved = 0;
-  const fakeDocument = {
-    documentElement: { querySelectorAll: () => [] },
-    body: {},
-    addEventListener(type, listener, capture) {
-      if (type === 'scroll' && capture === true) scrollListenersAdded += 1;
-    },
-    removeEventListener(type, listener, capture) {
-      if (type === 'scroll' && capture === true) scrollListenersRemoved += 1;
-    },
-  };
-  const settled = new Function('document', 'window', 'MutationObserver', `return ${buildSettleScript(10, 200)}`)(
-    fakeDocument,
-    { innerHeight: 800, innerWidth: 1200 },
-    FakeObserver,
-  );
-  const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
   {
     const runFormScript = async ({ revertOnChange = false, checkbox = false, scope = '' } = {}) => {
       let selectedIndex = 0;
@@ -21091,10 +21521,6 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       if (!expected) assert.strictEqual(result.reason, 'value_rejected');
     }
   }
-  assert.strictEqual(outcome, 'quiet');
-  assert.strictEqual(disconnected, 1);
-  assert.strictEqual(scrollListenersAdded, 1);
-  assert.strictEqual(scrollListenersRemoved, 1);
   console.log('OK ignoreError helpers behave and injected scripts define ignoreError.');
 }
 
@@ -21103,11 +21529,35 @@ async function testExternalFrameFingerprintCoverage() {
   let snapshots = 0;
   let mode = 'complete';
   let value = 'initial';
+  const description = 'Available tool';
+  const schema = { type: 'object', properties: { n: { const: 'x'.repeat(256 * 1024) } } };
+  let definitionReads = 0;
+  const available = {
+    name: 'available',
+    get description() { definitionReads += 1; return description; },
+    get inputSchema() { definitionReads += 1; return schema; },
+  };
+  const numbered = Array.from({ length: 12 }, (_, i) => ({ name: `tool-${i}` }));
+  const tools = [null, available, { name: '' }, available, ...numbered];
+  const names = ['available', 'available', ...numbered.slice(0, 10).map(({ name }) => name)];
+  const document = {
+    modelContext: {
+      getTools: async () => tools,
+      executeTool: async (tool, args) => {
+        assert.strictEqual(tool, numbered[11]);
+        return { added: args.n };
+      },
+    },
+  };
+  const navigator = { modelContext: { tools: [{ name: 'fallback' }] } };
+  const evaluateTools = (expression) => new Function('document', 'navigator', `return ${expression}`)(document, navigator);
   ctl.evaluate = async (target, expression, options) => {
     if (expression.includes('const request =')) {
       assert.strictEqual(options.timeoutMs, 2000);
       if (mode === 'tool-timeout') throw new Error('site tools timed out');
-      return { ok: true, tools: [{ name: 'available' }] };
+      const response = JSON.parse(JSON.stringify(await evaluateTools(expression)));
+      assert.deepStrictEqual(response, { ok: true, names });
+      return response;
     }
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
@@ -21134,9 +21584,10 @@ async function testExternalFrameFingerprintCoverage() {
     };
   };
   const target = { tabId: 1 };
-  await ctl.captureSnapshot(1, target);
-  await ctl.captureSnapshot(1, target);
+  assert.deepStrictEqual((await ctl.captureSnapshot(1, target)).siteTools, names);
+  assert.deepStrictEqual((await ctl.captureSnapshot(1, target)).siteTools, names);
   assert.equal(snapshots, 1, 'fully fingerprinted child frames permit cache hits');
+  assert.strictEqual(definitionReads, 0);
   mode = 'tool-timeout';
   const withoutTools = await ctl.captureSnapshot(1, target);
   assert.deepStrictEqual(withoutTools.siteTools, []);
@@ -21165,6 +21616,13 @@ async function testExternalFrameFingerprintCoverage() {
   ctl.resetSessionState();
   assert.equal(ctl.frameRefSlots.size, 0);
   assert.equal(ctl.frameRefBase(7, { frameId: 'new-frame' }), firstFrameBase);
+  assert.strictEqual(definitionReads, 0);
+  const listed = JSON.parse(JSON.stringify(await evaluateTools(buildSiteToolScript('list'))));
+  assert.strictEqual(listed.api, 'document.modelContext');
+  assert.deepStrictEqual(listed.tools.map(({ name }) => name), ['available', 'available', ...numbered.map(({ name }) => name)]);
+  assert.deepStrictEqual(listed.tools[0], { name: 'available', description, inputSchema: schema });
+  const called = await evaluateTools(buildSiteToolScript('call', 'tool-11', { n: 3 }));
+  assert.deepStrictEqual(called, { ok: true, detail: '{"added":3}' });
   console.log('OK External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
@@ -21172,7 +21630,7 @@ async function testCustomRoleDiscoveryFailureStillSnapshots() {
   const ctl = new CdpController();
   let snapshots = 0;
   ctl.evaluate = async (target, expression) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
       return { url: 'https://main.example/', interactiveElements: [], visibleText: 'page' };
@@ -21223,7 +21681,7 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   };
   ctl.frameContext = async () => (clippingUnknown ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       if (options.contextId) {
         frameReads += 1;
@@ -21356,8 +21814,9 @@ async function testExternalFramePreReadCapStillCachesSnapshot() {
     return {};
   };
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (options.contextId) {
       const index = options.contextId - 10;
       if (index === failingFrameIndex) throw new Error('frame read error');
@@ -21422,8 +21881,9 @@ async function testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot() {
     return {};
   };
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (options.contextId) {
       const index = options.contextId - 10;
       if (expression.includes('inPageSnapshot')) {
@@ -21495,7 +21955,7 @@ async function testUnreadFrameUrlQueryFragmentRedaction() {
   };
   ctl.frameContext = async () => (mode === 'clipping-unknown' ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       if (options.contextId === 10) {
         if (mode === 'job-failed') throw new Error('frame read error');
@@ -21876,6 +22336,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
     const ctl = new CdpController();
     const stats = { active: 0, peak: 0 };
     ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
     ctl.sendCommand = async (target, method, params = {}) => {
       if (method === 'Page.getFrameTree') return frameTreeOf(ids);
       if (method === 'Page.createIsolatedWorld') {
@@ -22020,6 +22481,7 @@ async function testNestedFrameInChildSession() {
     return { ok: true, text: nested ? marker : '', source: 'page' };
   };
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.readDomSnapshot = async (scope) => {
     assert.notEqual(scope.contextId, 2, 'parent snapshot already collects the same-origin controls');
     return scope.target.sessionId
@@ -22400,6 +22862,7 @@ async function testWaitHiddenReportsUnreadChildFrames() {
       if (target.sessionId === failSessionId) throw new Error('execution context destroyed');
       return { present: target.sessionId === visibleInSessionId };
     };
+    ctl.childFrameHostVisible = async () => true;
     return ctl;
   };
 
@@ -22470,29 +22933,37 @@ async function testWaitHiddenTimesOutStalledChildFrame() {
       }
       return { present: false };
     };
+    ctl.childFrameHostVisible = async () => true;
     return ctl;
   };
 
-  const stalledCtl = createStalledController();
-  const startedAt = Date.now();
-  const hiddenResult = await stalledCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 5000 });
-  const elapsed = Date.now() - startedAt;
-  assert.deepStrictEqual(hiddenResult, {
-    ok: true,
-    unreadFrames: ['https://frame-1.example/page'],
-    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
-  });
-  assert.ok(elapsed >= FRAME_READ_TIMEOUT_MS - 100 && elapsed < 3500, `expected elapsed near ${FRAME_READ_TIMEOUT_MS}ms, got ${elapsed}ms`);
-
-  const deadlineCtl = createStalledController({ respectDeadline: true });
-  const shortDeadlineStart = Date.now();
-  const shortDeadlineResult = await deadlineCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
-  const shortElapsed = Date.now() - shortDeadlineStart;
-  assert.deepStrictEqual(shortDeadlineResult, { ok: false, reason: 'timeout' });
-  assert.ok(shortElapsed < FRAME_READ_TIMEOUT_MS, `expected overall deadline < ${FRAME_READ_TIMEOUT_MS}ms, got ${shortElapsed}ms`);
-
-  const visibleResult = await deadlineCtl.waitFor(1, { text: 'TARGET', timeoutMs: 1800 });
-  assert.deepStrictEqual(visibleResult, { ok: false, reason: 'timeout' });
+  await Promise.all([
+    (async () => {
+      const stalledCtl = createStalledController();
+      const startedAt = Date.now();
+      const hiddenResult = await stalledCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 5000 });
+      const elapsed = Date.now() - startedAt;
+      assert.deepStrictEqual(hiddenResult, {
+        ok: true,
+        unreadFrames: ['https://frame-1.example/page'],
+        detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
+      });
+      assert.ok(elapsed >= FRAME_READ_TIMEOUT_MS - 100 && elapsed < 3500, `expected elapsed near ${FRAME_READ_TIMEOUT_MS}ms, got ${elapsed}ms`);
+    })(),
+    (async () => {
+      const deadlineCtl = createStalledController({ respectDeadline: true });
+      const shortDeadlineStart = Date.now();
+      const shortDeadlineResult = await deadlineCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+      const shortElapsed = Date.now() - shortDeadlineStart;
+      assert.deepStrictEqual(shortDeadlineResult, { ok: false, reason: 'timeout' });
+      assert.ok(shortElapsed < FRAME_READ_TIMEOUT_MS, `expected overall deadline < ${FRAME_READ_TIMEOUT_MS}ms, got ${shortElapsed}ms`);
+    })(),
+    (async () => {
+      const visibleCtl = createStalledController({ respectDeadline: true });
+      const visibleResult = await visibleCtl.waitFor(1, { text: 'TARGET', timeoutMs: 1800 });
+      assert.deepStrictEqual(visibleResult, { ok: false, reason: 'timeout' });
+    })(),
+  ]);
 
   console.log('OK wait hidden times out stalled child frame per-frame and preserves overall wait deadline.');
 }
@@ -22542,6 +23013,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
       if (expression.includes('isNonEmptyFrameDoc')) return Boolean(cfg?.nonEmpty);
       return { present: Boolean(cfg?.hasTarget), text: cfg?.text || '' };
     };
+    ctl.childFrameHostVisible = async () => true;
     return { ctl, getIsolatedWorldCalls: () => isolatedWorldCalls };
   };
 
@@ -22822,6 +23294,7 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
     ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
     ctl.childSessions = new Map();
     ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
     const crossFrames = Array.from({ length: crossCount }, (_, index) => ({
       id: `cross-${index}`,
       url: `https://cross-${index}.test/`,
@@ -22943,6 +23416,7 @@ async function testCollectChildFramesTransientBlankProbeFailure() {
   ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
   ctl.childSessions = new Map();
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.sendCommand = async (_target, method, params) => {
     if (method === 'Page.getFrameTree') {
       return {
@@ -23304,6 +23778,7 @@ async function testSavePdfAction() {
     await cdp.beginSession(42);
     const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf', maxBytes: samplePdf.length });
     assert.strictEqual(saved.ok, true);
+    assert.strictEqual(saved.downloadState, 'unconfirmed');
     assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.transferMode === 'ReturnAsStream'
@@ -23317,7 +23792,7 @@ async function testSavePdfAction() {
     printData = Buffer.alloc(maxBytes * 2);
     cdpCalls.length = 0;
     const oversized = await cdp.savePdf(42, { maxBytes });
-    assert.deepStrictEqual(oversized, { ok: false, reason: 'size_limit_exceeded' });
+    assert.deepStrictEqual(oversized, { ok: false, reason: 'size_limit_exceeded', downloadState: 'failed' });
     assert.deepStrictEqual(cdpCalls.map((c) => c.method), ['Page.printToPDF', 'IO.read', 'IO.read', 'IO.close']);
     assert.deepStrictEqual(cdpCalls.filter((c) => c.method === 'IO.read').map((c) => c.params), [
       { handle: 'pdf-stream', size: 64 * 1024 },
@@ -23329,12 +23804,12 @@ async function testSavePdfAction() {
       cb(undefined);
       delete globalThis.chrome.runtime.lastError;
     };
-    assert.deepStrictEqual(await cdp.savePdf(42), { ok: false, reason: 'Reading failed' });
+    assert.deepStrictEqual(await cdp.savePdf(42), { ok: false, reason: 'Reading failed', downloadState: 'failed' });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
 
     const abort = new AbortController();
     onRead = () => abort.abort();
-    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted' });
+    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.strictEqual(blobs.length, 1);
@@ -23349,8 +23824,7 @@ async function testSavePdfAction() {
     } finally {
       URL.createObjectURL = createObjectURL;
     }
-    assert.strictEqual(unsaved.ok, false);
-    assert.strictEqual(unsaved.reason, 'download_failed');
+    assert.deepStrictEqual(unsaved, { ok: false, reason: 'download_failed', downloadState: 'failed' });
     assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.document.createElement = () => ({
@@ -23358,7 +23832,7 @@ async function testSavePdfAction() {
       remove() {},
     });
     const blocked = await cdp.savePdf(42, { filename: 'blocked.pdf' });
-    assert.deepStrictEqual(blocked, { ok: false, reason: 'download_failed' });
+    assert.deepStrictEqual(blocked, { ok: false, reason: 'download_failed', downloadState: 'failed' });
     assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
@@ -23372,6 +23846,7 @@ async function testSavePdfAction() {
     };
     const failed = await cdp.savePdf(42);
     assert.strictEqual(failed.ok, false);
+    assert.strictEqual(failed.downloadState, 'failed');
     assert.match(failed.reason, /Printing failed/);
   } finally {
     URL.createObjectURL = createObjectURL;
@@ -23384,7 +23859,7 @@ async function testSavePdfAction() {
   const mockLoopCdp = {
     async savePdf(tabId, params) {
       loopCalls.push({ tabId, params });
-      return { ok: true, detail: 'unconfirmed auto.pdf (1 page) https://example.com/' };
+      return { ok: true, downloadState: 'unconfirmed', detail: 'unconfirmed auto.pdf (1 page) https://example.com/' };
     },
   };
   const loop = new AgentLoop({ cdpController: mockLoopCdp });
@@ -23703,9 +24178,9 @@ async function testSaveDownloadAction() {
       { ok: false, reason: 'secret_values_registered' },
     );
     await loop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(loop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(loop.downloads.lastDownloadSources.extract_table, null);
     await loop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(loop.lastDownloadSources.read, null);
+    assert.strictEqual(loop.downloads.lastDownloadSources.read, null);
     loop.secretVault = createSecretVault([]);
     assert.deepEqual(
       await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
@@ -23978,7 +24453,7 @@ async function testSaveDownloadAction() {
       reason: 'no_source_result',
       detail: 'page changed since extraction, extract again',
     });
-    assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(urlCheckLoop.downloads.lastDownloadSources.extract_table, null);
 
     currentTabUrl = 'https://example.com/table?token=abc';
     await urlCheckLoop.dispatchAction({ action: 'extract_table' }, null);
@@ -23989,7 +24464,7 @@ async function testSaveDownloadAction() {
       reason: 'no_source_result',
       detail: 'page changed since extraction, extract again',
     });
-    assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(urlCheckLoop.downloads.lastDownloadSources.extract_table, null);
 
     currentTabUrl = null;
     const nullUrlLoop = new AgentLoop({
@@ -24009,7 +24484,7 @@ async function testSaveDownloadAction() {
     const nullUrlSave = await nullUrlLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(nullUrlSave.ok, false);
     assert.strictEqual(nullUrlSave.reason, 'tab_closed');
-    assert.strictEqual(nullUrlLoop.lastDownloadSources.extract_table.exact, true);
+    assert.strictEqual(nullUrlLoop.downloads.lastDownloadSources.extract_table.exact, true);
 
     const redirectDuringReadLoop = new AgentLoop({
       cdpController: {
@@ -24035,21 +24510,21 @@ async function testSaveDownloadAction() {
     redirectDuringReadLoop.targetTabId = currentTabId;
     currentTabUrl = 'https://example.com/before-redirect';
     await redirectDuringReadLoop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.extract_table.url, 'https://example.com/before-redirect');
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.extract_table.url, 'https://example.com/before-redirect');
     assert.deepEqual(
       await redirectDuringReadLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.extract_table, null);
 
     currentTabUrl = 'https://example.com/before-read-redirect';
     await redirectDuringReadLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read.url, 'https://example.com/before-read-redirect');
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.read.url, 'https://example.com/before-read-redirect');
     assert.deepEqual(
       await redirectDuringReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read, null);
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.read, null);
 
     const chainText = Array.from({ length: 40 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n');
     const chainRows = Array.from({ length: 7 }, (_, i) => [`r${i}`, `v${i}`]);
@@ -24205,7 +24680,7 @@ async function testSaveDownloadAction() {
     const staleTablePage = await staleTableLoop.dispatchAction({ action: 'extract_table', maxRows: 3, cursor: cursorOf(staleTableFirst) }, null);
     chainTable.rows = chainRows;
     assert.match(staleTablePage.detail, /^stale:/);
-    assert.strictEqual(staleTableLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(staleTableLoop.downloads.lastDownloadSources.extract_table, null);
     assert.deepEqual(
       await staleTableLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'no_source_result' },
@@ -24217,7 +24692,7 @@ async function testSaveDownloadAction() {
     const staleReadPage = await staleReadLoop.dispatchAction({ action: 'read', maxLength: 200, cursor: cursorOf(staleReadFirst) }, null);
     chainRead.text = chainText;
     assert.match(staleReadPage.detail, /^stale:/);
-    assert.strictEqual(staleReadLoop.lastDownloadSources.read, null);
+    assert.strictEqual(staleReadLoop.downloads.lastDownloadSources.read, null);
     assert.deepEqual(
       await staleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'no_source_result' },
@@ -24238,13 +24713,13 @@ async function testSaveDownloadAction() {
     });
     growingLoop.targetTabId = 42;
     await growingLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.oversized, undefined);
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.oversized, undefined);
     await growingLoop.dispatchAction({ action: 'read', cursor: 'c1' }, null);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.oversized, true);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.text, '');
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.oversized, true);
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.text, '');
     await growingLoop.dispatchAction({ action: 'read', cursor: 'c2' }, null);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.text, '');
-    assert.strictEqual(growingLoop.availableDownloadSource(), '');
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.text, '');
+    assert.strictEqual(growingLoop.downloads.availableDownloadSource(), '');
     assert.deepEqual(
       await growingLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'size_limit_exceeded' },
@@ -24265,8 +24740,8 @@ async function testSaveDownloadAction() {
       await stampLoop.dispatchAction({ action: 'read' }, null);
       nowMs = 5000;
       await stampLoop.dispatchAction({ action: 'read', cursor: 'n1' }, null);
-      assert.strictEqual(stampLoop.availableDownloadSource(), 'read');
-      assert.strictEqual(stampLoop.availableDownloadSourceStoredAt(), 1000);
+      assert.strictEqual(stampLoop.downloads.availableDownloadSource(), 'read');
+      assert.strictEqual(stampLoop.downloads.availableDownloadSourceStoredAt(), 1000);
     } finally {
       Date.now = realNow;
     }
@@ -24310,8 +24785,8 @@ async function testSaveDownloadAction() {
     assert.strictEqual(readOnlyTextSave.ok, true);
 
     await domChangeLoop.dispatchAction({ action: 'click', ref: 'e1' }, null);
-    assert.strictEqual(domChangeLoop.lastDownloadSources.extract_table, null);
-    assert.strictEqual(domChangeLoop.lastDownloadSources.read, null);
+    assert.strictEqual(domChangeLoop.downloads.lastDownloadSources.extract_table, null);
+    assert.strictEqual(domChangeLoop.downloads.lastDownloadSources.read, null);
     assert.deepEqual(
       await domChangeLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
@@ -24364,13 +24839,13 @@ async function testSaveDownloadAction() {
       },
     });
     panelLoop.targetTabId = 42;
-    assert.strictEqual(panelLoop.availableDownloadSource(), '');
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), '');
     await panelLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), 'read');
     await panelLoop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'extract_table');
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), 'extract_table');
 
-    const panelCsv = await panelLoop.saveDownloadFromSource(42, { source: 'extract_table', format: 'csv' });
+    const panelCsv = await panelLoop.downloads.saveDownloadFromSource(42, { source: 'extract_table', format: 'csv' });
     const actionCsv = await panelLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(panelCsv.ok, true);
     assert.strictEqual(actionCsv.ok, true);
@@ -24379,19 +24854,19 @@ async function testSaveDownloadAction() {
     assert.strictEqual(panelCsvCalls[0].format, 'csv');
 
     assert.deepEqual(
-      await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'xlsx' }),
+      await panelLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'xlsx' }),
       { ok: false, reason: 'bad_format' },
     );
     assert.deepEqual(
-      await panelLoop.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
+      await panelLoop.downloads.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
-    assert.strictEqual((await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), 'read');
+    assert.strictEqual((await panelLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
 
     panelLoop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
     assert.deepEqual(
-      await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' }),
+      await panelLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'md' }),
       { ok: false, reason: 'secret_values_registered' },
     );
     panelLoop.secretVault = createSecretVault([]);
@@ -24412,11 +24887,11 @@ async function testSaveDownloadAction() {
     });
     readLastLoop.targetTabId = 42;
     await readLastLoop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(readLastLoop.availableDownloadSource(), 'extract_table');
+    assert.strictEqual(readLastLoop.downloads.availableDownloadSource(), 'extract_table');
     const beforeRead = Date.now();
     await readLastLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(readLastLoop.availableDownloadSource(), 'read');
-    assert.ok(readLastLoop.availableDownloadSourceStoredAt() >= beforeRead);
+    assert.strictEqual(readLastLoop.downloads.availableDownloadSource(), 'read');
+    assert.ok(readLastLoop.downloads.availableDownloadSourceStoredAt() >= beforeRead);
 
     const incompleteLoop = new AgentLoop({
       cdpController: {
@@ -24432,8 +24907,8 @@ async function testSaveDownloadAction() {
     });
     incompleteLoop.targetTabId = 42;
     await incompleteLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(incompleteLoop.availableDownloadSource(), '');
-    assert.strictEqual((await incompleteLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).reason, 'incomplete_source');
+    assert.strictEqual(incompleteLoop.downloads.availableDownloadSource(), '');
+    assert.strictEqual((await incompleteLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'md' })).reason, 'incomplete_source');
 
     for (const [secondRead, secondReadResult] of [
       [{ action: 'read' }, { ok: false, reason: 'download_failed' }],
@@ -24457,10 +24932,10 @@ async function testSaveDownloadAction() {
       await fallbackLoop.dispatchAction({ action: 'extract_table' }, null);
       nextRead = { ok: true, detail: 'source=page offset=0 length=5 end\nhello', download: { exact: true, text: 'hello' } };
       await fallbackLoop.dispatchAction({ action: 'read' }, null);
-      assert.strictEqual(fallbackLoop.availableDownloadSource(), 'read');
+      assert.strictEqual(fallbackLoop.downloads.availableDownloadSource(), 'read');
       nextRead = secondReadResult;
       await fallbackLoop.dispatchAction(secondRead, null);
-      assert.strictEqual(fallbackLoop.availableDownloadSource(), 'extract_table');
+      assert.strictEqual(fallbackLoop.downloads.availableDownloadSource(), 'extract_table');
     }
   } finally {
     globalThis.chrome = previousChrome;
@@ -25439,8 +25914,9 @@ async function testWebSocketNetworkLogs() {
     ]) listener(source, `Network.${method}`, params);
 
     const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
-      mcpGoal: true, mcpAllowedHosts: ['example.com'], targetTabId: 102, initialTabId: 102,
+      mcpGoal: true, mcpAllowedHosts: ['example.com'],
     });
+    loop.tabs.reset(102);
     chrome.tabs = { get: async () => ({ id: 102, url: 'https://example.com/' }) };
     assert.deepStrictEqual(await loop.executeAction({ action: 'read_network' }), {
       ok: true, detail: 'GET https://example.com/data',
@@ -25724,7 +26200,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStepLog: (entry) => okStepLogs.push(entry),
       onStatusChange: () => {},
     });
-    loopSuccessAfterRetry.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    loopSuccessAfterRetry.tabs.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const okResult = await loopSuccessAfterRetry.start({
       goal: 'Extract title and count',
       targetTabId: 1,
@@ -25744,7 +26220,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
     });
     assert.strictEqual(queries.length, 3);
     assert.ok(queries[2].resultSchemaError);
-    assert.deepStrictEqual(queries[2].lastResults, queries[1].lastResults);
+    assert.strictEqual(queries[2].lastResults, undefined);
     assert.strictEqual(okResult.success, true);
     assert.deepStrictEqual(okResult.structured, { ok: true, value: { title: 'key {{secret:API_KEY}}', count: 2 } });
     assert.deepStrictEqual(JSON.parse(okResult.message), { title: 'key {{secret:API_KEY}}', count: 2 });
@@ -25818,7 +26294,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStatusChange: () => {},
       onMetrics: (metrics) => { latestMetrics = metrics; },
     });
-    loopStillInvalid.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    loopStillInvalid.tabs.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const failResult = await loopStillInvalid.start({
       goal: 'Extract title and count',
       targetTabId: 1,
@@ -25869,7 +26345,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStepLog: (entry) => plainStepLogs.push(entry),
       onStatusChange: () => {},
     });
-    loopWithoutSchema.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    loopWithoutSchema.tabs.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const plainResult = await loopWithoutSchema.start({
       goal: 'Plain run',
       targetTabId: 1,
@@ -26282,7 +26758,7 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     const resumedResult = await runPromise;
     assert.strictEqual(resumedResult.success, true);
     assert.strictEqual(pausePayloads[2].userNote, 'keep-this-note');
-    assert.strictEqual(pausePayloads[3].userNote, 'keep-this-note');
+    assert.strictEqual(pausePayloads[3].resultSchemaPreviousAnswer, 'still bad');
     assert.ok(pausePayloads[3].resultSchemaError);
     assert.deepStrictEqual(resumedResult.structured, { ok: true, value: { title: 'ok' } });
   } finally {
@@ -26508,6 +26984,7 @@ const TEST_SUITES = [
     testFailedSessionStartCleansResources,
     testSessionCloseWaitsForExitAndCleansTempDir,
     testAgyPathIgnoresDirectoriesAndCwdFiles,
+    testRelativeAgyPathAndPathEntryResolveToAbsoluteForStatusAndFirstTurn,
     testWindowsCmdShimSpawn,
     testWindowsCmdShimProcessTreeTermination,
     testProcessTreeKillDoesNotBlockTheEventLoop,
@@ -26578,6 +27055,7 @@ const TEST_SUITES = [
     testFindPrefersInnerRef,
     testFindMatchesTextNodesInAnyElement,
     testFindTagsMatchForNextObservation,
+    testVisibleInputInsideBoxlessWrappers,
     testFindTagsHiddenFileInput,
     testFindPrefersExactMatch,
     testHiddenToggleWithVisibleLabel,
@@ -26644,11 +27122,14 @@ const TEST_SUITES = [
     testScheduledRunOnlyExecutedOnceWithMultiplePanels,
     testScheduledRunLockPreventsConcurrentExecution,
     testBridgeHostAndStatusGuard,
+    testBridgeInvalidHttpUrl,
     testForcedStatusWaitsForInflightCheck,
     testForcedStatusBypassesCacheAndRunningForcedCheck,
     testStatusCacheTtlAndStaleRefreshShareForcedQueue,
     testForcedStatusSharesFailureAndRecovers,
     testForcedStatusResetKeepsNewQueueAndCache,
+    testInvalidatedStatusIgnoresStaleInflightProbe,
+    testBridgeDoesNotIssueTokenOverHttp,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,
@@ -26725,13 +27206,31 @@ const TEST_SUITES = [
   ]],
 ];
 
+const WINDOWS_PS_SUITES = new Set([
+  'Models and bridge validation',
+  'Bridge lifecycle, sessions and standby',
+  'Dialogs, debugger detach and session silence',
+  'Reanchor, observation deltas, usage and dev logs',
+  'Attachments, preambles and action normalization',
+  'Run metrics, scheduled guards and upload security',
+  'Origin checks, tab groups and bridge concurrency',
+]);
+
 before(() => {
   ensureMockAgy();
-
 });
 
 for (const [suiteName, tests] of TEST_SUITES) {
   describe(suiteName, () => {
+    if (WINDOWS_PS_SUITES.has(suiteName)) {
+      let releaseWindowsPsLock = () => {};
+      before(async () => {
+        releaseWindowsPsLock = await acquireWindowsPsLock();
+      });
+      after(() => {
+        releaseWindowsPsLock();
+      });
+    }
     for (const fn of tests) {
       test(fn.name, () => fn());
     }

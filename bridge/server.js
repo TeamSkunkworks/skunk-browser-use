@@ -1,34 +1,131 @@
 import http from 'http';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
 import crypto from 'crypto';
-import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
-import { fileURLToPath } from 'url';
-import { isAgyLoginFailure } from './agy-client.js';
-import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
-import { agentSupportsImages, closeAgentStatusChecks, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
-import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './dev-log.js';
-import { runLocalAction } from './local-actions.js';
-import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
+import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
+import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
+import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './core/dev-log.js';
+import { isMainModule } from './core/main-module.js';
+import { runLocalAction } from './local/local-actions.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/shared/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
-import { normalizeUserImages } from '../extension/user-images.js';
-import { normalizeUserInstructions } from '../extension/user-instructions.js';
-import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
-import { pickDefaultModel } from '../extension/model-options.js';
-import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
-import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
-import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
+import { normalizeUserImages } from '../extension/settings/user-images.js';
+import { modelScreenFrameFits } from '../extension/agent/media/screen-capture.js';
+import { pickDefaultModel } from '../extension/shared/model-options.js';
+import { supportActionExecution } from '../extension/shared/action-execution.js';
+import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
+import { handleMcpRpc, incomingQueryScope, isRpcRequest, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
+import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
+import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
 import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
+import {
+  AUTH_SUBPROTOCOL,
+  AUTH_TOKEN_PREFIX,
+  DEFAULT_EXTENSION_ID,
+  ensureSharedToken,
+  extractHttpToken,
+  extractWsToken,
+  getAllowedExtensionOrigins,
+  getOrCreateSharedToken,
+  isAllowedExtensionOrigin,
+  isAllowedHost,
+  isLoopbackAddress,
+  getSharedTokenFile,
+  loadSharedToken,
+  maskToken,
+  restrictTokenFile,
+  tokensMatch,
+} from './core/auth.js';
+import {
+  SESSION_IDLE_LIMIT_MS,
+  STANDBY_IDLE_LIMIT_MS,
+  abortQueries,
+  armIdleClose,
+  armQueryDeadline,
+  armRunImagesIdle,
+  armStandbySession,
+  askSession,
+  canReuseSession,
+  claimStandbySession,
+  clearIdleClose,
+  closeAllSessions,
+  closeAllStandbySessions,
+  closeRunSession,
+  closeSession,
+  closeStandbySession,
+  drainSessionWork,
+  enqueueMessage,
+  forgetClientRunImages,
+  forgetRunImages,
+  isolatedSessions,
+  markRunPaused,
+  rememberRunImages,
+  rememberSession,
+  resetSessionFactory,
+  runImagesExpired,
+  runImagesFor,
+  sessionSlot,
+  sessions,
+  setSessionFactory,
+  standbySessions,
+  summarizeTurnMetrics,
+  trackQuery,
+  unmarkRunPaused,
+  untrackQuery,
+} from './core/session-registry.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const SESSION_ERROR_MESSAGES = new Map([
+  ['AGY_SESSION_ENDED', 'CLI 세션이 종료되었습니다.'],
+  ['AGY_SESSION_TIMEOUT', 'CLI 응답 대기 시간이 초과되었습니다.'],
+  ['AGY_SESSION_ABORTED', '작업이 중지되었습니다.'],
+  ['ABORTED', '작업이 중지되었습니다.'],
+  ['PAUSED', '질의가 일시정지되었습니다.'],
+  ['AGY_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
+  ['AGY_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
+  ['AGY_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
+]);
+
+export {
+  AUTH_SUBPROTOCOL,
+  AUTH_TOKEN_PREFIX,
+  DEFAULT_EXTENSION_ID,
+  extractHttpToken,
+  extractWsToken,
+  getAllowedExtensionOrigins,
+  getOrCreateSharedToken,
+  isAllowedExtensionOrigin,
+  isAllowedHost,
+  loadSharedToken,
+  maskToken,
+  restrictTokenFile,
+  tokensMatch,
+  SESSION_IDLE_LIMIT_MS,
+  STANDBY_IDLE_LIMIT_MS,
+  armIdleClose,
+  armRunImagesIdle,
+  armStandbySession,
+  askSession,
+  claimStandbySession,
+  closeAllSessions,
+  closeAllStandbySessions,
+  closeRunSession,
+  closeSession,
+  closeStandbySession,
+  forgetClientRunImages,
+  forgetRunImages,
+  rememberRunImages,
+  rememberSession,
+  resetSessionFactory,
+  runImagesFor,
+  sessions,
+  setSessionFactory,
+  standbySessions,
+  summarizeTurnMetrics,
+};
 
 const HOST = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
 const PORT = parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10);
-const TOKEN_FILE = path.join(__dirname, 'secret.token');
 
 function bridgeIdentityFields() {
   return {
@@ -39,220 +136,9 @@ function bridgeIdentityFields() {
   };
 }
 
-function runIcacls(args) {
-  const result = spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true });
-  if (result.error || result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || result.error?.message || 'icacls failed').trim());
-  }
-  return result.stdout || '';
-}
-
-function parseIcaclsEntries(stdout, file) {
-  const entries = [];
-  const fileKey = file.toLowerCase();
-  const quotedKey = `"${file}"`.toLowerCase();
-  for (const line of stdout.split(/\r?\n/)) {
-    let text = line.trim();
-    if (!text) continue;
-    const lower = text.toLowerCase();
-    if (lower.startsWith(quotedKey)) text = text.slice(quotedKey.length).trim();
-    else if (lower.startsWith(fileKey)) text = text.slice(file.length).trim();
-    const match = text.match(/^(.*):((?:\([^)]+\))+)$/);
-    if (!match) continue;
-    entries.push({
-      principal: match[1].trim(),
-      inherited: match[2].includes('(I)'),
-    });
-  }
-  return entries;
-}
-
-function principalTail(principal) {
-  const parts = principal.split('\\');
-  return parts[parts.length - 1];
-}
-
-function principalsMatch(left, right) {
-  return left.localeCompare(right, undefined, { sensitivity: 'accent' }) === 0;
-}
-
-function isSystemPrincipal(principal) {
-  return principalsMatch(principalTail(principal), 'SYSTEM') || principalsMatch(principal, 'S-1-5-18');
-}
-
-function isCurrentUserPrincipal(principal, username, whoamiName) {
-  if (whoamiName && principalsMatch(principal, whoamiName)) return true;
-  return principalsMatch(principalTail(principal), username);
-}
-
-function isAllowedTokenPrincipal(principal, username, whoamiName) {
-  return isSystemPrincipal(principal) || isCurrentUserPrincipal(principal, username, whoamiName);
-}
-
-function currentWindowsUser() {
-  const username = os.userInfo().username;
-  const result = spawnSync('whoami', [], { encoding: 'utf8', windowsHide: true });
-  const whoamiName = result.status === 0 ? (result.stdout || '').trim() : '';
-  return { username, whoamiName };
-}
-
-function windowsTokenAclIsRestricted(file, username, whoamiName) {
-  const entries = parseIcaclsEntries(runIcacls([file]), file);
-  if (entries.length === 0) return false;
-  if (entries.some((entry) => entry.inherited)) return false;
-  if (entries.some((entry) => !isAllowedTokenPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isCurrentUserPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isSystemPrincipal(entry.principal))) return false;
-  return true;
-}
-
-function restrictWindowsTokenFile(file) {
-  const { username, whoamiName } = currentWindowsUser();
-  const grantUser = whoamiName || username;
-  runIcacls([file, '/inheritance:r']);
-  const extras = [...new Set(
-    parseIcaclsEntries(runIcacls([file]), file)
-      .map((entry) => entry.principal)
-      .filter((principal) => !isAllowedTokenPrincipal(principal, username, whoamiName)),
-  )];
-  if (extras.length > 0) {
-    runIcacls([file, ...extras.flatMap((principal) => ['/remove', principal])]);
-  }
-  runIcacls([file, '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
-  if (!windowsTokenAclIsRestricted(file, username, whoamiName)) {
-    throw new Error('token file ACL still grants another principal');
-  }
-  return true;
-}
-
-export function loadSharedToken(file, options = {}) {
-  const restrict = options.restrict || restrictTokenFile;
-  try {
-    if (fs.existsSync(file)) {
-      const saved = fs.readFileSync(file, 'utf8').trim();
-      if (saved.length >= 16) {
-        let secured = false;
-        try {
-          secured = restrict(file) === true;
-        } catch {
-          secured = false;
-        }
-        if (!secured) {
-          console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
-          return 'agy-' + crypto.randomBytes(24).toString('hex');
-        }
-        return saved;
-      }
-    }
-  } catch (err) {
-    console.warn('Could not read saved secret.token file:', err.message);
-  }
-
-  const token = 'agy-' + crypto.randomBytes(24).toString('hex');
-  try {
-    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
-  } catch (err) {
-    console.warn('Could not persist secret.token file:', err.message);
-    return token;
-  }
-  let secured = false;
-  try {
-    secured = restrict(file) === true;
-  } catch {
-    secured = false;
-  }
-  if (!secured) {
-    try {
-      if (fs.readFileSync(file, 'utf8') === token) fs.unlinkSync(file);
-    } catch {
-    }
-    console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
-    return 'agy-' + crypto.randomBytes(24).toString('hex');
-  }
-  return token;
-}
-
-export function getOrCreateSharedToken() {
-  if (process.env.AGY_BRIDGE_TOKEN) {
-    return process.env.AGY_BRIDGE_TOKEN.trim();
-  }
-  return loadSharedToken(TOKEN_FILE);
-}
-
-export function restrictTokenFile(file) {
-  try {
-    if (process.platform !== 'win32') {
-      if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
-      return (fs.statSync(file).mode & 0o077) === 0;
-    }
-    return restrictWindowsTokenFile(file);
-  } catch (err) {
-    console.warn('Could not restrict secret.token permissions:', err.message);
-    return false;
-  }
-}
-
-const SHARED_TOKEN = getOrCreateSharedToken();
-
-export const DEFAULT_EXTENSION_ID = 'nefibgmnajbbgfafiohbgiekcdfocaci';
-export const AUTH_SUBPROTOCOL = 'agy-bridge';
-export const AUTH_TOKEN_PREFIX = 'agy-auth.';
-
-export function getAllowedExtensionOrigins() {
-  const configured = (process.env.AGY_EXTENSION_ID || '')
-    .split(',')
-    .map((id) => id.trim())
-    .filter(Boolean);
-  const ids = configured.length ? configured : [DEFAULT_EXTENSION_ID];
-  return ids.map((id) => `chrome-extension://${id}`);
-}
-
-export function isAllowedExtensionOrigin(origin) {
-  if (!origin) return false;
-  return getAllowedExtensionOrigins().includes(origin);
-}
-
-export function tokensMatch(provided, expected = SHARED_TOKEN) {
-  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided) return false;
-  const a = crypto.createHash('sha256').update(provided).digest();
-  const b = crypto.createHash('sha256').update(expected).digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-export function maskToken(token) {
-  if (!token) return '(none)';
-  return `${String(token).slice(0, 4)}${'*'.repeat(8)}`;
-}
-
-export function extractWsToken(req) {
-  const header = req.headers['x-bridge-token'];
-  if (typeof header === 'string' && header) return header;
-  const protocols = String(req.headers['sec-websocket-protocol'] || '')
-    .split(',')
-    .map((p) => p.trim());
-  for (const proto of protocols) {
-    if (proto.startsWith(AUTH_TOKEN_PREFIX)) {
-      return Buffer.from(proto.slice(AUTH_TOKEN_PREFIX.length), 'base64url').toString('utf8');
-    }
-  }
-  return '';
-}
-
-export function isAllowedHost(hostHeader, port) {
-  if (typeof hostHeader !== 'string' || !hostHeader) return false;
-  const host = hostHeader.toLowerCase();
-  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${port}`);
-}
-
-export function extractHttpToken(req) {
-  const header = req.headers['x-bridge-token'];
-  if (typeof header === 'string' && header) return header;
-  const auth = req.headers.authorization;
-  if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '');
-  return '';
-}
-
 const clientRuns = new WeakMap();
+const MAX_ENDED_RUNS = 2000;
+const endedRuns = new Set();
 const mcpGoalRuns = new WeakMap();
 
 function goalRestriction(ws, msg) {
@@ -279,46 +165,40 @@ function validateGoalAction(action, restriction, currentUrl) {
   if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
 }
 
-const pausedRuns = new WeakMap();
-
-function runIsPaused(ws, runId) {
-  return Boolean(pausedRuns.get(ws)?.has(runId || ''));
-}
-
-function markRunPaused(ws, runId) {
-  let runs = pausedRuns.get(ws);
-  if (!runs) {
-    runs = new Set();
-    pausedRuns.set(ws, runs);
-  }
-  const key = runId || '';
-  runs.add(key);
-  clearIdleClose(ws, sessions);
-  clearIdleClose(ws, isolatedSessions);
-  if (key) clearRunImagesIdle(ws, key);
-}
-
-function unmarkRunPaused(ws, runId) {
-  const runs = pausedRuns.get(ws);
-  if (!runs) return;
-  if (runId) runs.delete(runId);
-  else runs.clear();
-  if (runs.size === 0) pausedRuns.delete(ws);
-}
-
-function isClientPaused(ws) {
-  return Boolean(pausedRuns.get(ws)?.size);
-}
-
-function registerClientRun(ws, runId, scope, backend) {
+function registerClientRun(ws, runId, scope, backend, model, effort) {
   if (typeof runId !== 'string' || !runId) return backend;
   let runs = clientRuns.get(ws);
   if (!runs) {
     runs = new Map();
     clientRuns.set(ws, runs);
   }
-  if (!runs.has(runId)) runs.set(runId, { scope: normalizeExecScope(scope), backend });
+  if (!runs.has(runId)) runs.set(runId, { scope: normalizeExecScope(scope), backend, model: model || '', effort });
   return runs.get(runId).backend;
+}
+
+function rememberClientRunModel(ws, runId, meta) {
+  const runInfo = clientRuns.get(ws)?.get(runId);
+  if (!runInfo || !meta) return;
+  if (meta.backend) runInfo.backend = meta.backend;
+  if (meta.model) runInfo.model = meta.model;
+  if (meta.effort !== undefined) runInfo.effort = meta.effort;
+}
+
+function runLogMeta(ws, runId, slot, msg, meta = null) {
+  const activeSession = slot?.get?.(ws);
+  const matchedSession = activeSession && (!runId || activeSession.runId === runId)
+    ? activeSession
+    : [sessions.get(ws), isolatedSessions.get(ws)].find((s) => s && (!runId || s.runId === runId));
+  const runInfo = clientRuns.get(ws)?.get(runId);
+  const backend = matchedSession?.backend ?? meta?.backend ?? msg?.backend ?? runInfo?.backend;
+  const settings = matchedSession?.modelSettings;
+  const model = settings?.model || meta?.model || runInfo?.model || msg?.model || (backend ? null : undefined);
+  const effort = settings?.effort ?? meta?.effort ?? runInfo?.effort ?? msg?.effort;
+  return {
+    ...(backend ? { backend } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  };
 }
 
 function clientRunScope(ws, runId) {
@@ -338,6 +218,16 @@ function assertScopeNotWider(ws, runId, scope, { requireRun = false } = {}) {
   return normalized;
 }
 
+async function closeTimedOutRun(ws, runId) {
+  if (!runId) return;
+  unmarkRunPaused(ws, runId);
+  forgetRunImages(ws, runId);
+  if (standbySessions.get(ws)?.runId === runId) await closeStandbySession(ws);
+  for (const slot of [sessions, isolatedSessions]) {
+    if (slot.get(ws)?.runId === runId) await closeSession(ws, slot, false);
+  }
+}
+
 function forgetClientRun(ws, runId) {
   clientRuns.get(ws)?.delete(runId);
   unmarkRunPaused(ws, runId);
@@ -348,6 +238,13 @@ function listeningPort() {
   return addr && typeof addr === 'object' ? addr.port : PORT;
 }
 const MCP_BODY_LIMIT = 65536;
+let shuttingDown = false;
+let shutdownFailed = false;
+
+function rejectDuringShutdown(res) {
+  res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain' });
+  res.end('Bridge shutting down');
+}
 
 function mcpJson(res, status, body, headers = {}) {
   res.removeHeader('Access-Control-Allow-Origin');
@@ -393,6 +290,26 @@ function readHttpBody(req, limit) {
   });
 }
 
+const mcpSessionKey = crypto.randomBytes(32);
+const mcpRequests = new Map();
+const mcpStdioScope = /^[0-9a-f]{32}$/;
+
+function signMcpSession(id) {
+  return crypto.createHmac('sha256', mcpSessionKey).update(id).digest('hex');
+}
+
+function validMcpSession(session) {
+  if (!/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(session)) return false;
+  return crypto.timingSafeEqual(
+    Buffer.from(session.slice(33), 'hex'),
+    Buffer.from(signMcpSession(session.slice(0, 32)), 'hex'),
+  );
+}
+
+function mcpRequestKey(scope, id) {
+  return scope && (typeof id === 'string' || Number.isFinite(id)) ? JSON.stringify([scope, id]) : null;
+}
+
 async function handleMcpHttp(req, res) {
   res.removeHeader('Access-Control-Allow-Origin');
   res.removeHeader('Access-Control-Allow-Headers');
@@ -430,6 +347,7 @@ async function handleMcpHttp(req, res) {
     );
     return;
   }
+  if (shuttingDown) return rejectDuringShutdown(res);
   let message;
   try {
     message = JSON.parse(raw.toString('utf8') || 'null');
@@ -437,26 +355,69 @@ async function handleMcpHttp(req, res) {
     mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  const stream = message?.method === 'tools/call' && Object.hasOwn(message, 'id')
+  const session = req.headers['mcp-session-id'];
+  if (session !== undefined && !validMcpSession(session)) {
+    mcpJson(res, 404, { jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Unknown MCP session' } });
+    return;
+  }
+  const stdioScope = req.headers['x-mcp-stdio-request'];
+  const scope = session ?? (mcpStdioScope.test(stdioScope) ? stdioScope : null);
+  const rpc = isRpcRequest(message);
+  const hasId = rpc && Object.hasOwn(message, 'id');
+  if (rpc && !hasId && message.method === 'notifications/cancelled') {
+    mcpRequests.get(mcpRequestKey(scope, message.params?.requestId))?.abort();
+    res.writeHead(202);
+    res.end();
+    return;
+  }
+  const initializing = hasId && message.method === 'initialize';
+  const key = hasId && !initializing ? mcpRequestKey(scope, message.id) : null;
+  if (mcpRequests.has(key)) {
+    mcpJson(res, 400, { jsonrpc: '2.0', id: message.id, error: { code: -32600, message: 'Request ID already in use' } });
+    return;
+  }
+  const controller = key ? new AbortController() : null;
+  if (controller) mcpRequests.set(key, controller);
+  const stream = hasId && message.method === 'tools/call'
     && String(req.headers.accept || '').split(',').some((item) => {
       const [type, ...parameters] = item.trim().toLowerCase().split(';');
       return type.trim() === 'text/event-stream' && !parameters.some((param) => /^q\s*=\s*0(?:\.0*)?$/.test(param.trim()));
     });
+  const startStream = () => {
+    if (res.headersSent || res.destroyed || res.writableEnded) return;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    res.flushHeaders();
+  };
   const sendEvent = (value) => {
-    if (res.destroyed || res.writableEnded) return;
-    if (!res.headersSent) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-      res.flushHeaders();
-    }
+    if (controller?.signal.aborted || res.destroyed || res.writableEnded) return;
+    startStream();
     res.write(`event: message\ndata: ${JSON.stringify(value)}\n\n`);
   };
-  const response = await handleMcpRpc(message, {
-    onProgress: stream ? sendEvent : undefined,
-    callTool: async (name, args, context) => {
-      console.log(`[Bridge] MCP ${name}`);
-      return dispatchMcpTool(name, args, context);
-    },
-  });
+  let response;
+  try {
+    response = await handleMcpRpc(message, {
+      onProgress: stream ? sendEvent : undefined,
+      callTool: (name, args, context) => {
+        if (shuttingDown) return { ok: false, error: 'Bridge shutting down' };
+        console.log(`[Bridge] MCP ${name}`);
+        const result = dispatchMcpTool(name, args, { ...context, signal: controller?.signal });
+        if (controller && stream && (name === 'run_goal' || name === 'run_shortcut')) startStream();
+        return result;
+      },
+    });
+  } finally {
+    if (controller) mcpRequests.delete(key);
+  }
+  if (res.destroyed) return;
+  if (controller?.signal.aborted) {
+    if (!res.headersSent) res.writeHead(202);
+    res.end();
+    return;
+  }
+  if (initializing && response?.result) {
+    const id = crypto.randomBytes(16).toString('hex');
+    res.setHeader('Mcp-Session-Id', `${id}.${signMcpSession(id)}`);
+  }
   if (!response) {
     res.writeHead(202);
     res.end();
@@ -470,10 +431,10 @@ async function handleMcpHttp(req, res) {
   mcpJson(res, 200, response);
 }
 
-
 const server = http.createServer((req, res) => {
-  const remoteAddr = req.socket.remoteAddress;
-  if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+  if (shuttingDown) return rejectDuringShutdown(res);
+
+  if (!isLoopbackAddress(req.socket.remoteAddress)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     return res.end('Forbidden: Only 127.0.0.1 allowed');
   }
@@ -490,20 +451,17 @@ const server = http.createServer((req, res) => {
   }
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-bridge-token');
 
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    return res.end('Bad Request: Invalid URL');
+  }
 
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ status: 'ok', time: Date.now() }));
-  }
-
-  if (url.pathname === '/token') {
-    if (!isAllowedExtensionOrigin(req.headers.origin || '')) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' });
-      return res.end('Forbidden');
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ token: SHARED_TOKEN }));
   }
 
   if (url.pathname === '/status') {
@@ -512,14 +470,19 @@ const server = http.createServer((req, res) => {
       return res.end('Forbidden');
     }
     Promise.resolve().then(() => getAgentStatus(resolveAgentBackend(url.searchParams.get('backend')))).then((status) => {
+      const publicStatus = status && typeof status === 'object' ? { ...status } : status;
+      if (publicStatus && typeof publicStatus === 'object') {
+        delete publicStatus.agyPath;
+        delete publicStatus.cliPath;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         bridge: 'running',
         host: HOST,
         port: listeningPort(),
         ...bridgeIdentityFields(),
-        agent: status,
-        ...(status.backend === 'agy' ? { agy: status } : {}),
+        agent: publicStatus,
+        ...(publicStatus?.backend === 'agy' ? { agy: publicStatus } : {}),
       }));
     }).catch((err) => {
       if (err?.code === 'bridgeShuttingDown') {
@@ -552,17 +515,6 @@ export const wss = new WebSocketServer({
   handleProtocols: (protocols) => (protocols.has(AUTH_SUBPROTOCOL) ? AUTH_SUBPROTOCOL : false),
 });
 
-const messageQueues = new WeakMap();
-
-function enqueueMessage(ws, handler) {
-  const prevPromise = messageQueues.get(ws) || Promise.resolve();
-  const nextPromise = prevPromise
-    .then(() => handler())
-    .catch((err) => console.error('[Bridge] message queue error:', err));
-  messageQueues.set(ws, nextPromise);
-  return nextPromise;
-}
-
 function guardMessageHandler(handler) {
   return (raw) => {
     try {
@@ -573,617 +525,69 @@ function guardMessageHandler(handler) {
   };
 }
 
-const activeQueries = new Map();
-
-function trackQuery(ws, ctrl) {
-  let ctrls = activeQueries.get(ws);
-  if (!ctrls) {
-    ctrls = new Set();
-    activeQueries.set(ws, ctrls);
-  }
-  ctrls.add(ctrl);
+function reportShutdownFailure(error) {
+  shutdownFailed = true;
+  console.error('[Bridge] shutdown failed:', error);
 }
 
-function untrackQuery(ws, ctrl) {
-  if (ctrl?.deadlineTimer) {
-    clearTimeout(ctrl.deadlineTimer);
-    ctrl.deadlineTimer = null;
-  }
-  const ctrls = activeQueries.get(ws);
-  if (!ctrls) return;
-  ctrls.delete(ctrl);
-  if (ctrls.size === 0) activeQueries.delete(ws);
-}
+export async function shutdownBridge() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const deadline = setTimeout(() => {
+    reportShutdownFailure('Timed out waiting for work and connections to close; cleanup was not confirmed.');
+    process.exit(1);
+  }, 15000);
 
-function abortQueries(ws, { queryId = '', runId = '', reason = undefined } = {}) {
-  const ctrls = activeQueries.get(ws);
-  if (!ctrls) return;
-  for (const ctrl of [...ctrls]) {
-    if (queryId && ctrl.queryId !== queryId) continue;
-    if (runId && ctrl.runId !== runId) continue;
-    ctrls.delete(ctrl);
-    if (ctrl.deadlineTimer) {
-      clearTimeout(ctrl.deadlineTimer);
-      ctrl.deadlineTimer = null;
-    }
-    try { ctrl.abort(reason); } catch (err) {
-      console.warn('[Bridge] Failed to abort query:', err.message);
+  const httpClosed = new Promise((resolve, reject) => {
+    server.close((err) => {
+      if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
+      else resolve();
+    });
+    server.closeIdleConnections?.();
+  });
+  const wsClosed = new Promise((resolve, reject) => {
+    wss.close((err) => err ? reject(err) : resolve());
+  });
+  for (const client of wss.clients) {
+    forgetMcpPanel(client);
+    try {
+      client.close(1001, 'bridge shutdown');
+    } catch (err) {
+      reportShutdownFailure(err);
+      client.terminate();
     }
   }
-  if (ctrls.size === 0) activeQueries.delete(ws);
-}
 
-function armQueryDeadline(ctrl, deadlineAt) {
-  const deadline = Number(deadlineAt);
-  if (!Number.isFinite(deadline) || deadline <= 0) return;
-  ctrl.runDeadlineAt = deadline;
-  const delay = deadline - Date.now();
-  if (delay <= 0) {
-    try { ctrl.abort(); } catch {}
-    return;
+  const results = await Promise.allSettled([httpClosed, wsClosed, closeAgentStatusChecks(), drainSessionWork()]);
+  for (const result of results) {
+    if (result.status === 'rejected') reportShutdownFailure(result.reason);
   }
-  if (delay > 2147483647) return;
-  ctrl.deadlineTimer = setTimeout(() => {
-    ctrl.deadlineTimer = null;
-    try { ctrl.abort(); } catch {}
-  }, delay);
-  ctrl.deadlineTimer.unref?.();
-}
-export const sessions = new Map();
-const isolatedSessions = new Map();
-export const STANDBY_IDLE_LIMIT_MS = 60000;
-export const standbySessions = new Map();
-const standbyTimers = new Map();
-const standbyMetrics = { claimed: 0, unused: 0 };
-
-function recordStandbyOutcome(outcome) {
-  standbyMetrics[outcome] += 1;
-  const total = standbyMetrics.claimed + standbyMetrics.unused;
-  console.log(`[Bridge] Standby: claimed=${standbyMetrics.claimed} (${(100 * standbyMetrics.claimed / total).toFixed(1)}%), unused=${standbyMetrics.unused} (${(100 * standbyMetrics.unused / total).toFixed(1)}%), pending=${standbySessions.size}`);
-}
-
-function refreshStandbyTimer(ws) {
-  clearStandbyTimer(ws);
-  const timer = setTimeout(() => {
-    closeStandbySession(ws).catch(() => {});
-  }, STANDBY_IDLE_LIMIT_MS);
-  timer.unref();
-  standbyTimers.set(ws, timer);
-}
-
-function clearStandbyTimer(ws) {
-  const timer = standbyTimers.get(ws);
-  if (!timer) return;
-  clearTimeout(timer);
-  standbyTimers.delete(ws);
-}
-
-export async function closeStandbySession(ws, { rethrow = false } = {}) {
-  clearStandbyTimer(ws);
-  const standby = standbySessions.get(ws);
-  if (!standby) return;
-  standbySessions.delete(ws);
-  recordStandbyOutcome('unused');
   try {
-    await standby.close();
+    await flushDevLog();
   } catch (err) {
-    console.warn('[Bridge] Failed to close standby session:', err.message);
-    if (rethrow) throw err;
+    reportShutdownFailure(err);
   }
-}
-
-export async function closeAllStandbySessions({ rethrow = false } = {}) {
-  const allWs = [...new Set([...standbySessions.keys(), ...standbyTimers.keys()])];
-  const results = await Promise.allSettled(allWs.map((ws) => closeStandbySession(ws, { rethrow })));
-  if (rethrow) {
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) throw failed.reason;
-  }
-}
-
-function isLiveSession(session) {
-  return typeof session.isLive === 'function'
-    ? session.isLive()
-    : !session.dead && Boolean(session.proc) && session.proc.exitCode == null && !session.proc.killed;
-}
-
-function canReuseSession(ws, session, msg) {
-  if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
-  if (!isLiveSession(session) || (session.backend || 'agy') !== resolveAgentBackend(msg.backend)) return false;
-  const defaultEffort = session.backend && session.backend !== 'agy' ? undefined : 'low';
-  return session.scope === normalizeExecScope(msg.scope)
-    && (session.model || '') === (msg.model || '')
-    && (session.effort || defaultEffort) === (msg.effort || defaultEffort)
-    && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
-    && !session.viewsImages
-    && runImagesFor(ws, msg.runId).length === 0
-    && !msg.screenToModel;
-}
-
-export function armStandbySession(ws, options) {
-  if (resolveAgentBackend(options?.backend) !== 'agy') {
-    closeStandbySession(ws).catch(() => {});
-    return null;
-  }
-  const existing = standbySessions.get(ws);
-  if (existing && isLiveSession(existing)) {
-    const scope = normalizeExecScope(options?.scope);
-    const model = options?.model || '';
-    const effort = options?.effort || 'low';
-    const matches = existing.scope === scope
-      && existing.conversationId === (options?.conversationId || '')
-      && (!existing.model || existing.model === model)
-      && (!existing.effort || existing.effort === effort)
-      && (!existing.runId || !options?.runId || existing.runId === options.runId)
-      && Boolean(existing.screenToModel) === Boolean(options?.screenToModel);
-    if (matches) {
-      existing.userInstructions = normalizeUserInstructions(options?.userInstructions);
-      if (options?.runId) existing.runId = options.runId;
-      if (options?.goal) existing.goal = options.goal;
-      if (options?.threadContext) existing.threadContext = options.threadContext;
-      if (options?.reanchored) existing.reanchored = true;
-      refreshStandbyTimer(ws);
-      return existing;
-    }
-  }
-
-  closeStandbySession(ws).catch(() => {});
-
-  const standby = createSession({
-    backend: 'agy',
-    model: options?.model,
-    effort: options?.effort,
-    scope: options?.scope,
-    goal: options?.goal || '',
-    threadContext: options?.threadContext || [],
-    runId: options?.runId || '',
-    conversationId: options?.conversationId || '',
-    attachments: options?.runId ? runImagesFor(ws, options.runId) : [],
-    screenToModel: Boolean(options?.screenToModel),
-    userInstructions: options?.userInstructions,
-  }, {
-    reanchored: Boolean(options?.reanchored),
-  });
-
-  standbySessions.set(ws, standby);
-  refreshStandbyTimer(ws);
-
-  standby.start().catch((err) => {
-    console.warn('[Bridge] Standby session startup failed:', err.message);
-    if (standbySessions.get(ws) === standby) closeStandbySession(ws).catch(() => {});
-  });
-  return standby;
-}
-
-export function claimStandbySession(ws, msg, opts) {
-  if (resolveAgentBackend(msg?.backend) !== 'agy') return null;
-  const standby = standbySessions.get(ws);
-  if (!standby) return null;
-  if ((standby.conversationId || '') !== (msg?.conversationId || '')) return null;
-
-  clearStandbyTimer(ws);
-  standbySessions.delete(ws);
-
-  const scope = normalizeExecScope(msg?.scope);
-  const model = msg?.model || '';
-  const effort = msg?.effort || 'low';
-
-  const matchesScope = standby.scope === scope;
-  const matchesModel = !standby.model || standby.model === model;
-  const matchesEffort = !standby.effort || standby.effort === effort;
-  const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
-  const isAlive = isLiveSession(standby);
-  const wantsScreen = imageAttachmentsAllowed(scope) && Boolean(msg?.screenToModel);
-  const wantsViewer = imageAttachmentsAllowed(scope) && (runImagesFor(ws, msg?.runId).length > 0 || wantsScreen);
-  const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
-  const matchesScreen = Boolean(standby.screenToModel) === wantsScreen;
-
-  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer || !matchesScreen) {
-    recordStandbyOutcome('unused');
-    standby.close().catch(() => {});
-    return null;
-  }
-
-  if (msg?.runId) {
-    standby.runId = msg.runId;
-    standby.attachments = runImagesFor(ws, msg.runId);
-    if (standby.attachments.length > 0 && typeof standby.writeAttachments === 'function') {
-      standby.writeAttachments();
-    }
-  }
-  if (msg?.goal) standby.goal = msg.goal;
-  if (msg?.threadContext) standby.threadContext = msg.threadContext;
-  if (opts?.reanchored) standby.reanchored = true;
-  if (msg?.conversationId) standby.conversationId = msg.conversationId;
-  standby.userInstructions = normalizeUserInstructions(msg?.userInstructions);
-
-  recordStandbyOutcome('claimed');
-  return standby;
-}
-
-export const SESSION_IDLE_LIMIT_MS = 300000;
-const idleCloseTimers = new Map();
-const isolatedIdleCloseTimers = new Map();
-
-function sessionSlot(ws, msg) {
-  const active = sessions.get(ws);
-  if (msg?.conversationId) {
-    if (active && !active.conversationId) {
-      clearIdleClose(ws);
-      sessions.delete(ws);
-      isolatedSessions.set(ws, active);
-      armIdleClose(ws, SESSION_IDLE_LIMIT_MS, isolatedSessions);
-    }
-    return sessions;
-  }
-  return active?.conversationId || isolatedSessions.has(ws) ? isolatedSessions : sessions;
-}
-
-function timerStore(slot) {
-  return slot === isolatedSessions ? isolatedIdleCloseTimers : idleCloseTimers;
-}
-
-function clearIdleClose(ws, slot = sessions) {
-  const timers = timerStore(slot);
-  const timer = timers.get(ws);
-  if (!timer) return;
-  clearTimeout(timer);
-  timers.delete(ws);
-}
-
-export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = sessions) {
-  clearIdleClose(ws, slot);
-  if (isClientPaused(ws)) return;
-  const timers = timerStore(slot);
-  const timer = setTimeout(() => {
-    timers.delete(ws);
-    enqueueMessage(ws, () => closeSession(ws, slot, Boolean(slot.get(ws)?.conversationId)));
-  }, limitMs);
-  timer.unref();
-  timers.set(ws, timer);
-}
-
-export function rememberSession(ws, session, slot = sessions) {
-  slot.set(ws, session);
-  return session;
-}
-
-export async function closeSession(ws, slot = sessions, closeStandby = slot === sessions, { rethrow = false } = {}) {
-  clearIdleClose(ws, slot);
-  let firstError = null;
-  if (closeStandby) {
-    try {
-      await closeStandbySession(ws, { rethrow });
-    } catch (err) {
-      firstError = err;
-    }
-  }
-  const session = slot.get(ws);
-  if (session) {
-    slot.delete(ws);
-    try {
-      await session.close();
-    } catch (err) {
-      console.warn('[Bridge] Failed to close session:', err.message);
-      if (rethrow && !firstError) firstError = err;
-    }
-  }
-  if (rethrow && firstError) throw firstError;
-}
-
-export async function closeRunSession(ws, runId) {
-  const standby = standbySessions.get(ws);
-  if (standby && standby.runId === runId) {
-    await closeStandbySession(ws);
-  }
-  for (const slot of [sessions, isolatedSessions]) {
-    const session = slot.get(ws);
-    if (session?.runId === runId && !session.conversationId) await closeSession(ws, slot, false);
-  }
-}
-
-export async function closeAllSessions({ rethrow = false } = {}) {
-  for (const ws of [...activeQueries.keys()]) abortQueries(ws);
-  const results = await Promise.allSettled([
-    closeAllStandbySessions({ rethrow }),
-    ...[...sessions.keys()].map((ws) => closeSession(ws, sessions, true, { rethrow })),
-    ...[...isolatedSessions.keys()].map((ws) => closeSession(ws, isolatedSessions, false, { rethrow })),
-  ]);
-  if (rethrow) {
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) throw failed.reason;
-  }
-}
-
-export function shutdownBridge() {
-  let exitCode = 0;
-  Promise.allSettled([closeAllSessions({ rethrow: true }), closeAgentStatusChecks()]).then((results) => {
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        exitCode = 1;
-        console.error('[Bridge] shutdown failed:', result.reason);
-      }
-    }
-  }).finally(async () => {
-    const flushed = await Promise.race([
-      flushDevLog().then(() => true),
-      new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(false), 3000);
-        timer.unref();
-      }),
-    ]);
-    if (!flushed) console.warn('[Bridge] Dev log flush timed out during shutdown; queued raw log lines may be lost.');
-    for (const client of wss.clients) {
-      try { client.close(1001, 'bridge shutdown'); } catch (err) {
-        console.warn('[Bridge] Failed to close client during shutdown:', err.message);
-      }
-    }
-    if (server.listening) server.close();
-    process.exit(exitCode);
-  });
+  clearTimeout(deadline);
+  process.exit(shutdownFailed ? 1 : 0);
 }
 
 let shutdownInstalled = false;
 export function installBridgeShutdown() {
   if (shutdownInstalled) return;
   shutdownInstalled = true;
-  process.once('SIGINT', shutdownBridge);
-  process.once('SIGTERM', shutdownBridge);
+  process.on('SIGINT', shutdownBridge);
+  process.on('SIGTERM', shutdownBridge);
 }
 
 installBridgeShutdown();
 
-const runImages = new WeakMap();
-const runImageIdleTimers = new WeakMap();
-
-function runScopedMap(storage, ws, create = false) {
-  if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return null;
-  let entries = storage.get(ws);
-  if (!entries && create) {
-    entries = new Map();
-    storage.set(ws, entries);
-  }
-  return entries || null;
-}
-
-function clearRunImagesIdle(ws, runId) {
-  const timers = runScopedMap(runImageIdleTimers, ws);
-  const timer = timers?.get(runId);
-  if (!timer) return;
-  clearTimeout(timer);
-  timers.delete(runId);
-  if (timers.size === 0) runImageIdleTimers.delete(ws);
-}
-
-export function rememberRunImages(ws, runId, images) {
-  if (!runId?.trim?.() || !ws) return;
-  clearRunImagesIdle(ws, runId);
-  if (images.length > 0) {
-    runScopedMap(runImages, ws, true).set(runId, { images, expired: false });
-  }
-}
-
-export function armRunImagesIdle(ws, runId, limitMs = SESSION_IDLE_LIMIT_MS) {
-  clearRunImagesIdle(ws, runId);
-  const entry = runScopedMap(runImages, ws)?.get(runId);
-  if (!entry?.images.length || runIsPaused(ws, runId)) return;
-  const timers = runScopedMap(runImageIdleTimers, ws, true);
-  const timer = setTimeout(() => {
-    if (timers.get(runId) !== timer) return;
-    timers.delete(runId);
-    if (timers.size === 0) runImageIdleTimers.delete(ws);
-    const current = runScopedMap(runImages, ws)?.get(runId);
-    if (!current) return;
-    console.log(`[Bridge] Dropped images of run ${runId} after ${limitMs}ms idle`);
-    current.images = [];
-    current.expired = true;
-  }, limitMs);
-  timer.unref();
-  timers.set(runId, timer);
-}
-
-export function runImagesFor(ws, runId) {
-  return runScopedMap(runImages, ws)?.get(runId)?.images || [];
-}
-
-function runImagesExpired(ws, runId) {
-  return runScopedMap(runImages, ws)?.get(runId)?.expired === true;
-}
-
-export function forgetRunImages(ws, runId) {
-  clearRunImagesIdle(ws, runId);
-  const entries = runScopedMap(runImages, ws);
-  entries?.delete(runId);
-  if (entries?.size === 0) runImages.delete(ws);
-}
-
-export function forgetClientRunImages(ws) {
-  const entries = runScopedMap(runImages, ws);
-  if (!entries) return;
-  for (const runId of entries.keys()) clearRunImagesIdle(ws, runId);
-  runImages.delete(ws);
-  runImageIdleTimers.delete(ws);
-}
-
-const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBackend(msg.backend), {
-  model: msg.model,
-  effort: msg.effort,
-  goal: msg.goal,
-  threadContext: msg.threadContext,
-  runId: msg.runId,
-  conversationId: msg.conversationId,
-  scope: msg.scope,
-  mcpAllowedHosts: msg.mcpAllowedHosts,
-  screenToModel: Boolean(msg.screenToModel),
-  userInstructions: msg.userInstructions,
-  attachments: msg.attachments || [],
-  revived: Boolean(opts?.revived),
-  reanchored: Boolean(opts?.reanchored),
-});
-
-let sessionFactory = defaultSessionFactory;
-
-export function setSessionFactory(factory) {
-  sessionFactory = factory;
-}
-
-export function resetSessionFactory() {
-  sessionFactory = defaultSessionFactory;
-}
-
-function createSession(msg, opts) {
-  return sessionFactory(msg, opts);
-}
-
-async function askSessionAttempts(ws, msg, signal, totals) {
-  const backend = resolveAgentBackend(msg.backend);
-  const slot = sessionSlot(ws, msg);
-  let revives = 0;
-  while (true) {
-    let session = slot.get(ws);
-    const sessionStartedAt = Date.now();
-    let started = null;
-    let fromStandby = false;
-    const continues = Boolean(session) && (session.backend || 'agy') === backend
-      && session.mcpAllowedHosts === msg.mcpAllowedHosts
-      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
-    if (!continues) {
-      const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
-      if (session) {
-        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        slot.delete(ws);
-      }
-      if (standby) {
-        session = standby;
-        rememberSession(ws, session, slot);
-        started = session;
-        fromStandby = true;
-      } else {
-        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { revived: revives > 0 });
-        await session.start();
-        rememberSession(ws, session, slot);
-        started = session;
-        totals.sessionMs += Date.now() - sessionStartedAt;
-      }
-    } else if (shouldReanchor(session, msg)) {
-      const reason = modelTurnCount(session) >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
-      console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
-      const reanchored = session.runId === msg.runId;
-      const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
-      if (session) {
-        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        slot.delete(ws);
-      }
-      if (standby) {
-        session = standby;
-        rememberSession(ws, session, slot);
-        started = session;
-        fromStandby = true;
-      } else {
-        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { reanchored });
-        await session.start();
-        rememberSession(ws, session, slot);
-        started = session;
-        totals.sessionMs += Date.now() - sessionStartedAt;
-      }
-    } else if (session.runId !== msg.runId) {
-      session.beginRun(msg);
-    }
-    const startupWaitMs = () => fromStandby
-      ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
-      : (started?.initWaitMs || 0);
-    try {
-      attachDiscardedUsageHandler(ws, session);
-      const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens };
-      const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
-      return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
-    } catch (err) {
-      totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
-      totals.usage = err.usage || null;
-      totals.reportedTokens = err.reportedTokens || 0;
-      totals.modelMs = err.modelMs || 0;
-      const recoverable = !err.budgetExhausted && err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
-      const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
-      if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {
-        throw err;
-      }
-      if (signal?.aborted || !recoverable) {
-        await closeSession(ws, slot, Boolean(msg.conversationId));
-        throw err;
-      }
-      revives += 1;
-      await closeSession(ws, slot, Boolean(msg.conversationId));
-      if (revives > 2) throw err;
-      console.log(`[Bridge] Reviving ${backend} session (${revives}/2): ${err?.message || 'session error'}`);
-    }
-  }
-}
-
-function attachDiscardedUsageHandler(ws, session) {
-  if (!session || session.onDiscardedUsage) return;
-  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep, lateQueryId) => {
-    const targetRunId = lateRunId || session.runId || '';
-    const targetStep = Number.isInteger(lateStep) && lateStep > 0 ? lateStep : null;
-    const targetQueryId = typeof lateQueryId === 'string' && lateQueryId ? lateQueryId : null;
-    console.log(summarizeTurnMetrics(targetStep, lateUsage, { queueMs: 0, sessionMs: 0, modelMs: 0 }));
-    devLog('late usage recorded', '', {
-      kind: 'usage.late',
-      runId: targetRunId,
-      step: targetStep,
-      queryId: targetQueryId,
-      usage: lateUsage,
-      toConsole: false,
-    });
-    if (ws && ws.readyState === WebSocket.OPEN && typeof ws.send === 'function') {
-      ws.send(JSON.stringify({
-        type: 'late_usage',
-        runId: targetRunId,
-        step: targetStep,
-        queryId: targetQueryId,
-        usage: lateUsage,
-      }));
-    }
-  };
-}
-
-export async function askSession(ws, msg, signal) {
-  const totals = { usage: null, modelMs: 0, sessionMs: 0, reportedTokens: 0 };
-  try {
-    return await askSessionAttempts(ws, msg, signal, totals);
-  } catch (err) {
-    err.usage = totals.usage;
-    err.timings = { sessionMs: totals.sessionMs, modelMs: totals.modelMs };
-    throw err;
-  }
-}
-
-function formatBridgeMs(ms) {
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
-}
-
-export function summarizeTurnMetrics(step, usage, timings) {
-  const t = timings || {};
-  const parts = [
-    `queue ${formatBridgeMs(t.queueMs || 0)}`,
-    `session ${formatBridgeMs(t.sessionMs || 0)}`,
-    `model ${formatBridgeMs(t.modelMs || 0)}`,
-  ];
-  if (usage) {
-    const input = Number.isFinite(usage.inputTokens) ? ` in ${usage.inputTokens}` : '';
-    const cache = Number.isFinite(usage.cacheReadTokens) ? ` (cache ${usage.cacheReadTokens})` : '';
-    const output = Number.isFinite(usage.outputTokens) ? ` out ${usage.outputTokens}` : '';
-    const thinking = Number.isFinite(usage.thinkingTokens) ? ` think ${usage.thinkingTokens}` : '';
-    const total = Number.isFinite(usage.totalTokens) ? ` total ${usage.totalTokens}` : '';
-    parts.push(`tokens${input}${cache}${output}${thinking}${total}`);
-  } else {
-    parts.push('tokens n/a');
-  }
-  return `[Bridge] Step ${step}: ${parts.join(' · ')}`;
-}
-
 server.on('upgrade', (req, socket, head) => {
-  const remoteAddr = socket.remoteAddress;
-  if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+  if (shuttingDown) {
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    return;
+  }
+
+  if (!isLoopbackAddress(socket.remoteAddress)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
     return;
@@ -1219,6 +623,7 @@ server.on('upgrade', (req, socket, head) => {
 
 wss.on('connection', (ws) => {
   ws.on('message', guardMessageHandler((raw) => {
+    if (shuttingDown) return;
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -1237,17 +642,20 @@ wss.on('connection', (ws) => {
     let queryAbortCtrl = null;
     const receivedAt = Date.now();
     if (msg.type === 'abort_query') {
-      markRunPaused(ws, msg.runId || '');
+      const timedOut = msg.reason === LIMIT_OUTCOME.TIME;
+      if (!timedOut) markRunPaused(ws, msg.runId || '');
       abortQueries(ws, {
         queryId: msg.queryId || '',
         runId: msg.runId || '',
-        reason: PAUSE_ABORT_REASON,
+        reason: timedOut ? LIMIT_OUTCOME.TIME : PAUSE_ABORT_REASON,
       });
+      if (timedOut) enqueueMessage(ws, () => closeTimedOutRun(ws, msg.runId));
       return;
     }
     if (msg.type === 'abort_local') {
+      if (typeof msg.queryId !== 'string' || !msg.queryId) return;
       abortQueries(ws, {
-        queryId: msg.queryId || '',
+        queryId: msg.queryId,
         runId: msg.runId || '',
       });
       return;
@@ -1260,8 +668,14 @@ wss.on('connection', (ws) => {
       unmarkRunPaused(ws);
       abortQueries(ws);
     }
-    if (msg.type === 'end_run' && msg.runId) {
-      abortQueries(ws, { runId: msg.runId });
+    if (msg.type === 'end_run') {
+      if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
+      if (!endedRuns.has(msg.runId)) {
+        abortQueries(ws, {
+          runId: msg.runId,
+          reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
+        });
+      }
     }
 
     const restriction = goalRestriction(ws, msg);
@@ -1276,9 +690,9 @@ wss.on('connection', (ws) => {
         const pinned = clientRuns.get(ws)?.get(msg.runId)?.backend;
         const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
         if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
-        msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend);
+        msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
       } catch (err) {
-        console.log(`[Bridge] Step ${msg.step ?? '?'} rejected: ${err.message}`);
+        console.log(`[Bridge] Step ${Number.isSafeInteger(msg.step) ? msg.step : '?'} rejected: ${supportErrorType(err)}`);
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({
             type: 'action_result',
@@ -1348,7 +762,8 @@ wss.on('connection', (ws) => {
       let backend;
       try { backend = resolveAgentBackend(msg.backend); } catch { return; }
       msg.backend = backend;
-      enqueueMessage(ws, async () => {
+      enqueueMessage(ws, () => {
+        if (shuttingDown) return;
         const currentSession = sessions.get(ws);
         if (!currentSession || !canReuseSession(ws, currentSession, msg) || shouldReanchor(currentSession, msg)) {
           armStandbySession(ws, {
@@ -1366,8 +781,10 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'panel_state') {
-      noteMcpPanel(ws, msg);
-      return ws.send(JSON.stringify({ type: 'panel_state_ok' }));
+      if (noteMcpPanel(ws, msg)) {
+        ws.send(JSON.stringify({ type: 'panel_state_ok' }));
+      }
+      return;
     }
 
     if (msg.type === 'mcp_result') {
@@ -1389,21 +806,39 @@ wss.on('connection', (ws) => {
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
+      if (msg.type === 'action_execution') {
+        const query = clientRuns.get(ws)?.get(msg.runId)?.executionQuery;
+        if (query && query.requestId === msg.requestId) {
+          const data = supportActionExecution(msg.data);
+          if (data) devLog('action execution', '', { ...query, kind: 'action.execution', data });
+        }
+        return;
+      }
+
       if (msg.type === 'end_run') {
-        devLog('run ended', '', {
-          kind: 'run.end',
-          runId: msg.runId,
-          ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
-          data: {
-            ...(typeof msg.outcome === 'string' ? { outcome: msg.outcome } : {}),
-            ...(Number.isInteger(msg.steps) && msg.steps >= 0 ? { steps: msg.steps } : {}),
-          },
-          toConsole: false,
-        });
-        await closeRunSession(ws, msg.runId);
-        forgetRunImages(ws, msg.runId);
-        forgetClientRun(ws, msg.runId);
-        mcpGoalRuns.get(ws)?.delete(msg.runId || '');
+        const { runId } = msg;
+        if (!endedRuns.has(runId)) {
+          if (endedRuns.size === MAX_ENDED_RUNS) endedRuns.delete(endedRuns.values().next().value);
+          endedRuns.add(runId);
+          const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
+          devLog('run ended', '', {
+            kind: 'run.end',
+            runId,
+            ...runLogMeta(ws, runId, null, msg),
+            ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
+            data: { outcome: msg.outcome, steps: msg.steps, endedAt: msg.endedAt, preQueryFailure },
+            toConsole: false,
+          });
+          if (msg.outcome === LIMIT_OUTCOME.TIME) {
+            await closeTimedOutRun(ws, runId);
+          } else {
+            await closeRunSession(ws, runId);
+            forgetRunImages(ws, runId);
+          }
+          forgetClientRun(ws, runId);
+          mcpGoalRuns.get(ws)?.delete(runId);
+        }
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'end_run_ack', runId }));
         return;
       }
 
@@ -1435,6 +870,9 @@ wss.on('connection', (ws) => {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
           }
         } catch (err) {
+          if (shuttingDown && err.code === 'localCleanupFailed') {
+            reportShutdownFailure('Local shell cleanup was not confirmed.');
+          }
           console.log('[Bridge] Local action rejected');
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: false, error: err.message }));
@@ -1453,7 +891,8 @@ wss.on('connection', (ws) => {
         clearIdleClose(ws, slot);
         const requestId = crypto.randomUUID();
         const queryLog = { requestId, step, runId: msg.runId, toConsole: false };
-        const phase = msg.planOnly === true ? 'plan' : (msg.resultSchemaError ? 'correction' : 'action');
+        const hasPreviousAnswer = typeof msg.resultSchemaPreviousAnswer === 'string';
+        const phase = msg.planOnly === true ? 'plan' : (msg.resultSchemaError || hasPreviousAnswer ? 'correction' : 'action');
         devLog('query started', '', { ...queryLog, kind: 'query.start', data: { phase } });
 
         let queueMs = 0;
@@ -1475,7 +914,8 @@ wss.on('connection', (ws) => {
           }
           rememberRunImages(ws, msg.runId, attachments.images);
           const images = runImagesFor(ws, msg.runId);
-          if ((msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
+          if (!hasPreviousAnswer
+            && (msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
             throw Object.assign(new Error('이미지 첨부를 복구하지 못해 현재 실행을 중단했습니다. 이미지를 다시 첨부해 새 실행을 시작해 주세요.'), {
               attachmentsMissing: true,
             });
@@ -1507,11 +947,10 @@ wss.on('connection', (ws) => {
             screenshot: screenshot.images[0] ?? null,
             mcpAllowedHosts: restriction?.allowedHosts,
           }, abortCtrl.signal);
+          abortCtrl.signal.throwIfAborted();
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
-          if (finished) {
-            forgetRunImages(ws, msg.runId);
-          }
+          rememberClientRunModel(ws, msg.runId, runLogMeta(ws, msg.runId, slot, msg));
 
           untrackQuery(ws, abortCtrl);
 
@@ -1524,42 +963,44 @@ wss.on('connection', (ws) => {
           console.log(summarizeTurnMetrics(step, usage, timings));
 
           if (ws.readyState === WebSocket.OPEN) {
+            const runInfo = clientRuns.get(ws)?.get(msg.runId);
+            if (runInfo && phase === 'action' && Number.isSafeInteger(step) && step >= 1) {
+              runInfo.executionQuery = queryLog;
+            }
             ws.send(JSON.stringify({
               type: 'action_result',
               id,
+              requestId,
               success: true,
               action: result.action,
               attempt: result.attempt,
+              retries: result.retries,
               reasoning: result.reasoning || '',
               usage,
               timings,
             }));
           }
           devLog('query succeeded', '', { ...queryLog, kind: 'query.result', data: { success: true, done: finished } });
-          const keepsConversation = Boolean(msg.conversationId) && slot.get(ws)?.conversationId === msg.conversationId;
-          if (finished && !keepsConversation) {
-            await closeSession(ws, slot, Boolean(msg.conversationId));
-          } else {
-            armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
-            armRunImagesIdle(ws, msg.runId);
-            const activeSession = slot.get(ws);
-            if (!finished
-              && !restriction
-              && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
-              && activeSession && modelTurnCount(activeSession) >= REANCHOR_TURN_LIMIT - 1) {
-              armStandbySession(ws, {
-                backend: msg.backend,
-                model: msg.model,
-                effort: msg.effort,
-                scope: msg.scope,
-                conversationId: msg.conversationId,
-                screenToModel: msg.screenToModel,
-                runId: msg.runId,
-                goal: msg.goal,
-                threadContext: msg.threadContext,
-                reanchored: true,
-              });
-            }
+          armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
+          armRunImagesIdle(ws, msg.runId);
+          const activeSession = slot.get(ws);
+          if (!finished
+            && phase !== 'correction'
+            && !restriction
+            && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
+            && activeSession?.turns >= REANCHOR_TURN_LIMIT - 1) {
+            armStandbySession(ws, {
+              backend: msg.backend,
+              model: msg.model,
+              effort: msg.effort,
+              scope: msg.scope,
+              conversationId: msg.conversationId,
+              screenToModel: msg.screenToModel,
+              runId: msg.runId,
+              goal: msg.goal,
+              threadContext: msg.threadContext,
+              reanchored: true,
+            });
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);
@@ -1569,13 +1010,24 @@ wss.on('connection', (ws) => {
           if (!paused) {
             forgetRunImages(ws, msg.runId);
           }
-          const error = waitingForExit
-            ? '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.'
-            : (paused ? '질의가 일시정지되었습니다.'
-              : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
-          const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
-            || (msg.backend === 'agy' && isAgyLoginFailure(error)));
+          const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
+          let error;
+          if (waitingForExit) {
+            error = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
+          } else if (paused) {
+            error = '질의가 일시정지되었습니다.';
+          } else if (aborted) {
+            error = abortCtrl.signal.reason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
+          } else if (authFailed) {
+            error = 'CLI에 다시 로그인해 주세요.';
+          } else if (err instanceof AgySessionError) {
+            error = SESSION_ERROR_MESSAGES.get(err.code) ?? 'CLI 요청에 실패했습니다.';
+          } else {
+            error = err?.message || '행동 결정 실패';
+          }
           const usage = err?.usage || null;
+          const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
+          rememberClientRunModel(ws, msg.runId, errorMeta);
           devLog('query failed', '', { ...queryLog, kind: 'query.result', data: { success: false } });
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
@@ -1585,14 +1037,17 @@ wss.on('connection', (ws) => {
               step,
               runId: msg?.runId,
               requestId,
+              ...errorMeta,
               aborted: true,
               usage,
+              usageUnit: 'per-turn',
               timings,
               toConsole: false,
               errorType: paused ? 'paused' : 'aborted',
             });
           } else {
-            console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
+            const errorType = supportErrorType(err);
+            console.log(`[Bridge] Step ${Number.isSafeInteger(step) ? step : '?'} failed: ${errorType} (request ${requestId})`);
             console.log(summarizeTurnMetrics(step, usage, timings));
             if (authFailed) {
               invalidateAgentStatus(msg.backend);
@@ -1602,10 +1057,12 @@ wss.on('connection', (ws) => {
               step,
               runId: msg?.runId,
               requestId,
+              ...errorMeta,
               usage,
+              usageUnit: 'per-turn',
               timings,
               toConsole: false,
-              errorType: supportErrorType(err),
+              errorType,
             });
           }
           if (ws.readyState === WebSocket.OPEN) {
@@ -1621,6 +1078,7 @@ wss.on('connection', (ws) => {
               paused,
               usage,
               timings,
+              retries: err.retries,
             }));
           }
           if (paused && slot.get(ws) && !slot.get(ws).dead) {
@@ -1636,10 +1094,22 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     abortQueries(ws);
-    enqueueMessage(ws, async () => {
-      await closeSession(ws);
-      await closeSession(ws, isolatedSessions);
-    });
+    for (const [runId] of clientRuns.get(ws) ?? []) {
+      if (endedRuns.has(runId)) continue;
+      devLog('run connection lost', '', {
+        kind: 'run.end',
+        runId,
+        ...runLogMeta(ws, runId),
+        data: { connectionLost: true },
+        toConsole: false,
+      });
+    }
+    if (!shuttingDown) {
+      enqueueMessage(ws, async () => {
+        await closeSession(ws);
+        await closeSession(ws, isolatedSessions);
+      });
+    }
     forgetClientRunImages(ws);
     forgetMcpPanel(ws);
     unmarkRunPaused(ws);
@@ -1665,23 +1135,31 @@ export function startBridge(port = PORT, host = HOST) {
     server.once('error', onListenError);
     server.listen(port, host, () => {
       server.off('error', onListenError);
+      let token;
+      try {
+        token = ensureSharedToken();
+      } catch (err) {
+        server.close(() => reject(err));
+        return;
+      }
       const boundPort = server.address().port;
       console.log(`=================================================`);
       console.log(`agy-browser-use Bridge Server`);
       console.log(`Listening on: ws://${host}:${boundPort}`);
-      console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
+      const tokenLocation = process.env.AGY_BRIDGE_TOKEN?.trim() ? 'AGY_BRIDGE_TOKEN' : getSharedTokenFile();
+      console.log(`Shared token source: ${tokenLocation}`);
       if (isDevMode()) {
         console.log(isDevRawMode()
           ? 'Dev mode: recording prompts, reasoning, and actions (page content included; owner-only raw log)'
           : 'Dev mode: support log only (latency, tokens, error type, version; page content omitted)');
       }
       console.log(`=================================================`);
-      resolve({ server, port: boundPort, host, token: SHARED_TOKEN });
+      resolve({ server, port: boundPort, host, token });
     });
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMainModule(import.meta.url)) {
   startBridge().catch((err) => {
     console.error('Failed to start bridge:', err);
     process.exit(1);

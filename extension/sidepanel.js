@@ -1,57 +1,56 @@
-import { decideResumeDraft } from './resume-draft.js';
-import { effectiveTheme, normalizeThemePreference } from './ui-theme.js';
-import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
-import { serializeAnswerTables } from './answer-tables.js';
-import { BridgeClient } from './bridge-client.js';
-import { CdpController } from './agent/cdp-controller.js';
-import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
-import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
-import { parseResultSchemaInput } from './agent/result-schema.js';
-import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
-import { MASKED_REPLAY_VALUE, buildReplayScript, normalizeReplayPath, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
-import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
-import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
-import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './run-history.js';
-import { bindHistoryLimitInput } from './history-limit-settings.js';
-import { createHistoryView } from './history-view.js';
-import { renderHistorySummary } from './history-summary.js';
-import { findOpenDrawer, focusFirstAvailable, syncBackgroundInert, syncConfirmationPendingBanner, trapTabFocus } from './drawer-focus.js';
-import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './chat-scroll.js';
-import { encodeGifInWorker } from './agent/gif-worker-client.js';
-import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
-import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
-import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
-import { slashQuery } from './slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
-import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
-import { headerTabId } from './header-tab.js';
-import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
-import { watchTextExpression } from './scheduled-watch.js';
-import { icon } from './ui-icons.js';
-import { createStatusVerifier } from './status-verifier.js';
-import { renderMarkdown } from './markdown.js';
-import { EFFORT_LEVELS, baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './model-options.js';
-import { DEFAULT_EXEC_SCOPE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
-import { applyTranslations, normalizeLocalePreference, numberLocale, onLocaleChange, resolveLocale, setLocale, t } from './i18n.js';
-import { USER_IMAGE_MAX_COUNT } from './user-images.js';
-import { prepareUserImage } from './user-image-input.js';
-import { modelScreenAllowed } from './agent/screen-capture.js';
-import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
-import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
-import {
-  EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport,
-  ScheduleImportReviewStaleError, SettingsImportReviewStaleError, shouldEnableImportedSchedule,
-} from './settings-transfer.js';
-import { clipSnippet } from './agent/page-tools.js';
-import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
-import { createSecretVault } from './secret-values.js';
-import { createSiteNoteSettings } from './site-note-settings.js';
-import { createRiskyHostSettings } from './risky-host-settings.js';
-import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
+import { decideResumeDraft } from './ui/resume-draft.js';
+import { effectiveTheme, normalizeThemePreference } from './ui/ui-theme.js';
+import { bindCodeCopyButtons, copyWithFeedback } from './ui/copy-feedback.js';
+import { serializeAnswerTables } from './shared/answer-tables.js';
+import { BridgeClient } from './connection/bridge-client.js';
+import { chooseBridgeTokenFile, readBridgeTokenFile } from './connection/bridge-token-file.js';
+import { CdpController } from './agent/cdp/cdp-controller.js';
+import { DuplicateShortcutError, SchedulerManager, isSupportedScheduleType, positiveTokenBudget } from './schedule/scheduler.js';
+import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
+import { parseResultSchemaInput } from './shared/result-schema.js';
+import { isLimitOutcome } from './shared/limit-outcomes.js';
+import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
+import { describeTokenSuffix, formatDuration, tokenUsageStatus } from './agent/run-metrics.js';
+import { buildMetricsHeader, fillMetricsRows } from './history/metrics-table.js';
+import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './history/run-history.js';
+import { bindHistoryLimitInput } from './history/history-limit-settings.js';
+import { createHistoryView } from './history/history-view.js';
+import { renderHistorySummary } from './history/history-summary.js';
+import { findOpenDrawer, focusFirstAvailable, syncBackgroundInert, syncConfirmationPendingBanner, trapTabFocus } from './ui/drawer-focus.js';
+import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './ui/chat-scroll.js';
+import { encodeGifInWorker } from './agent/media/gif-worker-client.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/media/gif-frames.js';
+import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './ui/gif-object-url.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from './ui/submit-gate.js';
+import { slashQuery } from './ui/slash-query.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './schedule/shortcut-template.js';
+import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from './schedule/shortcut-batch.js';
+import { headerTabId } from './ui/header-tab.js';
+import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './schedule/scheduled-runner.js';
+import { watchTextExpression } from './schedule/scheduled-watch.js';
+import { clockToMinutes, isValidBridgePort, schedRunsGoal } from './schedule/schedule-form-utils.js';
+import { icon } from './ui/ui-icons.js';
+import { createStatusVerifier } from './connection/status-verifier.js';
+import { renderMarkdown } from './ui/markdown.js';
+import { EFFORT_LEVELS, baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './shared/model-options.js';
+import { DEFAULT_EXEC_SCOPE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './shared/exec-scope.js';
+import { applyTranslations, normalizeLocalePreference, numberLocale, onLocaleChange, resolveLocale, setLocale, t } from './shared/i18n.js';
+import { USER_IMAGE_MAX_COUNT } from './settings/user-images.js';
+import { prepareUserImage } from './settings/user-image-input.js';
+import { modelScreenAllowed } from './agent/media/screen-capture.js';
+import { createMcpRunController } from './mcp/mcp-panel.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun } from './settings/user-instructions.js';
+import { EXPORTED_SETTING_KEYS, buildSettingsExport } from './settings/settings-transfer.js';
+import { createSettingsTransferUi } from './settings/settings-transfer-ui.js';
+import { createSidepanelMcp, getFocusedMcpTabId } from './mcp/sidepanel-mcp.js';
+import { createSecretVault } from './settings/secret-values.js';
+import { createSiteNoteSettings } from './settings/site-note-settings.js';
+import { createRiskyHostSettings } from './settings/risky-host-settings.js';
+import { createSecretSettings, loadSecretEntries } from './settings/secret-settings.js';
 import { parseAllowedHosts, resolveConfirmRiskyActions } from './agent/risky-actions.js';
-import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
-import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
-import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
+import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection/connection-diagnostics.js';
+import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './settings/risky-host-rules.js';
+import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './shared/agent-backend.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
 const historyEnabledTracker = createHistoryEnabledTracker();
@@ -114,6 +113,10 @@ const composerScopeChip = document.getElementById('composerScopeChip');
 const btnPause = document.getElementById('btnPause');
 const btnResume = document.getElementById('btnResume');
 const btnSend = document.getElementById('btnSend');
+const btnSteer = document.getElementById('btnSteer');
+const submitQueuePanel = document.getElementById('submitQueuePanel');
+const submitQueueStatus = document.getElementById('submitQueueStatus');
+const submitQueueList = document.getElementById('submitQueueList');
 const btnStop = document.getElementById('btnStop');
 
 const settingsDrawer = document.getElementById('settingsDrawer');
@@ -134,6 +137,8 @@ const drawerPortError = document.getElementById('drawerPortError');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
+const btnChooseBridgeTokenFile = document.getElementById('btnChooseBridgeTokenFile');
+const bridgeTokenFileError = document.getElementById('bridgeTokenFileError');
 const btnRunDiagnostics = document.getElementById('btnRunDiagnostics');
 const btnRunDiagnosticsForce = document.getElementById('btnRunDiagnosticsForce');
 const diagResult = document.getElementById('diagResult');
@@ -149,6 +154,7 @@ const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
 const drawerUserInstructions = document.getElementById('drawerUserInstructions');
 const drawerUserInstructionsCount = document.getElementById('drawerUserInstructionsCount');
+const drawerUserInstructionsNotice = document.getElementById('drawerUserInstructionsNotice');
 const drawerUserInstructionsScheduled = document.getElementById('drawerUserInstructionsScheduled');
 const drawerScheduledNotificationsToggle = document.getElementById('drawerScheduledNotificationsToggle');
 const drawerInteractiveNotificationsToggle = document.getElementById('drawerInteractiveNotificationsToggle');
@@ -259,6 +265,7 @@ const importSiteNotesTargets = document.getElementById('importSiteNotesTargets')
 const importEnableSchedules = document.getElementById('importEnableSchedules');
 
 let confirmRiskyActions = true;
+let riskyApprovalEpoch;
 let scheduledSaveFileNoticeShown = false;
 
 function renderConfirmRiskyActionsUI() {
@@ -447,16 +454,13 @@ const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
 const runsById = new Map();
-bridgeClient.onMcpRequest = (msg, socket) => {
-  handleIncomingMcp(msg, socket).catch((err) => {
-    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
-  });
-};
 
 const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
 let currentTab = null;
 let selectedTargetTabId = null;
+let tabRefreshGeneration = 0;
+let tabPickerGeneration = 0;
 let currentAgentLoop = null;
 let composerShortcut = null;
 let composerRetry = null;
@@ -524,6 +528,14 @@ function newConversationId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 let conversationId = newConversationId();
+const readContinuations = new Map();
+let readContinuationGeneration = 0;
+
+function clearReadContinuation() {
+  readContinuations.clear();
+  readContinuationGeneration++;
+  currentAgentLoop?.invalidateReadContinuation();
+}
 let userInstructions = '';
 let applyUserInstructionsToScheduled = false;
 
@@ -531,6 +543,25 @@ function renderUserInstructionsCount() {
   if (!drawerUserInstructionsCount) return;
   const length = drawerUserInstructions ? drawerUserInstructions.value.length : 0;
   drawerUserInstructionsCount.textContent = `${length}/${USER_INSTRUCTIONS_LIMIT}`;
+}
+
+function syncUserInstructionsEditor() {
+  if (drawerUserInstructions && drawerUserInstructions.value !== userInstructions) {
+    drawerUserInstructions.value = userInstructions;
+  }
+  drawerUserInstructionsNotice?.classList.add('hidden');
+  renderUserInstructionsCount();
+}
+
+function applySavedUserInstructions(value) {
+  const saved = typeof value === 'string' ? value : '';
+  if (userInstructions !== saved) preparedStandby = false;
+  userInstructions = saved;
+  if (drawerUserInstructions && document.activeElement === drawerUserInstructions) {
+    drawerUserInstructionsNotice?.classList.toggle('hidden', drawerUserInstructions.value === saved);
+  } else {
+    syncUserInstructionsEditor();
+  }
 }
 
 
@@ -558,6 +589,10 @@ function maybePrepareSession() {
 let agentState = { installed: false, loggedIn: false };
 let agentCheckPending = null;
 let activeSubmit = null;
+const submitQueue = [];
+let queueHeld = false;
+let queueEdit = null;
+let steering = false;
 let promptRevision = 0;
 let currentTurnElements = null;
 let pendingImages = [];
@@ -565,7 +600,7 @@ let preparingImageCount = 0;
 let chatGeneration = 0;
 let composerDraftGeneration = 0;
 let threadTurns = [];
-let historyThreadId = null;
+let chatHistory = {};
 let pendingBatchViewReset = false;
 const runHistoryStore = new RunHistoryStore();
 let secretVault = createSecretVault([]);
@@ -612,6 +647,56 @@ async function refreshSecretVault() {
   secretVaultLoaded = true;
   return secretVault;
 }
+const settingsTransferUi = createSettingsTransferUi({
+  elements: {
+    settingsDrawer,
+    btnImportSettings,
+    settingsImportInput,
+    settingsImportReview,
+    importShortcutChoices,
+    importSiteNoteChoices,
+    importSiteNotesSummary,
+    importSettingChoices,
+    importHistoryImpact,
+    importSettingsImpact,
+    importScheduleImpact,
+    importReviewStatus,
+    importSiteNotesTargets,
+    importEnableSchedules,
+  },
+  scheduler,
+  runHistoryStore,
+  getExecScope: () => execScope,
+  describeSchedule,
+  applyImportedSettings,
+  renderShortcutsList,
+  showSettingsTransferMessage,
+});
+const sidepanelMcp = createSidepanelMcp({
+  elements: {
+    welcomeHero,
+    messageStream,
+  },
+  bridgeClient,
+  cdpController,
+  scheduler,
+  runHistoryStore,
+  submitGate,
+  mcpRuns,
+  getSecretVault: () => secretVault,
+  refreshSecretVault,
+  isExecutionBusy: () => Boolean(activeSubmit || runActive || currentAgentLoop?.isRunning),
+  getCurrentAgentLoop: () => currentAgentLoop,
+  getFocusedTabId,
+  effectiveAgentBackend,
+  handleUserSubmit,
+  scrollChatToBottom,
+});
+bridgeClient.onMcpRequest = (msg, socket) => {
+  sidepanelMcp.handleIncomingMcp(msg, socket).catch((err) => {
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
+  });
+};
 const historyView = createHistoryView({
   store: runHistoryStore,
   elements: {
@@ -636,6 +721,7 @@ const historyView = createHistoryView({
   renderStep: (entry) => buildStepItem(entry),
   downloadBlob,
   prepareExport: (threads) => secretVault.redact(threads),
+  onHistoryDeleted: clearReadContinuation,
   canRetryStep: () => !runActive && !currentAgentLoop?.isRunning,
   onRetryStep: (turn, entry) => {
     composerRetry = { step: entry.step - 1, retryStep: entry.step, resultSchema: turn.resultSchema || null };
@@ -649,6 +735,7 @@ const historyView = createHistoryView({
   },
   onSaveShortcut: ({ prompt, replayPath, resultSchema }) => openShortcutForm({ prompt, replayPath, resultSchema, trigger: btnOpenHistory }),
   onReuseGoal: (goal) => {
+    composerShortcut = null;
     clearComposerRetry();
     promptInput.value = goal;
     resizePromptInput();
@@ -754,7 +841,7 @@ function setConnectionState(state) {
   const config = states[state] || states.error;
   globalStatusDot.className = `status-dot ${config.dot}`;
   globalStatusDot.title = config.title;
-  btnSend.disabled = state !== 'ready';
+  renderSubmitControls();
   if (state === 'token' && advancedConnection) advancedConnection.open = true;
 
   const banner = config.banner;
@@ -814,7 +901,9 @@ let sendKey = 'enter';
 
 function renderSendKeyHints() {
   const shortcut = sendKey === 'mod-enter' ? modifiedEnterLabel : 'Enter';
-  btnSend.title = t('composer.sendTitle', { shortcut });
+  const busy = submitBusy();
+  btnSend.title = t(busy ? (currentAgentLoop?.isPaused ? 'queue.send' : 'queue.sendTitle') : 'composer.sendTitle', { shortcut });
+  btnSend.setAttribute('aria-label', t(busy ? 'queue.send' : 'composer.send'));
   btnResume.title = t('composer.resumeTitle', { shortcut });
 }
 
@@ -922,6 +1011,7 @@ async function init() {
     'interactiveNotificationsEnabled',
     'scheduledSaveFileNoticeShown',
     'confirmRiskyActions',
+    'riskyApprovalEpoch',
     'previewPlanBeforeRun',
     'uiLocale',
     'sendKey',
@@ -954,6 +1044,7 @@ async function init() {
     drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
   confirmRiskyActions = resolveConfirmRiskyActions(stored.confirmRiskyActions);
+  riskyApprovalEpoch = stored.riskyApprovalEpoch;
   previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
   renderConfirmRiskyActionsUI();
   if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
@@ -965,17 +1056,23 @@ async function init() {
   if (drawerMaxTokensInput && stored.interactiveMaxTokens) {
     drawerMaxTokensInput.value = stored.interactiveMaxTokens;
   }
-  userInstructions = typeof stored.userInstructions === 'string' ? stored.userInstructions : '';
+  applySavedUserInstructions(stored.userInstructions);
   applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
-  if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
   if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
   if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
   interactiveNotificationsEnabled = stored.interactiveNotificationsEnabled === true;
   if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
-  renderUserInstructionsCount();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
+    const indexChange = changes[HISTORY_INDEX_KEY];
+    const oldIndex = Array.isArray(indexChange?.oldValue) ? indexChange.oldValue : [];
+    const newIndex = Array.isArray(indexChange?.newValue) ? indexChange.newValue : [];
+    if (changes.execScope || changes.confirmRiskyActions || changes[RISKY_HOST_RULES_KEY]
+      || changes.secretValues || changes.bridgePort || changes.bridgeToken
+      || oldIndex.some(({ id }) => !newIndex.some((entry) => entry.id === id))) {
+      clearReadContinuation();
+    }
     if (changes.bridgePort || changes.bridgeToken) {
       const settings = {};
       if (changes.bridgePort) settings.bridgePort = changes.bridgePort.newValue;
@@ -1000,12 +1097,7 @@ async function init() {
     for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
     if (changes.agentBackend) applyAgentBackendPreference(changes.agentBackend.newValue);
     if (modelChanges.length) renderAgentModels();
-    if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
-      userInstructions = String(changes.userInstructions.newValue || '');
-      if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
-      renderUserInstructionsCount();
-      preparedStandby = false;
-    }
+    if (changes.userInstructions) applySavedUserInstructions(changes.userInstructions.newValue);
     if (changes.applyUserInstructionsToScheduled) {
       applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
@@ -1026,6 +1118,10 @@ async function init() {
     }
     if (changes.confirmRiskyActions) {
       confirmRiskyActions = resolveConfirmRiskyActions(changes.confirmRiskyActions.newValue);
+    }
+    if (changes.riskyApprovalEpoch) {
+      riskyApprovalEpoch = changes.riskyApprovalEpoch.newValue;
+      if (schedAllowRisky) schedAllowRisky.checked = false;
     }
     if (changes.previewPlanBeforeRun) {
       previewPlanBeforeRun = changes.previewPlanBeforeRun.newValue === true;
@@ -1083,23 +1179,6 @@ async function refreshHistorySummary() {
 let reconnectTimer = null;
 let reconnectDelayMs = 5000;
 
-async function fetchBridgeToken() {
-  try {
-    const port = bridgeClient.port || 8765;
-    const resp = await fetch(`http://127.0.0.1:${port}/token`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      return data.token || null;
-    }
-    if (resp.status === 401 || resp.status === 403) {
-      return { denied: true };
-    }
-  } catch {}
-  return null;
-}
-
 function resetAutoReconnect() {
   reconnectDelayMs = 5000;
   if (reconnectTimer) {
@@ -1116,18 +1195,7 @@ function scheduleAutoReconnect() {
       resetAutoReconnect();
       return;
     }
-    const revision = bridgeClient.endpointRevision;
     try {
-      const fetched = await fetchBridgeToken();
-      if (revision !== bridgeClient.endpointRevision) return;
-      if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
-        bridgeClient.setToken(fetched);
-        bridgeSettings.bridgeToken = fetched;
-        if (drawerTokenInput) drawerTokenInput.value = fetched;
-        const updatedRevision = bridgeClient.endpointRevision;
-        await chrome.storage.local.set({ bridgeToken: fetched });
-        if (updatedRevision !== bridgeClient.endpointRevision) return;
-      }
       await connectBridge(true);
     } catch {}
 
@@ -1179,7 +1247,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
 
   let tokenMismatch = false;
   const previousInput = drawerTokenInput.value;
-  const fetched = await fetchBridgeToken();
+  const fetched = await readBridgeTokenFile();
   if (revision !== bridgeClient.endpointRevision) return false;
   if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
     bridgeClient.setToken(fetched);
@@ -1199,7 +1267,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
       if (revision !== bridgeClient.endpointRevision) return false;
       tokenMismatch = true;
     }
-  } else if (typeof fetched === 'string' && fetched === bridgeClient.token) {
+  } else if (fetched?.denied || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
     tokenMismatch = true;
   }
 
@@ -1306,6 +1374,7 @@ async function runDiagnostics(force) {
   btnRunDiagnostics.disabled = true;
   btnRunDiagnosticsForce.disabled = true;
   try {
+    const { interactiveMaxTokens } = await chrome.storage.local.get('interactiveMaxTokens');
     const preference = agentBackendPreference;
     let revision = bridgeClient.endpointRevision;
     let socket = bridgeClient.ws;
@@ -1320,12 +1389,12 @@ async function runDiagnostics(force) {
         }
         return false;
       },
-      fetchBridgeToken,
+      fetchBridgeToken: readBridgeTokenFile,
       extensionId: chrome.runtime.id,
       checkStatus: (options) => socket === bridgeClient.ws && bridgeClient.isConnected ? verifyAgentStatus(options) : undefined,
       backend: effectiveAgentBackend(),
       historyStore: runHistoryStore,
-      tokenBudget: positiveTokenBudget(drawerMaxTokensInput.value),
+      tokenBudget: positiveTokenBudget(interactiveMaxTokens),
       force,
     });
     if (preference !== agentBackendPreference || revision !== bridgeClient.endpointRevision) return;
@@ -1366,6 +1435,7 @@ function tabDomain(tab) {
 }
 
 function closeTabPicker() {
+  tabPickerGeneration += 1;
   tabPicker.classList.add('hidden');
   tabContextPill.setAttribute('aria-expanded', 'false');
 }
@@ -1376,6 +1446,7 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
     closeTabPicker();
     return;
   }
+  const generation = ++tabPickerGeneration;
   tabPicker.classList.remove('hidden');
   tabContextPill.setAttribute('aria-expanded', 'true');
   tabPickerList.replaceChildren();
@@ -1383,7 +1454,7 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
   tabPickerStatus.textContent = t('tabPicker.loading');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
-    if (tabPicker.classList.contains('hidden')) return;
+    if (generation !== tabPickerGeneration) return;
     for (const tab of tabs) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -1404,6 +1475,7 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
       copy.append(title, domain);
       button.append(favicon, copy);
       button.addEventListener('click', () => {
+        if (generation !== tabPickerGeneration) return;
         closeTabPicker();
         if (onSelect) {
           onSelect(tab);
@@ -1419,11 +1491,12 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
     if (onSelect) tabPickerList.firstElementChild?.focus();
     else btnResetTargetTab.focus();
   } catch {
-    tabPickerStatus.textContent = t('tabPicker.failed');
+    if (generation === tabPickerGeneration) tabPickerStatus.textContent = t('tabPicker.failed');
   }
 }
 
 async function refreshActiveTab() {
+  const generation = ++tabRefreshGeneration;
   try {
     const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
     let active = null;
@@ -1439,6 +1512,7 @@ async function refreshActiveTab() {
         active = queried || null;
       }
     }
+    if (generation !== tabRefreshGeneration) return;
     const tabId = headerTabId({
       running,
       targetTabId: currentAgentLoop?.targetTabId,
@@ -1459,6 +1533,7 @@ async function refreshActiveTab() {
       } catch {
         tab = currentTab?.id === tabId ? currentTab : null;
       }
+      if (generation !== tabRefreshGeneration) return;
     }
     if (!tab) {
       if (!running) contextHost.textContent = t('tab.none');
@@ -1468,10 +1543,15 @@ async function refreshActiveTab() {
       currentTab = tab;
       if (promptInput.value.trim()) maybePrepareSession();
     }
-    if (!running && selectedTargetTabId) {
+    const oneShot = !running && selectedTargetTabId;
+    if (oneShot) {
       try {
-        tab = await chrome.tabs.get(selectedTargetTabId);
+        tab = await chrome.tabs.get(oneShot);
       } catch {
+        tab = null;
+      }
+      if (generation !== tabRefreshGeneration || oneShot !== selectedTargetTabId) return;
+      if (!tab) {
         contextHost.textContent = t('tab.oneShotClosed');
         tabContextPill.title = t('tab.closedTitle');
         showTabIcon(null);
@@ -1479,13 +1559,12 @@ async function refreshActiveTab() {
       }
     }
 
-    const oneShot = !running && selectedTargetTabId;
     contextHost.textContent = `${oneShot ? t('tab.oneShotPrefix') : ''}${tabDomain(tab)}`;
     const label = t(oneShot ? 'tab.oneShotLabel' : 'composer.targetTab');
     tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
     showTabIcon(tab);
   } catch {
-    contextHost.textContent = t('tab.error');
+    if (generation === tabRefreshGeneration) contextHost.textContent = t('tab.error');
   }
 }
 
@@ -1532,6 +1611,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
     try {
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
       if (!tab?.id) throw new Error('no_tab');
+      request.preparedScheduledTabId = tab.id;
       options.targetTabId = tab.id;
     } catch {
       if (request.cancelled) return false;
@@ -1585,8 +1665,6 @@ async function validateSubmitPrerequisites(goal, options, request) {
 }
 
 function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}) {
-  btnSend.classList.toggle('hidden', running);
-  btnStop.classList.toggle('hidden', !running);
   const showPause = running && !isScheduled && pauseState !== 'paused';
   const showResume = running && !isScheduled && pauseState === 'paused';
   if (btnPause) {
@@ -1607,6 +1685,7 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
   if (pauseState === 'paused' && runningUiState.pauseState !== 'paused') pausedDraftSnapshot = promptInput.value;
   else if (pauseState !== 'paused') pausedDraftSnapshot = null;
   runningUiState = { running, isScheduled, pauseState };
+  renderSubmitControls();
   renderPromptPlaceholder();
   historyView.syncRetryState();
 }
@@ -1645,6 +1724,7 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
 }
 
 function clearMessageArea() {
+  clearReadContinuation();
   messageStream.innerHTML = '';
   currentTurnElements = null;
   chatFollowingBottom = true;
@@ -1682,8 +1762,12 @@ function prepareSubmitUI(goal, options) {
 }
 
 async function executeAgentTurn(goal, turn, options, request) {
-  const historyContext = { threadId: historyThreadId, generation: chatGeneration };
+  const historyContext = chatHistory;
   const resumed = options?.resumeFrom || null;
+  const checkpoint = readContinuations.get(resumed);
+  const continuation = checkpoint && checkpoint.conversationId === request.conversationId ? checkpoint.value : undefined;
+  const continuationGeneration = readContinuationGeneration;
+  readContinuations.delete(resumed);
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
   const isScheduled = Boolean(options?.isScheduled);
   const mcp = options?.mcp === true;
@@ -1705,6 +1789,15 @@ async function executeAgentTurn(goal, turn, options, request) {
   let maxTokens = options?.maxTokens;
 
   let loop = null;
+  let executionStarted = false;
+  const notifyOnCompletion = !separateRun && !options.mcpRun && !options.batchMeta;
+  let endedAt;
+  let panelVisible;
+  const captureCompletion = () => {
+    if (endedAt !== undefined) return;
+    endedAt = Date.now();
+    if (notifyOnCompletion) panelVisible = document.visibilityState === 'visible';
+  };
 
   try {
     if (!isScheduled) {
@@ -1792,6 +1885,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
+      readContinuation: continuationGeneration === readContinuationGeneration ? continuation : undefined,
       isScheduled,
       onStarted: options?.onRunStarted,
       maxSteps,
@@ -1811,8 +1905,13 @@ async function executeAgentTurn(goal, turn, options, request) {
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
       resultSchema,
-      onExecutionStarted: options?.onExecutionStarted,
+      onExecutionStarted: options.batchMeta ? () => {
+        executionStarted = true;
+        return options.onExecutionStarted?.();
+      } : options.onExecutionStarted,
     });
+    request.preparedScheduledTabId = null;
+    renderSubmitControls();
     if (loop.runId) {
       runsById.set(loop.runId, loop);
       if (runsById.size > 32) {
@@ -1821,6 +1920,8 @@ async function executeAgentTurn(goal, turn, options, request) {
       }
     }
     const result = await runPromise;
+    executionStarted = Boolean(executionStarted || result.executionStarted);
+    captureCompletion();
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     turn.structured = reply.structured ?? null;
@@ -1837,23 +1938,32 @@ async function executeAgentTurn(goal, turn, options, request) {
       step: loop.currentStep,
       entry,
       targetTabId: loop.targetTabId,
-      allowedHosts: [...(loop.allowedHosts || [])],
-      confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
+      allowedHosts: [...(loop.actionGuard?.allowedHosts || [])],
+      confirmedOrigins: [...(loop.actionGuard?.riskyState?.confirmedOrigins || [])],
+      permissionGeneration: continuationGeneration,
       resultSchema,
     };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
-      const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
+      const canContinue = !isScheduled && isLimitOutcome(reply.outcome);
+      const value = loop.takeReadContinuation();
+      if (canContinue && value && continuationGeneration === readContinuationGeneration) {
+        readContinuations.set(turn.resumeFrom, { conversationId: request.conversationId, value });
+        if (readContinuations.size > 8) readContinuations.delete(readContinuations.keys().next().value);
+      }
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
-    options?.onComplete?.(reply);
+    options?.onComplete?.(mcp ? { ...reply, agent: options.agent } : reply);
+    request.completedNormally = reply.ok === true && !submitStopped(request, options);
     return result.executionStarted;
   } catch (err) {
+    captureCompletion();
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
-    options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
+    options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null, ...(mcp ? { agent: options.agent } : {}) });
+    return options.batchMeta ? executionStarted : undefined;
   } finally {
     if (currentAgentLoop === loop) currentAgentLoop = null;
     if (!separateRun && options?.isolateConversation) {
@@ -1864,41 +1974,41 @@ async function executeAgentTurn(goal, turn, options, request) {
     runActive = false;
     if (!separateRun) preparedStandby = false;
     if (bridgeSettingsDeferred) applyBridgeSettings({});
+    if (!submitQueue.length) releaseSubmit(request);
     if (activeBatch) setRunningUI(true);
     else setRunningUI(false);
-    releaseSubmit(request);
     turn.card.classList.remove('is-paused');
     showExtractSaveTool(turn, loop);
     finishTurn(turn);
-    await refreshSecretVault().catch(() => {});
-    const endedAt = Date.now();
     const outcome = turn.outcome || 'error';
-    const turnData = secretVault.redact({
-      goal,
-      startedAt: turn.startedAt,
-      endedAt,
-      outcome,
-      label: turn.failureLabel,
-      result: outcome === 'done' ? turn.answerText : turn.errorText,
-      stepCount: turn.stepCount,
-      steps: turn.historySteps,
-      observedHosts: loop ? [...loop.observedHosts] : [],
-      metrics: turn.runMetrics,
-      model: options.agent.model || 'default',
-      replayPath: turn.replayPath,
-      effort: options.agent.effort,
-      ...(resultSchema ? { resultSchema } : {}),
-      ...(turn.structured ? { structured: turn.structured } : {}),
-    });
-    const { thread: savedThread, historySaveFailed } = await saveTurnToHistory(turn, {
-      goal,
-      isScheduled,
-      shortcutId: options.shortcutId,
-      turnData,
-      forceNewThread: mcp || options.forceNewThread === true,
-      batchMeta: options.batchMeta || null,
-      historyContext,
-    });
+    const { thread: savedThread, historySaveFailed, turnData } = options.batchMeta && !executionStarted
+      ? { thread: null }
+      : await saveTurnToHistory(turn, {
+        isScheduled,
+        shortcutId: options.shortcutId,
+        batchMeta: options.batchMeta || null,
+        historyContext: isScheduled || mcp || options.forceNewThread === true ? null : historyContext,
+        async prepareTurn() {
+          await refreshSecretVault().catch(() => {});
+          return secretVault.redact({
+            goal,
+            startedAt: turn.startedAt,
+            endedAt,
+            outcome,
+            label: turn.failureLabel,
+            result: outcome === 'done' ? turn.answerText : turn.errorText,
+            stepCount: turn.stepCount,
+            steps: turn.historySteps,
+            observedHosts: loop ? [...loop.observedHosts] : [],
+            metrics: turn.runMetrics,
+            model: options.agent.model || 'default',
+            replayPath: turn.replayPath,
+            effort: options.agent.effort,
+            ...(resultSchema ? { resultSchema } : {}),
+            ...(turn.structured ? { structured: turn.structured } : {}),
+          });
+        },
+      });
     if (savedThread) {
       turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
       if (turn.runMetrics && turn.runMetrics !== turnData.metrics) {
@@ -1937,11 +2047,12 @@ async function executeAgentTurn(goal, turn, options, request) {
         || containsSecretReference(secretVault.redact(turn.consolePre?.textContent))
         || containsSecretReference(secretVault.redact(turn.networkPre?.textContent));
       options?.onFinished?.({ outcome, thread: exportThread, hasSecret });
-    } else if (!mcp && !options.mcpRun && !options.batchMeta) {
+    } else if (notifyOnCompletion) {
       notifyInteractiveRun({
         outcome,
         threadId: savedThread?.id ?? null,
         durationMs: Math.max(0, endedAt - (Number(turn.startedAt) || endedAt)),
+        panelVisible,
       });
     }
     await finishRunGif(turn);
@@ -1958,71 +2069,35 @@ function redactReply(reply) {
   };
 }
 
-const pendingHistoryThreads = new Map();
+async function saveTurnToHistory(turn, { isScheduled, shortcutId, batchMeta, historyContext, prepareTurn }) {
+  const previous = historyContext?.pending;
+  const queued = historyContext ? Promise.withResolvers() : null;
+  if (queued) historyContext.pending = queued.promise;
 
-function settleHistoryThreadClaim(claim, threadId) {
-  if (!claim) return;
-  if (pendingHistoryThreads.get(claim.generation) === claim.promise) pendingHistoryThreads.delete(claim.generation);
-  claim.resolve(threadId ?? null);
-}
-
-async function historyThreadIdForSave(historyContext, separateThread) {
-  if (separateThread) return { threadId: null, claim: null };
-  if (historyContext.threadId) return { threadId: historyContext.threadId, claim: null };
-  let pending = pendingHistoryThreads.get(historyContext.generation);
-  while (pending) {
-    const createdId = await pending;
-    if (createdId) return { threadId: createdId, claim: null };
-    if (pendingHistoryThreads.get(historyContext.generation) === pending) {
-      pendingHistoryThreads.delete(historyContext.generation);
-    }
-    pending = pendingHistoryThreads.get(historyContext.generation);
-  }
-  if (historyContext.generation !== chatGeneration) return { threadId: null, claim: null };
-  if (historyThreadId) return { threadId: historyThreadId, claim: null };
-  let resolveClaim;
-  const promise = new Promise((resolve) => { resolveClaim = resolve; });
-  const claim = { generation: historyContext.generation, promise, resolve: resolveClaim };
-  pendingHistoryThreads.set(claim.generation, promise);
-  return { threadId: null, claim };
-}
-
-async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null, historyContext }) {
-  const separateThread = isScheduled || forceNewThread;
-  let claim = null;
   try {
-    const resolved = await historyThreadIdForSave(historyContext, separateThread);
-    claim = resolved.claim;
-    const thread = await runHistoryStore.recordTurn({
-      threadId: resolved.threadId,
-      scheduled: isScheduled,
-      shortcutId: isScheduled ? shortcutId : null,
-      batchMeta: !isScheduled && batchMeta ? batchMeta : null,
-      turn: turnData || secretVault.redact({
-        goal,
-        startedAt: turn.startedAt,
-        endedAt: Date.now(),
-        outcome: turn.outcome || 'error',
-        label: turn.failureLabel,
-        result: turn.outcome === 'done' ? turn.answerText : turn.errorText,
-        stepCount: turn.stepCount,
-        steps: turn.historySteps,
-        metrics: turn.runMetrics,
-        model: selectedModel(),
-        effort: selectedEffort(),
-        ...(turn.structured ? { structured: turn.structured } : {}),
-        ...(turn.resumeFrom?.resultSchema ? { resultSchema: turn.resumeFrom.resultSchema } : {}),
-      }),
-    });
-    if (thread && !separateThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
-    settleHistoryThreadClaim(claim, thread?.id ?? null);
-    return { thread, historySaveFailed: false };
-  } catch (err) {
-    settleHistoryThreadClaim(claim, null);
-    console.warn('[RunHistory] Turn save failed:', err?.message);
-    turn.saveNotice.textContent = t('turn.historySaveFailed');
-    turn.saveNotice.classList.remove('hidden');
-    return { thread: null, historySaveFailed: true };
+    if (previous) await previous;
+    const turnData = await prepareTurn();
+    try {
+      const thread = await runHistoryStore.recordTurn({
+        threadId: historyContext?.threadId ?? null,
+        scheduled: isScheduled,
+        shortcutId: isScheduled ? shortcutId : null,
+        batchMeta: isScheduled ? null : batchMeta,
+        turn: turnData,
+      });
+      if (thread && historyContext) historyContext.threadId = thread.id;
+      return { thread, historySaveFailed: false, turnData };
+    } catch (err) {
+      console.warn('[RunHistory] Turn save failed:', err?.message);
+      turn.saveNotice.textContent = t('turn.historySaveFailed');
+      turn.saveNotice.classList.remove('hidden');
+      return { thread: null, historySaveFailed: true, turnData };
+    }
+  } finally {
+    if (queued) {
+      if (historyContext.pending === queued.promise) delete historyContext.pending;
+      queued.resolve();
+    }
   }
 }
 
@@ -2050,6 +2125,7 @@ function releaseSubmit(request) {
   if (activeSubmit !== request) return;
   if (request.ownsGate) submitGate.leave();
   activeSubmit = null;
+  renderSubmitControls();
 }
 
 function submitStopped(request, options) {
@@ -2062,6 +2138,209 @@ function ensureSubmitNotStopped(request, options) {
   }
 }
 
+function submitBusy() {
+  return Boolean(activeSubmit || runActive || activeBatch || currentAgentLoop?.isRunning);
+}
+
+function canSteer() {
+  const loop = currentAgentLoop;
+  return Boolean(loop?.isRunning && !loop.isStopped && !loop.isPaused && !loop.pauseRequested
+    && !loop.isScheduled && !activeBatch && !activeSubmit?.mcp && !activeSubmit?.cancelled);
+}
+
+function renderSubmitControls() {
+  const busy = submitBusy();
+  renderSendKeyHints();
+  btnSend.disabled = !busy && currentConnectionState !== 'ready';
+  btnStop.classList.toggle('hidden', !busy);
+  btnSteer.classList.toggle('hidden', !canSteer());
+  renderSubmitQueue();
+}
+
+function removeQueuedSubmit(entry) {
+  const index = submitQueue.indexOf(entry);
+  if (index < 0) return;
+  submitQueue.splice(index, 1);
+  if (queueEdit?.entry === entry) queueEdit = null;
+  if (!submitQueue.length) queueHeld = false;
+}
+
+function renderSubmitQueue() {
+  const focused = document.activeElement;
+  const restoreEditor = focused?.tagName === 'TEXTAREA' && submitQueuePanel.contains(focused);
+  let queuedEditor;
+  submitQueuePanel.classList.toggle('hidden', !submitQueue.length);
+  submitQueueStatus.textContent = submitQueue.length
+    ? t(queueHeld ? 'queue.held' : 'queue.count', { count: submitQueue.length }) : '';
+  const rows = submitQueue.map((entry, index) => {
+    const row = document.createElement('li');
+    const addAction = (key, action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-secondary btn-sm';
+      button.textContent = t(key);
+      button.setAttribute('aria-label', t('queue.itemAction', { action: t(key), index: index + 1 }));
+      button.onclick = action;
+      row.append(button);
+      return button;
+    };
+    if (queueEdit?.entry === entry) {
+      const editor = document.createElement('textarea');
+      editor.className = 'field';
+      editor.rows = 2;
+      editor.value = queueEdit.text;
+      queuedEditor = editor;
+      editor.setAttribute('aria-label', t('queue.itemAction', { action: t('queue.edit'), index: index + 1 }));
+      editor.oninput = () => {
+        queueEdit.text = editor.value;
+        save.disabled = !editor.value.trim();
+      };
+      row.append(editor);
+      const save = addAction('queue.save', () => {
+        if (!editor.value.trim()) return;
+        entry.draft = { ...entry.draft, prompt: editor.value.trim(), retry: null, shortcut: null };
+        queueEdit = null;
+        renderSubmitQueue();
+        promptInput.focus();
+      });
+      save.disabled = !editor.value.trim();
+      addAction('queue.cancelEdit', () => {
+        queueEdit = null;
+        renderSubmitQueue();
+        promptInput.focus();
+      });
+      return row;
+    }
+    const text = document.createElement('p');
+    text.textContent = secretVault.redact(entry.draft.prompt);
+    if (entry.draft.images.length) text.textContent += ` · ${t('queue.images', { count: entry.draft.images.length })}`;
+    row.append(text);
+    if (entry.starting) return row;
+    addAction('queue.edit', () => {
+      queueEdit = { entry, text: entry.draft.prompt };
+      renderSubmitQueue();
+      submitQueueList.querySelector('textarea')?.focus();
+    });
+    addAction('queue.delete', () => {
+      removeQueuedSubmit(entry);
+      renderSubmitQueue();
+      promptInput.focus();
+    });
+    if (canSteer() && !entry.draft.images.length) {
+      addAction('queue.steer', async () => {
+        const draft = entry.draft;
+        if (await steerCurrentExecution(draft.prompt) && entry.draft === draft) {
+          removeQueuedSubmit(entry);
+          renderSubmitQueue();
+          promptInput.focus();
+        }
+      });
+    }
+    if (!submitBusy() && index === 0) {
+      addAction('queue.run', () => {
+        promptInput.focus();
+        void runQueuedSubmit(true);
+      }).disabled = currentConnectionState !== 'ready';
+    }
+    return row;
+  });
+  submitQueueList.replaceChildren(...rows);
+  if (restoreEditor && queuedEditor) {
+    queuedEditor.focus({ preventScroll: true });
+    queuedEditor.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+  }
+}
+
+async function runQueuedSubmit(manual = false) {
+  const entry = submitQueue[0];
+  if (!entry || submitBusy() || (!manual && queueHeld)) return;
+  if (queueEdit?.entry === entry || currentConnectionState !== 'ready') {
+    queueHeld = true;
+    renderSubmitQueue();
+    return;
+  }
+  queueHeld = false;
+  setAttachmentHint('');
+  const initialHint = attachmentHint.textContent;
+  entry.starting = true;
+  entry.cancelled = false;
+  let started;
+  try {
+    started = await handleUserSubmit(entry.draft.prompt, { queueEntry: entry, silentRefusal: true });
+  } catch {
+    started = false;
+  } finally {
+    entry.starting = false;
+    renderSubmitQueue();
+    if (!started && submitQueue.includes(entry) && !entry.cancelled && attachmentHint.textContent === initialHint) {
+      setAttachmentHint(t('queue.startFailed'));
+    }
+  }
+}
+
+function composerDraft() {
+  return {
+    prompt: promptInput.value,
+    revision: promptRevision,
+    images: pendingImages,
+    retry: composerRetry,
+    shortcut: composerShortcut,
+    hosts: allowedHostsInput?.value ?? '',
+  };
+}
+
+function enqueueSubmit({ prompt, revision = 0, images = [], retry = null, shortcut = null, hosts = '' }) {
+  const targetTabId = selectedTargetTabId ?? boundTabId;
+  submitQueue.push({
+    draft: { prompt, revision, images, retry, shortcut, hosts },
+    targetTabId,
+    activeTab: targetTabId ? null : chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null),
+  });
+  renderSubmitQueue();
+}
+
+function clearQueuedComposerDraft() {
+  promptInput.value = '';
+  promptRevision += 1;
+  composerShortcut = null;
+  clearComposerRetry();
+  clearPendingImages();
+  if (allowedHostsInput && !allowedHostsInput.disabled) allowedHostsInput.value = '';
+  resizePromptInput();
+  hideSlashPopup();
+}
+
+async function steerCurrentExecution(note) {
+  const fromComposer = note === undefined;
+  const prompt = note ?? promptInput.value;
+  const revision = promptRevision;
+  const text = prompt.trim();
+  if (!text || steering || !canSteer()) return false;
+  if (fromComposer && (pendingImages.length || preparingImageCount)) {
+    setAttachmentHint(t('queue.textOnly'));
+    return false;
+  }
+  const loop = currentAgentLoop;
+  steering = true;
+  let result;
+  try {
+    result = await loop.steer(text);
+  } finally {
+    steering = false;
+  }
+  if (currentAgentLoop !== loop) return false;
+  if (result !== 'accepted') {
+    setAttachmentHint(result === 'limitExceeded'
+      ? t('queue.steerLimitExceeded', { limit: USER_NOTE_LIMIT })
+      : t('queue.steerUnavailable'));
+    return false;
+  }
+  if (fromComposer && revision === promptRevision && prompt === promptInput.value
+    && !pendingImages.length && !preparingImageCount) clearQueuedComposerDraft();
+  else setAttachmentHint('');
+  return true;
+}
+
 async function handleUserSubmit(promptText, options = {}) {
   const fromComposer = promptText === undefined;
   const rawGoal = (promptText ?? promptInput.value).trim();
@@ -2069,42 +2348,59 @@ async function handleUserSubmit(promptText, options = {}) {
     options.onRefused?.('stopped');
     return false;
   }
-  if (activeSubmit || (activeBatch && !options.batchMeta)) {
-    if (fromComposer && activeBatch) setAttachmentHint(t('refuse.busy'));
-    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
-    options.onRefused?.('busy');
-    return false;
-  }
   if (fromComposer && preparingImageCount > 0) {
     setAttachmentHint(t('attach.preparing'));
     return false;
   }
+  const entry = options.queueEntry;
+  const draft = fromComposer ? composerDraft() : entry?.draft ?? null;
+  if (fromComposer && !rawGoal) {
+    if (draft.images.length) setAttachmentHint(t('attach.needGoal'));
+    return false;
+  }
+  if (activeSubmit || runActive || currentAgentLoop?.isRunning || (activeBatch && !options.batchMeta)) {
+    if (fromComposer) {
+      if (activeSubmit?.draft?.revision === draft.revision && activeSubmit.draft.prompt === draft.prompt
+        && activeSubmit.draft.images === draft.images) return false;
+      enqueueSubmit(draft);
+      clearQueuedComposerDraft();
+      return true;
+    }
+    if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
+    options.onRefused?.('busy');
+    return false;
+  }
 
-  const draft = fromComposer ? {
-    prompt: promptInput.value,
-    revision: promptRevision,
-    images: pendingImages,
-    retry: composerRetry,
-    shortcut: composerShortcut,
-    hosts: allowedHostsInput?.value,
-  } : null;
-  const selectedTabId = !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
+  const selectedTabId = !entry && !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
     ? selectedTargetTabId : null;
-  const targetTabId = options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
+  const targetTabId = entry ? entry.targetTabId
+    : options.mcpTargetTabId ?? options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
   const request = {
     conversationId,
+    draft: fromComposer ? draft : null,
+    queueEntry: entry,
+    mcp: Boolean(options.mcp),
     targetTabId,
-    activeTab: !targetTabId && !options.isScheduled && !options.resumeFrom
+    activeTab: entry ? entry.activeTab : !targetTabId && !options.isScheduled && !options.resumeFrom
       ? chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null)
       : null,
     cancelled: false,
     ownsGate: false,
+    preparedScheduledTabId: null,
   };
   activeSubmit = request;
   try {
+    renderSubmitControls();
     return await prepareAgentSubmit(rawGoal, draft, selectedTabId, { ...options }, request);
   } finally {
-    releaseSubmit(request);
+    if (request.preparedScheduledTabId !== null) {
+      await chrome.tabs.remove(request.preparedScheduledTabId).catch(() => {});
+    }
+    if (activeSubmit === request) {
+      if (submitQueue.length && !options.batchMeta && !request.completedNormally) queueHeld = true;
+      releaseSubmit(request);
+      if (request.completedNormally && !request.cancelled && !options.batchMeta) void runQueuedSubmit();
+    }
   }
 }
 
@@ -2153,11 +2449,10 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   }
   const valid = await validateSubmitPrerequisites(goal, options, request);
   if (refuseIfStopped() || !valid) return false;
-  if (options.beforeBatchRowStart && !await options.beforeBatchRowStart()) {
-    options.onRefused?.('stopped');
-    return false;
+  if (options.beforeBatchRowStart) {
+    const ready = await options.beforeBatchRowStart();
+    if (refuseIfStopped() || !ready) return false;
   }
-  if (refuseIfStopped()) return false;
   if (images.length > 0 && secretVault.entries.length > 0) {
     setAttachmentHint(t('attach.secretBlocked'));
     return false;
@@ -2183,9 +2478,9 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   const replayInputs = replayPath && draft ? collectReplayInputs(replayPath, shortcut?.replayInputs) : options.replayInputs || {};
   if (replayInputs === null) return false;
 
-  const consumeDraft = draft && draft.prompt === promptInput.value && draft.revision === promptRevision
+  const consumeDraft = request.draft && draft.prompt === promptInput.value && draft.revision === promptRevision
     && draft.images === pendingImages && draft.retry === composerRetry && draft.shortcut === composerShortcut
-    && draft.hosts === allowedHostsInput?.value && preparingImageCount === 0;
+    && draft.hosts === (allowedHostsInput?.value ?? '') && preparingImageCount === 0;
   if (consumeDraft) {
     composerShortcut = null;
     clearComposerRetry();
@@ -2198,6 +2493,9 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
   await options?.onStarted?.();
   if (submitStopped(request, options)) return false;
+  if (options.queueEntry) removeQueuedSubmit(options.queueEntry);
+  request.draft = null;
+  request.queueEntry = null;
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
   const executionStarted = await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
@@ -2228,18 +2526,28 @@ function stopAgentExecution(loop) {
 }
 
 function stopCurrentExecution() {
-  if (activeBatch) activeBatch.cancelled = true;
-  if (mcpRuns.cancel().status !== 'not_running') return;
-  if (activeSubmit && !currentAgentLoop) {
+  if (submitQueue.length) queueHeld = true;
+  if (activeSubmit) {
     activeSubmit.cancelled = true;
+    if (activeSubmit.queueEntry) activeSubmit.queueEntry.cancelled = true;
+  }
+  clearReadContinuation();
+  if (activeBatch) activeBatch.cancelled = true;
+  if (mcpRuns.cancel().status !== 'not_running') {
+    renderSubmitControls();
+    return;
+  }
+  if (activeSubmit && !currentAgentLoop) {
     if (runActive) setTurnStatus(currentTurnElements, t('turn.stopping'));
     else {
       releaseSubmit(activeSubmit);
       setAttachmentHint('');
     }
+    renderSubmitControls();
     return;
   }
   stopAgentExecution(currentAgentLoop);
+  renderSubmitControls();
 }
 
 function startNewChat() {
@@ -2248,6 +2556,10 @@ function startNewChat() {
     activeSubmit.cancelled = true;
     releaseSubmit(activeSubmit);
   }
+  submitQueue.length = 0;
+  queueHeld = false;
+  queueEdit = null;
+  renderSubmitControls();
   chatGeneration += 1;
   preparingImageCount = 0;
   bridgeClient.endConversation(conversationId);
@@ -2256,7 +2568,7 @@ function startNewChat() {
   threadTurns = [];
   composerShortcut = null;
   clearComposerRetry();
-  historyThreadId = null;
+  chatHistory = {};
   pendingBatchViewReset = false;
   conversationId = newConversationId();
   clearPendingImages();
@@ -2307,6 +2619,7 @@ const ACTION_ICONS = {
 };
 
 const STEP_STATUS_KEYS = Object.freeze({
+  '다운로드 요청 · 완료 미확인': 'step.status.downloadUnconfirmed',
   '재시도': 'step.retry',
   '토큰 초과': 'step.status.tokens',
   '스텝 초과': 'step.status.steps',
@@ -2319,7 +2632,7 @@ const STEP_STATUS_KEYS = Object.freeze({
   '중지됨': 'step.status.stopped',
 });
 const DONE_FALLBACK_MESSAGE = '작업 완료';
-const TERMINAL_STEP_ACTIONS = new Set(['error', 'timeout', 'stall', 'read_limit', 'budget']);
+const TERMINAL_STEP_ACTIONS = new Set(['done', 'error', 'timeout', 'stall', 'read_limit', 'budget']);
 
 function describeAction(actionText) {
   const raw = String(actionText || '').trim();
@@ -2454,7 +2767,7 @@ function createAssistantTurn(forceScroll = true) {
     gifPreview: '',
     answerText: '',
     structured: null,
-    extractLoop: null,
+    extractDownload: null,
     replayPath: null,
     startedAt: Date.now(),
     step: 0,
@@ -2541,20 +2854,16 @@ function syncTableTools(turn) {
 let visibleExtractSaveTurn = null;
 
 function showExtractSaveTool(turn, loop) {
-  turn.extractLoop = loop;
-  const visible = Boolean(loop?.availableDownloadSource());
-  turn.tools.querySelector('.tool-save-extract').classList.toggle('hidden', !visible);
-  visibleExtractSaveTurn = visible ? turn : null;
+  turn.extractDownload = turn.outcome === 'done' ? loop?.downloads?.completedDownload(refreshSecretVault) : null;
+  if (!turn.extractDownload) return;
+  turn.tools.querySelector('.tool-save-extract').classList.remove('hidden');
+  visibleExtractSaveTurn = turn;
 }
 
 function hideExtractSaveTools() {
-  for (const button of messageStream.querySelectorAll('.tool-save-extract')) button.classList.add('hidden');
-  visibleExtractSaveTurn = null;
-}
-
-function hideExtractSaveToolOnTabChange(tabId) {
   const turn = visibleExtractSaveTurn;
-  if (!turn || turn.extractLoop?.targetTabId !== tabId) return;
+  if (!turn) return;
+  turn.extractDownload = null;
   turn.tools.querySelector('.tool-save-extract').classList.add('hidden');
   visibleExtractSaveTurn = null;
 }
@@ -2574,23 +2883,20 @@ function saveExtractMessage(result, storedAt) {
 }
 
 async function saveExtractedResult(turn, button) {
-  const loop = turn.extractLoop;
-  const source = loop?.availableDownloadSource();
-  if (!source || runActive || currentAgentLoop?.isRunning) return;
-  const storedAt = loop.availableDownloadSourceStoredAt();
+  const download = turn.extractDownload;
+  if (!download || runActive || currentAgentLoop?.isRunning) return;
   button.disabled = true;
   try {
-    const result = await loop.refreshSecretVault()
-      .then(() => loop.saveDownloadFromSource(loop.targetTabId, {
-        source,
-        format: source === 'extract_table' ? 'csv' : 'md',
-      }))
-      .catch((error) => ({ ok: false, reason: secretVault.redact(error?.message || 'unknown') }));
-    turn.saveNotice.textContent = saveExtractMessage(result, storedAt);
-    turn.saveNotice.classList.remove('hidden');
+    const result = await download.save();
+    if (visibleExtractSaveTurn === turn && ['no_source_result', 'tab_closed', 'secret_values_registered'].includes(result.reason)) {
+      hideExtractSaveTools();
+    }
+    turn.saveNotice.textContent = saveExtractMessage(result, download.storedAt);
+  } catch {
+    turn.saveNotice.textContent = saveExtractMessage();
   } finally {
+    turn.saveNotice.classList.remove('hidden');
     button.disabled = false;
-    showExtractSaveTool(turn, loop);
   }
 }
 
@@ -2814,7 +3120,7 @@ function buildStepItem(entry) {
       </div>
       ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
     </div>
-    ${failed
+    ${failed || stepStatusKey(entry.status) === 'step.status.downloadUnconfirmed'
       ? `<span class="step-tag">${escapeHtml(stepStatusLabel(entry.status))}</span>`
       : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
   `;
@@ -2847,11 +3153,12 @@ function handleStepLog(rawEntry, turn) {
     return;
   }
 
-  if (!TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
+  if (!entry.observationOnly && !TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
     turn.historySteps.push({
       step: entry.step,
       action: entry.action,
       reason: entry.reason,
+      ...(entry.inputValue ? { inputValue: secretVault.redact(entry.inputValue) } : {}),
       badge: entry.badge,
       status: entry.status,
     });
@@ -2994,27 +3301,28 @@ function notifyInteractiveRun(details) {
   notifyInteractiveRunFinished({
     ...details,
     tabId: boundTabId,
-    panelVisible: document.visibilityState === 'visible',
   });
 }
 
-function armInteractiveConfirmNotice(signal) {
+function armInteractiveConfirmNotice(pending, signal) {
   if (!interactiveNotificationsEnabled || signal?.aborted) return () => {};
-  let sent = false;
   const send = () => {
-    if (sent || document.visibilityState === 'visible') return;
-    sent = true;
-    notifyInteractiveRun({ outcome: 'needs_confirm', durationMs: 0, waiting: true });
+    if (pending.confirmationId || !interactiveNotificationsEnabled || document.visibilityState === 'visible') return;
+    pending.confirmationId = crypto.randomUUID();
+    notifyInteractiveRun({
+      outcome: 'needs_confirm', waiting: true, panelVisible: false, confirmationId: pending.confirmationId,
+    });
   };
-  const onHide = () => send();
-  const stop = () => {
-    document.removeEventListener('visibilitychange', onHide);
-    signal?.removeEventListener('abort', stop);
-  };
-  document.addEventListener('visibilitychange', onHide);
-  signal?.addEventListener('abort', stop);
+  document.addEventListener('visibilitychange', send);
   send();
-  return stop;
+  return () => {
+    document.removeEventListener('visibilitychange', send);
+    if (pending.confirmationId) {
+      chrome.runtime.sendMessage({
+        type: 'CLEAR_INTERACTIVE_CONFIRMATION', confirmationId: pending.confirmationId,
+      }).catch(() => {});
+    }
+  };
 }
 
 let confirmationCardSequence = 0;
@@ -3057,7 +3365,8 @@ function jumpToPendingConfirmation() {
   if (!pending) return;
   if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
   if (historyView.isOpen()) historyView.close();
-  scrollChatToBottom(true);
+  pending.card.scrollIntoView({ block: 'nearest' });
+  pending.safeButton.scrollIntoView({ block: 'nearest' });
   focusFirstAvailable(pending.safeButton);
 }
 
@@ -3099,7 +3408,7 @@ function promptUserPlanConfirmation(turn, plan) {
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
   const safeButton = card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'plan.waiting', safeButton };
+  const pending = { textKey: 'plan.waiting', card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
   if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
@@ -3112,7 +3421,7 @@ function promptUserPlanConfirmation(turn, plan) {
   };
 
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(plan?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, plan?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -3222,7 +3531,7 @@ function promptUserRiskyConfirmation(turn, info) {
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
   const safeButton = card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'risk.waiting', safeButton };
+  const pending = { textKey: 'risk.waiting', card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
   if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
@@ -3250,7 +3559,7 @@ function promptUserRiskyConfirmation(turn, info) {
   };
 
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(info?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, info?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -3289,15 +3598,13 @@ function promptUserRiskyConfirmation(turn, info) {
   });
 }
 
-const LIMIT_OUTCOMES = new Set(Object.values(LIMIT_OUTCOME));
-
 function renderInThreadError(errorMessage, turn, options = {}) {
   errorMessage = secretVault.redact(errorMessage);
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   turn.errorText = String(errorMessage || '');
   const outcome = options.outcome || 'error';
-  const limitReached = LIMIT_OUTCOMES.has(outcome);
+  const limitReached = isLimitOutcome(outcome);
   const promptContinue = limitReached && options.canContinue;
   turn.outcome = limitReached ? (promptContinue ? 'paused' : 'error') : outcome;
   const title = options.title || t(`outcome.${limitReached && !promptContinue ? 'error' : outcome}`);
@@ -3344,6 +3651,10 @@ function renderInThreadError(errorMessage, turn, options = {}) {
         targetTabId: turn.resumeFrom.targetTabId,
         returnFocus: continueBtn,
         onSelect: (tab) => {
+          if (tab.id !== turn.resumeFrom.targetTabId) {
+            turn.resumeFrom.confirmedOrigins = [];
+            readContinuations.delete(turn.resumeFrom);
+          }
           turn.resumeFrom.targetTabId = tab.id;
           showTarget(tab);
         },
@@ -3355,7 +3666,8 @@ function renderInThreadError(errorMessage, turn, options = {}) {
         mcp: options.mcp,
         mcpGoal: options.mcpGoal,
         allowedHosts: turn.resumeFrom.allowedHosts,
-        confirmedOrigins: turn.resumeFrom.confirmedOrigins,
+        confirmedOrigins: turn.resumeFrom.permissionGeneration === readContinuationGeneration
+          ? turn.resumeFrom.confirmedOrigins : [],
         resultSchema: turn.resumeFrom.resultSchema,
         onResumeTabUnavailable: () => {
           showTarget(null);
@@ -3446,6 +3758,7 @@ function describeSchedule(schedule) {
     return t('sched.desc.once', { date: schedule.date, time: schedule.time, state });
   }
   if (!schedule) return t('sched.desc.none');
+  if (!isSupportedScheduleType(schedule.type)) return t('sched.desc.unsupported');
   if (schedule.type === 'daily') return t('sched.desc.daily', { time: schedule.time });
   if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
   if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });
@@ -3700,7 +4013,7 @@ function resetSlashPopup() {
 }
 
 async function runBatchShortcut(item, rows, options = {}) {
-  if (activeBatch || runActive || currentAgentLoop?.isRunning) return;
+  if (submitBusy()) return;
   let allowedHosts = options.allowedHosts;
   if (allowedHosts === undefined && confirmRiskyActions && allowedHostsInput) {
     try {
@@ -3723,6 +4036,8 @@ async function runBatchShortcut(item, rows, options = {}) {
     batchTabTracker.handleTabRemoved(tabId);
   };
   let batchStartedAt = 0;
+  let batchEndedAt = 0;
+  let batchPanelVisible = true;
   let batchOutcome = null;
   let batchThread = null;
   activeBatch = batchState;
@@ -3750,6 +4065,7 @@ async function runBatchShortcut(item, rows, options = {}) {
           inProgress,
           createdAt,
         });
+        if (saved === false) return true;
         if (!saved && batchThread) return false;
         batchThread = saved;
         return true;
@@ -3762,7 +4078,7 @@ async function runBatchShortcut(item, rows, options = {}) {
 
     let results;
     let stopReason = null;
-    let rowStarted = false;
+    let batchViewStarted = false;
     try {
       ({ results, stopReason } = await runBatchSequentially({
         rows,
@@ -3781,7 +4097,7 @@ async function runBatchShortcut(item, rows, options = {}) {
               ...(item.resultSchema ? { resultSchema: item.resultSchema } : {}),
               forceNewThread: true,
               isolateConversation: true,
-              clearViewOnStart: !rowStarted,
+              clearViewOnStart: !batchViewStarted,
               beforeBatchRowStart: async () => {
                 if (batchState.cancelled) return false;
                 if (batchThread) {
@@ -3797,17 +4113,21 @@ async function runBatchShortcut(item, rows, options = {}) {
                 totalRows: rows.length,
                 input: secretVault.redact(row.input),
               },
-              onComplete: (info) => { reply = info; },
+              onComplete: (info) => {
+                reply = info;
+                batchTabTracker.clearCurrentTabId();
+              },
               onRefused: (reason) => { refusedReason = reason; },
               onSaved: (thread) => { savedThread = thread; },
-              onStarted: () => { rowStarted = true; },
+              onAccepted: () => { batchViewStarted = true; },
               onTargetTabResolved: (tabId) => batchTabTracker.setCurrentTabId(tabId),
             });
             if (!started) {
               return {
                 ok: false,
-                outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
-                text: formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
+                outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
+                text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
                 threadId: null,
                 abortBatch: true,
               };
@@ -3817,10 +4137,11 @@ async function runBatchShortcut(item, rows, options = {}) {
             const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
             return {
               ok: Boolean(reply?.ok),
-              outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
+              outcome: resolveRowOutcome(reply, savedTurn),
               text: reply?.text || '',
               stepCount: savedTurn?.stepCount || 0,
               totalTokens: hasTokens ? tokenTotals.totalTokens : 0,
+              totalTokensPartial: hasTokens && tokenUsageStatus(tokenTotals) === 'partial',
               hasTokens,
               threadId: savedThread?.id ?? null,
             };
@@ -3830,12 +4151,14 @@ async function runBatchShortcut(item, rows, options = {}) {
         },
       }));
     } finally {
-      if (rowStarted) {
-        historyThreadId = null;
+      if (batchViewStarted) {
+        chatHistory = {};
         pendingBatchViewReset = true;
       }
     }
     batchOutcome = summarizeBatchOutcome(results, stopReason);
+    batchEndedAt = Date.now();
+    batchPanelVisible = document.visibilityState === 'visible';
     if (batchThread) await saveBatch(false, batchOutcome);
   };
   chrome.tabs.onRemoved.addListener(onBatchTabRemoved);
@@ -3845,13 +4168,16 @@ async function runBatchShortcut(item, rows, options = {}) {
     chrome.tabs.onRemoved.removeListener(onBatchTabRemoved);
     if (activeBatch === batchState) {
       activeBatch = null;
+      if (submitQueue.length && (batchOutcome !== 'done' || batchState.cancelled)) queueHeld = true;
       setRunningUI(false);
+      if (batchOutcome === 'done' && !batchState.cancelled) void runQueuedSubmit();
     }
     if (batchOutcome && batchStartedAt) {
       notifyInteractiveRun({
         outcome: batchOutcome,
         threadId: batchThread?.id ?? null,
-        durationMs: Math.max(0, Date.now() - batchStartedAt),
+        durationMs: Math.max(0, batchEndedAt - batchStartedAt),
+        panelVisible: batchPanelVisible,
       });
     }
   }
@@ -4113,7 +4439,11 @@ function closeSettingsDrawer() {
   settingsOpener = null;
 }
 
-function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
+function openScheduledHistory({ threadId = null, view, historyNotice, confirmationId } = {}) {
+  if (confirmationId) {
+    if (pendingConfirmation?.confirmationId === confirmationId) jumpToPendingConfirmation();
+    return;
+  }
   if (historyView.isOpen()) historyView.close();
   if (!threadId && view === 'shortcuts') {
     openSettingsDrawer();
@@ -4131,6 +4461,7 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
 }
 
 async function renderShortcutsList(focusScheduleId, watchResult) {
+  const approvalEpoch = riskyApprovalEpoch;
   const list = await scheduler.getShortcuts();
   const runRecords = await scheduler.getScheduledRunRecords();
   const latestRuns = new Map();
@@ -4180,7 +4511,7 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
 
     row.querySelector('.btn-edit').onclick = () => {
       if (savingShortcut) return;
-      startEditShortcut(item);
+      startEditShortcut(item, approvalEpoch);
     };
 
     row.querySelector('.btn-del').onclick = async () => {
@@ -4191,11 +4522,20 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
     };
 
     savedShortcutsList.appendChild(row);
-    if (latestRuns.get(item.id)?.status === 'interrupted') {
+    const latestRun = latestRuns.get(item.id);
+    if (latestRun?.status === 'interrupted') {
       const notice = document.createElement('div');
       notice.className = 'shortcut-watch-detail';
       notice.setAttribute('role', 'status');
-      notice.textContent = t('sched.runInterrupted');
+      notice.textContent = latestRun.error
+        ? `${t('sched.runInterrupted')} (${latestRun.error})`
+        : t('sched.runInterrupted');
+      row.querySelector('.shortcut-main').append(notice);
+    } else if (latestRun?.status === 'failed' && latestRun.error) {
+      const notice = document.createElement('div');
+      notice.className = 'shortcut-watch-detail';
+      notice.setAttribute('role', 'status');
+      notice.textContent = `${t('sched.runFailed')} (${latestRun.error})`;
       row.querySelector('.shortcut-main').append(notice);
     }
     const toggle = row.querySelector('input');
@@ -4301,17 +4641,15 @@ function resetShortcutForm() {
   syncShortcutFormMode();
 }
 
-function startEditShortcut(item) {
+function startEditShortcut(item, approvalEpoch) {
   if (savingShortcut) return;
   editingShortcutId = item.id;
   editingScheduleState = item.schedule
     ? {
         schedule: { ...item.schedule },
-        maxTokens: item.maxTokens ?? null,
         closeTabsOnSuccess: item.closeTabsOnSuccess === true,
         notifyOnChangeOnly: item.notifyOnChangeOnly === true,
         saveOnComplete: item.saveOnComplete === true,
-        allowRisky: item.allowRisky === true,
       }
     : null;
   formReplay = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
@@ -4340,7 +4678,9 @@ function startEditShortcut(item) {
   if (schedCloseTabs) schedCloseTabs.checked = item.closeTabsOnSuccess === true;
   if (schedNotifyChanges) schedNotifyChanges.checked = item.notifyOnChangeOnly === true;
   if (schedSaveFile) schedSaveFile.checked = item.saveOnComplete === true;
-  if (schedAllowRisky) schedAllowRisky.checked = item.allowRisky === true;
+  if (schedAllowRisky) {
+    schedAllowRisky.checked = confirmRiskyActions && approvalEpoch === riskyApprovalEpoch && item.allowRisky === true;
+  }
   showFormError('');
   toggleSchedFields();
   syncShortcutFormMode();
@@ -4348,14 +4688,17 @@ function startEditShortcut(item) {
   schedPrompt.focus();
 }
 
-function showFormError(message) {
+function showFormError(message, invalidBudget = false) {
   schedFormError.textContent = message;
   schedFormError.classList.toggle('hidden', !message);
+  schedMaxTokens.setAttribute('aria-invalid', String(invalidBudget));
 }
 
-function clockToMinutes(value) {
-  const [hours, minutes] = value.split(':').map(Number);
-  return hours * 60 + minutes;
+function readBudgetInput(input) {
+  if (input.validity.badInput) return NaN;
+  if (input.value === '') return null;
+  const value = input.valueAsNumber;
+  return Number.isInteger(value) && value > 0 ? value : NaN;
 }
 
 function buildScheduleFromForm(sType) {
@@ -4446,13 +4789,19 @@ async function handleCreateShortcut() {
   const rawResultSchema = schedResultSchema?.value || '';
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
-  const runsGoal = schedRunsGoal(sType);
+  const runsGoal = schedRunsGoal(sType, sType === 'watch' ? radioValue('schedWatchMode') : '');
   const preserveSchedule = sType === 'none' && Boolean(targetShortcutId && targetScheduleState);
-  const formMaxTokens = schedMaxTokens?.value;
+  const maxTokens = runsGoal ? readBudgetInput(schedMaxTokens) : null;
+  if (Number.isNaN(maxTokens)) {
+    showFormError(t('settings.budgetError'), true);
+    schedMaxTokens.focus();
+    return;
+  }
   const formCloseTabs = schedCloseTabs?.checked === true;
   const formNotifyChanges = schedNotifyChanges?.checked === true;
   const formSaveFile = schedSaveFile?.checked === true;
-  const formAllowRisky = schedAllowRisky?.checked === true;
+  const formAllowRisky = confirmRiskyActions && schedAllowRisky?.checked === true;
+  const approvalEpoch = riskyApprovalEpoch;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
   const built = preserveSchedule
     ? { schedule: { ...targetScheduleState.schedule, enabled: false } }
@@ -4472,8 +4821,6 @@ async function handleCreateShortcut() {
     }
     const resultSchema = parsedSchema.schema;
     const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
-    const maxTokens = preserveSchedule ? targetScheduleState.maxTokens
-      : runsGoal ? positiveTokenBudget(formMaxTokens) : null;
     const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
       : runsGoal && formCloseTabs;
     const notifyOnChangeOnly = preserveSchedule ? targetScheduleState.notifyOnChangeOnly
@@ -4496,33 +4843,19 @@ async function handleCreateShortcut() {
     showFormError('');
 
     try {
-      await scheduler.withShortcutLock(async () => {
-        const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
-        const latestConfirmRisky = resolveConfirmRiskyActions(
-          storedRisky.confirmRiskyActions ?? confirmRiskyActions,
-        );
-        const latestEditingShortcut = preserveSchedule
-          ? (await scheduler.readShortcutsBody()).find((item) => item.id === targetShortcutId) || null
-          : null;
-        const allowRisky = preserveSchedule
-          ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
-          : runsGoal && latestConfirmRisky && formAllowRisky;
-
-        await scheduler.saveShortcutBody({
-          ...(targetShortcutId ? { id: targetShortcutId } : {}),
-          command: cmd.startsWith('/') ? cmd : '/' + cmd,
-          title: title || cmd,
-          prompt,
-          resultSchema,
-          replayPath,
-          maxTokens,
-          closeTabsOnSuccess,
-          notifyOnChangeOnly,
-          saveOnComplete,
-          allowRisky,
-          schedule: built.schedule,
-        });
-      });
+      await scheduler.saveShortcut({
+        ...(targetShortcutId ? { id: targetShortcutId } : {}),
+        command: cmd.startsWith('/') ? cmd : '/' + cmd,
+        title: title || cmd,
+        prompt,
+        resultSchema,
+        replayPath,
+        ...(!preserveSchedule ? { maxTokens, allowRisky: runsGoal && formAllowRisky } : {}),
+        closeTabsOnSuccess,
+        notifyOnChangeOnly,
+        saveOnComplete,
+        schedule: built.schedule,
+      }, new Date(), approvalEpoch);
     } catch (error) {
       if (error instanceof DuplicateShortcutError) {
         showFormError(t('sched.err.duplicate'));
@@ -4542,6 +4875,9 @@ async function handleCreateShortcut() {
   } finally {
     savingShortcut = false;
     syncShortcutFormMode();
+    if (!settingsDrawer.classList.contains('hidden') && !settingsDrawer.contains(document.activeElement)) {
+      btnCreateShortcut?.focus();
+    }
   }
   if (saved) {
     resetShortcutForm();
@@ -4549,13 +4885,10 @@ async function handleCreateShortcut() {
   }
 }
 
-function schedRunsGoal(type) {
-  return type !== 'none' && !(type === 'watch' && radioValue('schedWatchMode') !== 'run');
-}
-
 function syncSaveFileFirstUseHint() {
   if (!schedSaveFileFirstUseHint) return;
-  const runsGoal = schedRunsGoal(radioValue('schedType') || 'none');
+  const type = radioValue('schedType') || 'none';
+  const runsGoal = schedRunsGoal(type, type === 'watch' ? radioValue('schedWatchMode') : '');
   schedSaveFileFirstUseHint.classList.toggle('hidden', !runsGoal || !schedSaveFile?.checked || scheduledSaveFileNoticeShown);
 }
 
@@ -4568,7 +4901,7 @@ function toggleSchedFields() {
   schedIntervalField.classList.toggle('hidden', type !== 'interval');
   schedWindowField.classList.toggle('hidden', type !== 'interval');
   schedTokenHint.classList.toggle('hidden', type !== 'interval');
-  const runsGoal = schedRunsGoal(type);
+  const runsGoal = schedRunsGoal(type, type === 'watch' ? radioValue('schedWatchMode') : '');
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', !runsGoal);
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', !runsGoal);
   if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
@@ -4657,10 +4990,6 @@ async function handleScopeChange(e) {
   if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
 
-function withSlash(command) {
-  return command.startsWith('/') ? command : '/' + command;
-}
-
 function showSettingsTransferMessage(message, isError = false) {
   settingsTransferError.textContent = isError ? message : '';
   settingsTransferError.classList.toggle('hidden', !isError);
@@ -4700,405 +5029,6 @@ async function applyImportedSettings(settings) {
   }
 }
 
-async function readStoredSiteNotes() {
-  const stored = await chrome.storage.local.get(SITE_NOTES_KEY);
-  return normalizeSiteNotes(stored[SITE_NOTES_KEY]);
-}
-
-async function previewHistoryDeletions(settings) {
-  const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
-  return runHistoryStore.previewPrune(normalizeHistorySettings({ ...stored, ...settings }));
-}
-
-function importedSettingLabel(key) {
-  const labels = {
-    agentBackend: 'settings.backend',
-    execScope: 'composer.scope',
-    uiLocale: 'settings.language',
-    sendKey: 'settings.sendKey',
-    historyEnabled: 'settings.historyEnabled',
-    historyMaskInputs: 'settings.historyMask',
-    historyMaxEntries: 'settings.historyMaxEntries',
-    historyMaxDays: 'settings.historyMaxDays',
-  };
-  if (labels[key]) return t(labels[key]);
-  for (const backend of AGENT_BACKENDS) {
-    if (key === agentSettingKey(backend, 'preferredModel')) {
-      return t('backup.settingModel', { backend: agentCliName(backend) });
-    }
-    if (key === agentSettingKey(backend, 'preferredEffort')) {
-      return t('backup.settingEffort', { backend: agentCliName(backend) });
-    }
-  }
-  return key;
-}
-
-function importedSettingValue(key, value) {
-  if (key === 'agentBackend') return value ? agentCliName(value) : t('settings.backendAuto');
-  if (key === 'execScope') {
-    const scopeKey = value === 'read-only' ? 'readOnly' : value === 'local-read' ? 'localRead' : value;
-    return t(`scope.${scopeKey}`);
-  }
-  if (key === 'uiLocale') return t(`settings.language.${value}`);
-  if (key === 'sendKey') return t(value === 'mod-enter' ? 'backup.valueModEnter' : 'backup.valueEnter');
-  if (key === 'historyEnabled' || key === 'historyMaskInputs') {
-    return t(value ? 'backup.valueOn' : 'backup.valueOff');
-  }
-  if (key.startsWith('preferredEffort')) {
-    const localized = t(`effort.${value}`);
-    return localized === `effort.${value}` ? String(value) : localized;
-  }
-  if (typeof value === 'number') return value.toLocaleString(numberLocale());
-  return String(value);
-}
-
-function renderImportedSettings(settings) {
-  const rows = document.createDocumentFragment();
-  const entries = Object.entries(settings).filter(([key]) => key !== 'siteNotes');
-  if (!entries.length) {
-    const empty = document.createElement('p');
-    empty.className = 'section-hint';
-    empty.textContent = t('backup.noSettings');
-    rows.append(empty);
-  } else {
-    for (const [key, value] of entries) {
-      const row = document.createElement('div');
-      const name = document.createElement('bdi');
-      const settingValue = document.createElement('bdi');
-      row.className = 'import-review-setting';
-      name.textContent = importedSettingLabel(key);
-      settingValue.textContent = importedSettingValue(key, value);
-      row.append(name, settingValue);
-      rows.append(row);
-    }
-  }
-  importSettingChoices.replaceChildren(rows);
-}
-
-function appendReviewText(parent, text) {
-  const value = String(text ?? '');
-  if (value.length > 200) {
-    const disclosure = document.createElement('details');
-    const summary = document.createElement('summary');
-    const full = document.createElement('bdi');
-    summary.textContent = clipSnippet(value, 200);
-    full.textContent = value;
-    disclosure.append(summary, full);
-    parent.append(disclosure);
-    return;
-  }
-  const line = document.createElement('bdi');
-  line.textContent = value;
-  parent.append(line);
-}
-
-function appendReviewDisclosure(parent, label, value) {
-  if (!value) return;
-  const disclosure = document.createElement('details');
-  const summary = document.createElement('summary');
-  const content = document.createElement('pre');
-  summary.textContent = label;
-  content.textContent = value;
-  disclosure.append(summary, content);
-  parent.append(disclosure);
-}
-
-function describeImportedReplayPath(path) {
-  const replayPath = normalizeReplayPath(path);
-  if (!replayPath) return '';
-  return replayPath.steps.map((step, index) => {
-    const action = step.action.action === 'navigate'
-      ? `${t('backup.replayNavigate')}: ${step.action.url}`
-      : `${step.action.action} · ${step.target.role} · ${step.target.name}${step.target.href ? ` · ${step.target.href}` : ''}`;
-    return `${index + 1}. ${step.before.url} → ${action} → ${step.after.url}`;
-  }).join('\n');
-}
-
-function renderShortcutReviewDetails(parent, item, index, scheduleStates) {
-  appendReviewText(parent, item.prompt);
-  const scheduleDescription = document.createElement('bdi');
-  scheduleDescription.textContent = describeSchedule(item.schedule);
-  parent.append(scheduleDescription);
-  if (item.title) {
-    const title = document.createElement('bdi');
-    title.textContent = t('backup.shortcutTitle', { title: item.title });
-    parent.append(title);
-  }
-  const metadata = [];
-  const budget = positiveTokenBudget(item.maxTokens);
-  if (budget) metadata.push(t('sched.meta.tokens', { count: budget.toLocaleString(numberLocale()) }));
-  if (item.closeTabsOnSuccess === true) metadata.push(t('sched.meta.closeTabs'));
-  if (item.notifyOnChangeOnly === true) metadata.push(t('sched.notifyChanges'));
-  if (item.saveOnComplete === true) metadata.push(t('sched.saveFile'));
-  if (metadata.length) {
-    const line = document.createElement('bdi');
-    line.textContent = metadata.join(' · ');
-    parent.append(line);
-  }
-  if (item.schedule) {
-    const schedule = { ...item.schedule };
-    delete schedule.lastRunKey;
-    delete schedule.lastRunTimestamp;
-    appendReviewDisclosure(parent, t('backup.scheduleDetails'), JSON.stringify(schedule, null, 2));
-    const status = document.createElement('bdi');
-    status.className = 'import-review-schedule-state';
-    scheduleStates.push({ index, item, element: status });
-    parent.append(status);
-  }
-  const replayPath = describeImportedReplayPath(item.replayPath);
-  if (replayPath) appendReviewDisclosure(parent, t('backup.replayDetails'), replayPath);
-  if (item.resultSchema) {
-    appendReviewDisclosure(parent, t('backup.resultSchemaDetails'), JSON.stringify(item.resultSchema, null, 2));
-  }
-}
-
-function renderImportChoices(group, items, idPrefix, labelForItem, renderDetails, selectedIndexes) {
-  const rows = document.createDocumentFragment();
-  const choices = items.map((item, index) => {
-    const row = document.createElement('div');
-    const checkbox = document.createElement('input');
-    const label = document.createElement('label');
-    const details = document.createElement('div');
-    checkbox.id = `import-${idPrefix}-${index}`;
-    checkbox.type = 'checkbox';
-    checkbox.checked = selectedIndexes === undefined || selectedIndexes.includes(index);
-    label.htmlFor = checkbox.id;
-    label.textContent = labelForItem(item);
-    label.className = 'import-review-label';
-    details.className = 'import-review-choice-details';
-    row.className = 'import-review-choice';
-    renderDetails(details, item, index);
-    row.append(checkbox, label, details);
-    rows.append(row);
-    return checkbox;
-  });
-  group.hidden = choices.length === 0;
-  group.querySelector('.import-review-choices').replaceChildren(rows);
-  return choices;
-}
-
-async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}) {
-  const existing = siteNotes.length ? await readStoredSiteNotes() : [];
-  const historyDeletions = await previewHistoryDeletions(settings);
-  const scheduleStates = [];
-  renderImportedSettings(settings);
-  const reviewNotices = [
-    options.siteNotesChanged ? t('backup.siteNotesChanged') : '',
-    options.historyImpactChanged ? t('backup.historyImpactChanged') : '',
-  ].filter(Boolean);
-  importReviewStatus.hidden = reviewNotices.length === 0;
-  importReviewStatus.textContent = reviewNotices.join('\n');
-  importHistoryImpact.textContent = historyDeletions
-    ? t('backup.historyDeleteImpact', { count: historyDeletions.toLocaleString(numberLocale()) })
-    : t('backup.historyNoDeleteImpact');
-  const impacts = [];
-  if (settings.historyEnabled === false) impacts.push(t('backup.historyDisabledImpact'));
-  if (settings.historyMaskInputs === false) impacts.push(t('backup.historyMaskDisabledImpact'));
-  if (settings.execScope && isWiderScope(settings.execScope, execScope)) impacts.push(t('backup.scopeWidenedImpact'));
-  importSettingsImpact.hidden = impacts.length === 0;
-  importSettingsImpact.textContent = impacts.join('\n');
-  const shortcutInputs = renderImportChoices(
-    importShortcutChoices,
-    shortcuts,
-    'shortcut',
-    (item) => withSlash(item.command),
-    (parent, item, index) => renderShortcutReviewDetails(parent, item, index, scheduleStates),
-    options.selectedShortcutIndexes,
-  );
-  const noteInputs = renderImportChoices(
-    importSiteNoteChoices,
-    siteNotes,
-    'site-note',
-    (item) => item.host,
-    (parent, item) => appendReviewText(parent, item.note),
-    options.selectedSiteNoteIndexes,
-  );
-  const selectedSiteNotes = () => siteNotes.filter((_, index) => noteInputs[index].checked);
-  let scheduleReviewNow;
-  const updateSchedules = () => {
-    const now = new Date();
-    scheduleReviewNow = now;
-    const eligible = shortcuts.filter((item, index) =>
-      shortcutInputs[index].checked && item.schedule?.enabled === true &&
-      !isExpiredOnceSchedule(item.schedule, now)).length;
-    importEnableSchedules.disabled = eligible === 0;
-    if (importEnableSchedules.disabled) importEnableSchedules.checked = false;
-    importEnableSchedules.parentElement.hidden = importEnableSchedules.disabled;
-    importScheduleImpact.hidden = eligible === 0;
-    importScheduleImpact.textContent = eligible
-      ? importEnableSchedules.checked
-        ? t('backup.schedulesEnabledImpact', { count: eligible.toLocaleString(numberLocale()) })
-        : t('backup.schedulesDisabledImpact', { count: eligible.toLocaleString(numberLocale()) })
-      : '';
-    for (const { index, item, element } of scheduleStates) {
-      element.hidden = !shortcutInputs[index].checked;
-      element.textContent = item.schedule.enabled
-        ? isExpiredOnceSchedule(item.schedule, now)
-          ? t('backup.scheduleExpired')
-          : importEnableSchedules.checked && shortcutInputs[index].checked
-            ? t('backup.scheduleWillEnable')
-            : t('backup.scheduleDefaultOff')
-        : t('backup.scheduleFileOff');
-    }
-  };
-  const updateSiteNotesSummary = () => {
-    const selected = selectedSiteNotes();
-    importSiteNotesSummary.hidden = selected.length === 0;
-    importSiteNotesTargets.hidden = selected.length === 0;
-    if (!selected.length) {
-      importSiteNotesSummary.textContent = '';
-      importSiteNotesTargets.textContent = '';
-      return;
-    }
-    const merged = mergeSiteNotes(existing, selected);
-    const replaced = countReplacedSiteNotes(existing, selected);
-    const dropped = countDroppedSiteNotes(existing, merged);
-    const key = dropped > 0 ? 'backup.siteNotesMergeDrop' : 'backup.siteNotesMerge';
-    importSiteNotesSummary.textContent = t(key, { count: selected.length, existing: existing.length, replaced, dropped });
-    const importedHosts = new Set(selected.map((item) => item.host));
-    const mergedHosts = new Set(merged.map((item) => item.host));
-    const replacedHosts = existing.filter((item) => importedHosts.has(item.host)).map((item) => item.host);
-    const droppedHosts = existing.filter((item) => !mergedHosts.has(item.host)).map((item) => item.host);
-    importSiteNotesTargets.textContent = [
-      replacedHosts.length ? t('backup.siteNotesReplaceTargets', { hosts: replacedHosts.join(', ') }) : '',
-      droppedHosts.length ? t('backup.siteNotesDropTargets', { hosts: droppedHosts.join(', ') }) : '',
-    ].filter(Boolean).join('\n');
-  };
-  importEnableSchedules.checked = options.enableSchedules === true;
-  updateSchedules();
-  updateSiteNotesSummary();
-  importEnableSchedules.onchange = updateSchedules;
-  importShortcutChoices.onchange = updateSchedules;
-  settingsImportReview.onsubmit = updateSchedules;
-  importSiteNoteChoices.onchange = updateSiteNotesSummary;
-  settingsImportReview.returnValue = '';
-  settingsImportReview.showModal();
-  await new Promise((resolve) => settingsImportReview.addEventListener('close', resolve, { once: true }));
-  importEnableSchedules.onchange = null;
-  importShortcutChoices.onchange = null;
-  settingsImportReview.onsubmit = null;
-  importSiteNoteChoices.onchange = null;
-  if (settingsImportReview.returnValue !== 'import') return null;
-  const selectedShortcutIndexes = shortcutInputs.flatMap((input, index) => input.checked ? [index] : []);
-  const selectedSiteNoteIndexes = noteInputs.flatMap((input, index) => input.checked ? [index] : []);
-  const selectedShortcuts = shortcuts.filter((_, index) => shortcutInputs[index].checked).map((item) => {
-    if (!item.schedule) return item;
-    return {
-      ...item,
-      schedule: {
-        ...item.schedule,
-        enabled: shouldEnableImportedSchedule(item.schedule, importEnableSchedules.checked, scheduleReviewNow),
-      },
-    };
-  });
-  return {
-    historyDeletions,
-    shortcuts: selectedShortcuts,
-    siteNotes: selectedSiteNotes(),
-    existingSiteNotes: existing,
-    selectedShortcutIndexes,
-    selectedSiteNoteIndexes,
-    enableSchedules: importEnableSchedules.checked,
-  };
-}
-
-async function handleImportSettingsFile() {
-  const file = settingsImportInput.files?.[0];
-  if (!file) return;
-  btnImportSettings.disabled = true;
-  try {
-    const { settings: parsedSettings, shortcuts: fileShortcuts } = parseSettingsFile(await file.text());
-    const baseSettings = { ...parsedSettings };
-    const fileSiteNotes = baseSettings.siteNotes ?? [];
-    delete baseSettings.siteNotes;
-    let reviewOptions;
-    let settings;
-    let shortcuts;
-    let added;
-    let pruneError;
-    while (true) {
-      const reviewed = await reviewSettingsImport(baseSettings, fileShortcuts, fileSiteNotes, reviewOptions);
-      if (!reviewed) return;
-      settings = { ...baseSettings };
-      if (reviewed.siteNotes.length) settings.siteNotes = reviewed.siteNotes;
-      if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
-        delete settings.execScope;
-      }
-      try {
-        const result = await runHistoryStore.applyReviewedPrune(
-          settings,
-          reviewed.historyDeletions,
-          () => saveSettingsImport(
-            scheduler,
-            settings,
-            reviewed.shortcuts,
-            {
-              ...(reviewed.siteNotes.length ? { expectedSiteNotes: reviewed.existingSiteNotes } : {}),
-              scheduleReview: {
-                sourceShortcuts: fileShortcuts,
-                selectedIndexes: reviewed.selectedShortcutIndexes,
-                enableSchedules: reviewed.enableSchedules,
-              },
-            },
-          ),
-        );
-        if (result.reviewRequired) {
-          reviewOptions = {
-            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-            enableSchedules: reviewed.enableSchedules,
-            siteNotesChanged: reviewOptions?.siteNotesChanged === true,
-            historyImpactChanged: true,
-          };
-          continue;
-        }
-        added = result.result;
-        shortcuts = reviewed.shortcuts;
-        pruneError = result.pruneError;
-        break;
-      } catch (err) {
-        if (err instanceof ScheduleImportReviewStaleError) {
-          reviewOptions = {
-            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-            enableSchedules: reviewed.enableSchedules,
-            siteNotesChanged: reviewOptions?.siteNotesChanged === true,
-            historyImpactChanged: reviewOptions?.historyImpactChanged === true,
-          };
-          continue;
-        }
-        if (!(err instanceof SettingsImportReviewStaleError)) throw err;
-        reviewOptions = {
-          selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-          selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-          enableSchedules: reviewed.enableSchedules,
-          siteNotesChanged: true,
-          historyImpactChanged: reviewOptions?.historyImpactChanged === true,
-        };
-      }
-    }
-    const renamed = added.filter((item, index) => item.command !== withSlash(shortcuts[index].command)).length;
-    const armed = added.filter((item) => item.schedule?.enabled).length;
-    const parts = [t('backup.imported', { settings: Object.keys(settings).length, shortcuts: shortcuts.length })];
-    if (renamed) parts.push(t('backup.renamed', { count: renamed }));
-    if (pruneError) parts.push(t('backup.importPruneFailed', { message: pruneError.message }));
-    if (armed) parts.push(t('backup.armed', { count: armed }));
-    try {
-      await applyImportedSettings(settings);
-      await renderShortcutsList();
-    } catch (err) {
-      parts.push(t('backup.importRefreshFailed', { message: err.message }));
-    }
-    showSettingsTransferMessage(parts.join(' '));
-  } catch (err) {
-    showSettingsTransferMessage(t('backup.importFailed', { message: err.message }), true);
-  } finally {
-    settingsImportInput.value = '';
-    btnImportSettings.disabled = false;
-    if (!settingsDrawer.classList.contains('hidden')) focusFirstAvailable(btnImportSettings);
-  }
-}
-
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
@@ -5122,6 +5052,7 @@ function setupPromptListeners() {
   if (btnPause) btnPause.onclick = pauseCurrentExecution;
   if (btnResume) btnResume.onclick = resumeCurrentExecution;
   btnSend.onclick = () => handleUserSubmit();
+  btnSteer.onclick = () => steerCurrentExecution();
   btnStop.onclick = stopCurrentExecution;
   btnNewChat.onclick = startNewChat;
   btnOpenHistory.onclick = (event) => historyView.open({ trigger: event.currentTarget });
@@ -5133,7 +5064,11 @@ function setupPromptListeners() {
   if (composerScopeSelect) composerScopeSelect.onchange = handleScopeChange;
 
   document.querySelectorAll('.suggestion').forEach((chip) => {
-    chip.onclick = () => handleUserSubmit(chip.getAttribute('data-prompt'));
+    chip.onclick = () => {
+      const prompt = chip.getAttribute('data-prompt')?.trim();
+      if (prompt && submitBusy()) enqueueSubmit({ prompt, images: [] });
+      else if (prompt) handleUserSubmit(prompt);
+    };
   });
 
   document.addEventListener('click', (e) => {
@@ -5141,10 +5076,6 @@ function setupPromptListeners() {
       hideSlashPopup();
     }
   });
-}
-
-function isValidBridgePort(port) {
-  return Number.isInteger(port) && port >= 1024 && port <= 65535;
 }
 
 function setDrawerPortError(invalid) {
@@ -5177,6 +5108,17 @@ function setupSettingsDrawerListeners() {
       await chrome.storage.local.set({ bridgePort: p });
     };
   }
+
+  btnChooseBridgeTokenFile.onclick = async () => {
+    bridgeTokenFileError.classList.add('hidden');
+    try {
+      await chooseBridgeTokenFile();
+    } catch (err) {
+      if (err?.name !== 'AbortError') bridgeTokenFileError.classList.remove('hidden');
+      return;
+    }
+    await connectBridge();
+  };
 
   btnSaveDrawerToken.onclick = async () => {
     const token = drawerTokenInput.value.trim();
@@ -5254,25 +5196,32 @@ function setupSettingsDrawerListeners() {
     });
   }
   if (drawerMaxTokensInput) {
+    const error = document.getElementById('drawerMaxTokensInputError');
+    function updateTokenBudgetInput() {
+      const value = readBudgetInput(drawerMaxTokensInput);
+      const invalid = Number.isNaN(value);
+      drawerMaxTokensInput.setAttribute('aria-invalid', String(invalid));
+      error.classList.toggle('hidden', !invalid);
+      return value;
+    }
+    drawerMaxTokensInput.addEventListener('input', updateTokenBudgetInput);
     drawerMaxTokensInput.addEventListener('change', async () => {
-      const val = positiveTokenBudget(drawerMaxTokensInput.value);
-      if (val) {
-        await chrome.storage.local.set({ interactiveMaxTokens: val });
-        drawerMaxTokensInput.value = String(val);
-      } else {
-        await chrome.storage.local.remove('interactiveMaxTokens');
-        drawerMaxTokensInput.value = '';
-      }
+      const value = updateTokenBudgetInput();
+      if (Number.isNaN(value)) return;
+      if (value === null) await chrome.storage.local.remove('interactiveMaxTokens');
+      else await chrome.storage.local.set({ interactiveMaxTokens: value });
     });
   }
   if (drawerUserInstructions) {
     drawerUserInstructions.addEventListener('input', async () => {
       userInstructions = drawerUserInstructions.value;
+      drawerUserInstructionsNotice?.classList.add('hidden');
       renderUserInstructionsCount();
       preparedStandby = false;
       await chrome.storage.local.set({ userInstructions });
       if (promptInput.value.trim().length > 0) maybePrepareSession();
     });
+    drawerUserInstructions.addEventListener('blur', syncUserInstructionsEditor);
   }
   if (drawerUserInstructionsScheduled) {
     drawerUserInstructionsScheduled.onchange = async () => {
@@ -5352,10 +5301,12 @@ function setupSettingsDrawerListeners() {
   if (btnCancelShortcut) btnCancelShortcut.onclick = resetShortcutForm;
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();
-  settingsImportInput.onchange = handleImportSettingsFile;
+  settingsImportInput.onchange = settingsTransferUi.handleImportSettingsFile;
 }
 
 function setupBackgroundCommunication() {
+  chrome.permissions?.onAdded?.addListener(clearReadContinuation);
+  chrome.permissions?.onRemoved?.addListener(clearReadContinuation);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || settingsDrawer.classList.contains('hidden')) return;
     if (HISTORY_INDEX_KEY in changes || HISTORY_SETTING_KEYS.some((key) => key in changes)) {
@@ -5420,128 +5371,32 @@ function setupBackgroundCommunication() {
   }, 30000);
 }
 
-function announcePanel() {
-  bridgeClient.announcePanel({
-    tabId: boundTabId || currentTab?.id || null,
-    active: typeof document === 'undefined' || document.visibilityState !== 'hidden',
-  });
+async function getFocusedTabId() {
+  if (document.visibilityState !== 'visible') return null;
+  const tabId = await getFocusedMcpTabId(chrome.windows, boundTabId);
+  return document.visibilityState === 'visible' ? tabId : null;
 }
 
-function appendMcpNotice(text) {
-  if (welcomeHero) welcomeHero.classList.add('hidden');
-  const div = document.createElement('div');
-  div.className = 'mcp-notice';
-  div.textContent = secretVault.redact(text);
-  messageStream.appendChild(div);
-  scrollChatToBottom();
-}
+let panelAnnouncement = 0;
 
-function tryMcpLock() {
-  if (activeSubmit || runActive || currentAgentLoop?.isRunning) return null;
-  if (!submitGate.tryEnter()) return null;
-  return () => submitGate.leave();
-}
-
-async function submitMcpExecution(goal, options, run) {
-  let outcome = null;
-  const started = await handleUserSubmit(goal, {
-    ...options,
-    mcp: true,
-    mcpRun: run,
-    onRefused: (reason) => {
-      outcome = { ok: false, error: mcpRefusalText(reason, agentCliName(effectiveAgentBackend())) };
-      mcpRuns.complete(run, false);
-    },
-    onComplete: (reply) => {
-      mcpRuns.complete(run, reply.ok);
-      outcome = { ok: true, result: formatRunResult(reply) };
-    },
-  });
-  return outcome || { ok: false, error: started ? t('run.failed') : t('run.startFailed') };
-}
-
-function submitMcpShortcut(shortcut, run) {
-  const resolved = resolveShortcutPrompt(shortcut.prompt);
-  if (!resolved.ok) return Promise.resolve({ ok: false, error: resolved.error });
-  const budget = positiveTokenBudget(shortcut.maxTokens);
-  return submitMcpExecution(resolved.text, {
-    note: mcpNotice('run_shortcut', { command: shortcut.command }),
-    ...(budget ? { maxTokens: budget } : {}),
-    ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
-  }, run);
-}
-
-async function handleIncomingMcp(msg, socket) {
-  if (msg?.id === undefined || msg.id === null) return;
-  if (msg.type === 'mcp_timeout') {
-    mcpRuns.cancelRequest(msg.id);
-    return;
-  }
-  const control = msg.tool === 'get_run_status' || msg.tool === 'cancel_run';
-  const execution = msg.tool === 'run_goal' || msg.tool === 'run_shortcut';
-  let release = null;
-  let run = null;
-  if (execution) {
-    release = tryMcpLock();
-    if (!release) {
-      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') }, socket);
-      return;
-    }
-    run = mcpRuns.reserve(msg.id, socket);
-    if (!run) {
-      release();
-      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') }, socket);
-      return;
-    }
-  }
-  try {
-    if (!control && !execution) {
-      await refreshSecretVault();
-      cdpController.secretVault = secretVault;
-    }
-    const outcome = await handleMcpPanelRequest(msg, {
-      notify: appendMcpNotice,
-      getShortcuts: () => scheduler.getShortcuts(),
-      redact: (value) => secretVault.redact(value),
-      getRunStatus: () => mcpRuns.getStatus(currentAgentLoop),
-      cancelRun: (runId) => mcpRuns.cancel(runId),
-      listHistory: async () => secretVault.redact(await runHistoryStore.list()),
-      getThread: async (id) => secretVault.redact(await runHistoryStore.get(id)),
-      tryLock: tryMcpLock,
-      observeTab: async () => {
-        await refreshActiveTab();
-        if (!currentTab?.id) return null;
-        return secretVault.redact(await cdpController.takeSnapshot(currentTab.id));
-      },
-      submit: (shortcut) => submitMcpShortcut(shortcut, run),
-      submitGoal: ({ goal, maxSteps, maxTokens, allowedHosts, resultSchema }) => submitMcpExecution(goal, {
-        mcpGoal: true,
-        maxSteps,
-        maxTokens,
-        allowedHosts,
-        resultSchema,
-        note: mcpNotice('run_goal'),
-      }, run),
-    });
-    if (run?.running) mcpRuns.complete(run, false);
-    bridgeClient.replyMcp({ id: msg.id, ...(control ? outcome : secretVault.redact(outcome)) }, socket);
-  } catch (error) {
-    if (run) mcpRuns.complete(run, false);
-    bridgeClient.replyMcp({ id: msg.id, ok: false, error: secretVault.redact(error?.message || t('run.failed')) }, socket);
-  } finally {
-    if (run) mcpRuns.release(run);
-    release?.();
+async function announcePanel() {
+  const announcement = ++panelAnnouncement;
+  bridgeClient.announcePanel({ focused: false });
+  const tabId = await getFocusedTabId();
+  if (tabId && announcement === panelAnnouncement) {
+    bridgeClient.announcePanel({ tabId, focused: true });
   }
 }
 
 function setupTabListeners() {
+  chrome.windows.onFocusChanged.addListener(announcePanel);
   chrome.tabs.onActivated.addListener((activeInfo) => {
+    announcePanel();
     if (!boundTabId || activeInfo.tabId === boundTabId) {
-      refreshActiveTab().finally(announcePanel);
+      refreshActiveTab();
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.url) hideExtractSaveToolOnTabChange(tabId);
     const watched = headerTabId({
       running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
       targetTabId: currentAgentLoop?.targetTabId,

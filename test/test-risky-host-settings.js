@@ -1,8 +1,8 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { t } from '../extension/i18n.js';
-import { createRiskyHostSettings } from '../extension/risky-host-settings.js';
-import { RISKY_HOST_RULES_KEY, RISKY_HOST_RULES_MAX } from '../extension/risky-host-rules.js';
+import { t } from '../extension/shared/i18n.js';
+import { createRiskyHostSettings } from '../extension/settings/risky-host-settings.js';
+import { RISKY_HOST_RULES_KEY, RISKY_HOST_RULES_MAX } from '../extension/settings/risky-host-rules.js';
 
 class FakeElement {
   constructor(tagName) {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
-import { GOAL_CHAR_LIMIT } from '../extension/run-history.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
+import { GOAL_CHAR_LIMIT } from '../extension/history/run-history.js';
 
 const selectionGoal = (selectionText) => buildContextMenuGoal({ menuItemId: SELECTION_MENU_ID, selectionText });
 const quoteBody = (goal) => goal.slice(goal.indexOf('\n\n') + 2, goal.lastIndexOf('\n\n'));

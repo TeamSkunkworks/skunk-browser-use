@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
@@ -6,40 +6,65 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { runLocalAction } from '../bridge/local-actions.js';
-import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
-import { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { runLocalAction } from '../bridge/local/local-actions.js';
+import { armQueryDeadline } from '../bridge/core/session-registry.js';
+import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/local/remote-share.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
+import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
 
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
+
+let releaseWindowsPsLock = () => {};
+before(async () => {
+  releaseWindowsPsLock = await acquireWindowsPsLock();
+});
+after(() => {
+  releaseWindowsPsLock();
+});
+
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index], index);
+    }
+  }));
+  return results;
+}
+
+describe('shell local action isolation', { concurrency: 1 }, () => {
 test('a shell command whose background child keeps the output pipe open returns at its timeout', async () => {
   const command = process.platform === 'win32'
     ? "Start-Process -NoNewWindow ping -ArgumentList '-n','8','127.0.0.1'; 'parent done'"
     : "sleep 8 & echo 'parent done'";
+  const timeoutMs = process.platform === 'win32' ? 2500 : 1000;
   const started = Date.now();
-  const result = await runLocalAction({ action: 'shell', command, timeoutMs: 1000 }, { scope: 'full' });
-  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
-  assert.match(result, /timed out after 1000 ms/);
+  const result = await runLocalAction({ action: 'shell', command, timeoutMs }, { scope: 'full' });
+  assert.ok(Date.now() - started < 7000, `returned after ${Date.now() - started} ms`);
+  assert.match(result, new RegExp(`timed out after ${timeoutMs} ms`));
   assert.match(result, /parent done/);
 });
 
 test('aborting a shell after its parent exits rejects without waiting for inherited pipes', async () => {
   const command = process.platform === 'win32'
-    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','5','127.0.0.1'; 'parent done'"
+    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','15','127.0.0.1'; 'parent done'"
     : "sleep 5 & echo 'parent done'";
   const controller = new AbortController();
   const started = Date.now();
   const timer = setTimeout(() => controller.abort(), 1500);
   try {
     await assert.rejects(
-      runLocalAction({ action: 'shell', command, timeoutMs: 3000 }, { scope: 'full', signal: controller.signal }),
+      runLocalAction({ action: 'shell', command, timeoutMs: process.platform === 'win32' ? 12000 : 3000 }, { scope: 'full', signal: controller.signal }),
       { message: 'Operation aborted by user' },
     );
-    assert.ok(Date.now() - started < 2800, `rejected after ${Date.now() - started} ms`);
+    assert.ok(Date.now() - started < (process.platform === 'win32' ? 9500 : 2800), `rejected after ${Date.now() - started} ms`);
   } finally {
     clearTimeout(timer);
   }
@@ -47,7 +72,7 @@ test('aborting a shell after its parent exits rejects without waiting for inheri
 
 test('shell timeout flushes incomplete UTF-8 output', async () => {
   const script = "process.stdout.write(Buffer.from([0xe2,0x82]));setTimeout(()=>{},10000)";
-  const result = await runLocalAction({ action: 'shell', command: nodeCommand(script), timeoutMs: 1000 }, { scope: 'full' });
+  const result = await runLocalAction({ action: 'shell', command: nodeCommand(script), timeoutMs: 3000 }, { scope: 'full' });
   assert.match(result, /stdout:\n�/);
 });
 
@@ -61,31 +86,25 @@ function shellScriptCommand(script) {
 
 test('shell restores CP949 bytes and keeps UTF-8 lines', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-cp949-'));
-  const script = path.join(dir, 'emit.cjs');
-  const run = async (source) => {
+  const run = async (source, index) => {
+    const script = path.join(dir, `emit-${index}.cjs`);
     fs.writeFileSync(script, source);
     return runLocalAction({ action: 'shell', command: shellScriptCommand(script) }, { scope: 'full' });
   };
   try {
-    assert.strictEqual(
-      await run("process.stdout.write(Buffer.from('c7d1b1b9beee20c5d7bdbac6ae','hex'))\n"),
-      'exit code 0\nstdout:\n한국어 테스트\n[decoded as CP949]',
-    );
-    assert.strictEqual(
-      await run("process.stdout.write(Buffer.from('한국어 테스트','utf8'))\n"),
-      'exit code 0\nstdout:\n한국어 테스트',
-    );
-    assert.strictEqual(
-      await run("process.stdout.write(Buffer.concat([Buffer.from('한국어\\n','utf8'),Buffer.from('c5d7bdbac6ae','hex')]))\n"),
-      'exit code 0\nstdout:\n한국어\n테스트\n[decoded as CP949]',
-    );
-    assert.strictEqual(
-      await run("process.stderr.write(Buffer.from('c7d1b1b9beee','hex'))\n"),
-      'exit code 0\nstderr:\n한국어\n[decoded as CP949]',
-    );
-    const binary = await run('process.stdout.write(Buffer.from([0x80,0x81,0xfe,0x90,0xff,0x82,0x83,0x84,0x85,0x86,0x01,0x02]))\n');
+    const [cp949, utf8, mixed, stderrCp949, binary, nul] = await mapLimit([
+      "process.stdout.write(Buffer.from('c7d1b1b9beee20c5d7bdbac6ae','hex'))\n",
+      "process.stdout.write(Buffer.from('한국어 테스트','utf8'))\n",
+      "process.stdout.write(Buffer.concat([Buffer.from('한국어\\n','utf8'),Buffer.from('c5d7bdbac6ae','hex')]))\n",
+      "process.stderr.write(Buffer.from('c7d1b1b9beee','hex'))\n",
+      'process.stdout.write(Buffer.from([0x80,0x81,0xfe,0x90,0xff,0x82,0x83,0x84,0x85,0x86,0x01,0x02]))\n',
+      'process.stdout.write(Buffer.from([0xc7,0xd1,0xb1,0xb9,0xbe,0xee,0x00]))\n',
+    ], 2, (source, index) => run(source, index));
+    assert.strictEqual(cp949, 'exit code 0\nstdout:\n한국어 테스트\n[decoded as CP949]');
+    assert.strictEqual(utf8, 'exit code 0\nstdout:\n한국어 테스트');
+    assert.strictEqual(mixed, 'exit code 0\nstdout:\n한국어\n테스트\n[decoded as CP949]');
+    assert.strictEqual(stderrCp949, 'exit code 0\nstderr:\n한국어\n[decoded as CP949]');
     assert.equal(binary.includes('[decoded as CP949]'), false);
-    const nul = await run('process.stdout.write(Buffer.from([0xc7,0xd1,0xb1,0xb9,0xbe,0xee,0x00]))\n');
     assert.equal(nul.includes('[decoded as CP949]'), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -98,17 +117,16 @@ test('Windows shell type restores a CP949 file and Write-Output stays UTF-8', as
   try {
     const file = path.join(dir, 'cp949.txt');
     fs.writeFileSync(file, Buffer.from('c7d1b1b9beee20c5d7bdbac6ae', 'hex'));
-    assert.strictEqual(
-      await runLocalAction({ action: 'shell', command: `cmd /c type "${file}"` }, { scope: 'full' }),
-      'exit code 0\nstdout:\n한국어 테스트\n[decoded as CP949]',
-    );
-    assert.strictEqual(
-      await runLocalAction({ action: 'shell', command: "Write-Output '한국어 테스트'" }, { scope: 'full' }),
-      'exit code 0\nstdout:\n한국어 테스트',
-    );
+    const [typed, output] = await Promise.all([
+      runLocalAction({ action: 'shell', command: `cmd /c type "${file}"` }, { scope: 'full' }),
+      runLocalAction({ action: 'shell', command: "Write-Output '한국어 테스트'" }, { scope: 'full' }),
+    ]);
+    assert.strictEqual(typed, 'exit code 0\nstdout:\n한국어 테스트\n[decoded as CP949]');
+    assert.strictEqual(output, 'exit code 0\nstdout:\n한국어 테스트');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
 });
 
 test('a prompt write that races an agy exit rejects instead of crashing the bridge', async () => {
@@ -346,27 +364,28 @@ async function testBridgeAgentTurnsOffBuiltInTools() {
 async function testLocalActionExecutor() {
   console.log('\n[TEST] local actions run only inside their scope and report results...');
   const dir = tempDir();
+  const localReadOptions = { scope: 'local-read', driveTypeOf: createDriveTypeLookup() };
   try {
-    const info = await runLocalAction({ action: 'system_info' }, { scope: 'local-read' });
+    const info = await runLocalAction({ action: 'system_info' }, localReadOptions);
     assert.match(info, /^OS: /m);
     assert.match(info, /^Memory: /m);
     assert.match(info, /^Drives:$/m);
 
     fs.writeFileSync(path.join(dir, 'a.txt'), 'hello world');
     fs.mkdirSync(path.join(dir, 'sub'));
-    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, localReadOptions);
     assert.ok(listing.startsWith('2 entries in '), listing);
     assert.deepStrictEqual(listing.split('\n').slice(1), ['sub/', 'a.txt']);
 
     const file = path.join(dir, 'a.txt');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: file }, { scope: 'local-read' }), 'hello world');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: file, maxLength: 5 }, { scope: 'local-read' }), 'hello\n[truncated: 11 bytes total, next cursor 5]');
-    await assert.rejects(runLocalAction({ action: 'read_file', path: dir }, { scope: 'local-read' }), /path is not a file/);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: 'a.txt' }, { scope: 'local-read' }), /path must be an absolute path/);
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: file }, localReadOptions), 'hello world');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: file, maxLength: 5 }, localReadOptions), 'hello\n[truncated: 11 bytes total, next cursor 5]');
+    await assert.rejects(runLocalAction({ action: 'read_file', path: dir }, localReadOptions), /path is not a file/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: 'a.txt' }, localReadOptions), /path must be an absolute path/);
     fs.writeFileSync(path.join(dir, 'bin.dat'), Buffer.from([1, 0, 2]));
-    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'bin.dat') }, { scope: 'local-read' }), /looks binary/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'bin.dat') }, localReadOptions), /looks binary/);
     fs.writeFileSync(path.join(dir, 'empty.txt'), '');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: path.join(dir, 'empty.txt') }, { scope: 'local-read' }), '(empty file)');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: path.join(dir, 'empty.txt') }, localReadOptions), '(empty file)');
 
     const sample = '안녕하세요 주문번호 1234\n배송지: 서울특별시 강남구';
     fs.writeFileSync(path.join(dir, 'utf16le.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(sample, 'utf16le')]));
@@ -375,7 +394,7 @@ async function testLocalActionExecutor() {
     fs.writeFileSync(path.join(dir, 'bom-utf8.txt'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hello')]));
     fs.writeFileSync(path.join(dir, 'noise.dat'), Buffer.from([0x80, 0x81, 0xfe, 0x90, 0xff, 0x82, 0x83, 0x84, 0x85, 0x86, 0x01, 0x02]));
     fs.writeFileSync(path.join(dir, 'split.txt'), Buffer.concat([Buffer.alloc(256 * 1024 - 1, 'a'), Buffer.from('한')]));
-    const readText = (name, extra = {}) => runLocalAction({ action: 'read_file', path: path.join(dir, name), ...extra }, { scope: 'local-read' });
+    const readText = (name, extra = {}) => runLocalAction({ action: 'read_file', path: path.join(dir, name), ...extra }, localReadOptions);
     assert.strictEqual(await readText('utf16le.txt'), sample);
     assert.strictEqual(await readText('utf16be.txt'), sample);
     assert.strictEqual(await readText('bom-utf8.txt'), 'hello');
@@ -387,35 +406,35 @@ async function testLocalActionExecutor() {
 
     const longFile = path.join(dir, 'long.txt');
     fs.writeFileSync(longFile, 'x'.repeat(25199));
-    const defaultRead = await runLocalAction({ action: 'read_file', path: longFile }, { scope: 'local-read' });
-    const fullRead = await runLocalAction({ action: 'read_file', path: longFile, maxLength: 20000 }, { scope: 'local-read' });
+    const defaultRead = await runLocalAction({ action: 'read_file', path: longFile }, localReadOptions);
+    const fullRead = await runLocalAction({ action: 'read_file', path: longFile, maxLength: 20000 }, localReadOptions);
     const singleDefault = buildObservation({ step: 1, lastResults: [{ action: 'read_file', detail: defaultRead }] });
     const singleFull = buildObservation({ step: 1, lastResults: [{ action: 'read_file', detail: fullRead }] });
     assert.ok(singleDefault.includes('x'.repeat(8000)));
     assert.ok(singleFull.includes('x'.repeat(20000)));
     assert.ok(singleFull.includes('[truncated: 25199 bytes total, next cursor 20000]'));
-    const nextPart = await runLocalAction({ action: 'read_file', path: longFile, cursor: 20000, maxLength: 20000 }, { scope: 'local-read' });
+    const nextPart = await runLocalAction({ action: 'read_file', path: longFile, cursor: 20000, maxLength: 20000 }, localReadOptions);
     assert.strictEqual(nextPart, 'x'.repeat(5199));
-    const nextPartStringCursor = await runLocalAction({ action: 'read_file', path: longFile, cursor: '20000', maxLength: 20000 }, { scope: 'local-read' });
+    const nextPartStringCursor = await runLocalAction({ action: 'read_file', path: longFile, cursor: '20000', maxLength: 20000 }, localReadOptions);
     assert.strictEqual(nextPartStringCursor, 'x'.repeat(5199));
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: longFile, cursor: 25199 }, { scope: 'local-read' }), '(empty file)');
-    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 25200 }, { scope: 'local-read' }), /cursor exceeds file size/);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: -1 }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 'invalid' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: true }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '1e3' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '  ' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: longFile, cursor: 25199 }, localReadOptions), '(empty file)');
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 25200 }, localReadOptions), /cursor exceeds file size/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: -1 }, localReadOptions), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 'invalid' }, localReadOptions), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: true }, localReadOptions), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '1e3' }, localReadOptions), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '  ' }, localReadOptions), /cursor must be a non-negative integer/);
 
     const bigFile = path.join(dir, 'big300k.txt');
     const bigContent = 'y'.repeat(300000);
     fs.writeFileSync(bigFile, bigContent);
-    const bigChunk1 = await runLocalAction({ action: 'read_file', path: bigFile, maxLength: 20000 }, { scope: 'local-read' });
+    const bigChunk1 = await runLocalAction({ action: 'read_file', path: bigFile, maxLength: 20000 }, localReadOptions);
     assert.strictEqual(bigChunk1, `${'y'.repeat(20000)}\n[truncated: 300000 bytes total, next cursor 20000]`);
-    const bigChunk2 = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 20000, maxLength: 20000 }, { scope: 'local-read' });
+    const bigChunk2 = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 20000, maxLength: 20000 }, localReadOptions);
     assert.strictEqual(bigChunk2, `${'y'.repeat(20000)}\n[truncated: 300000 bytes total, next cursor 40000]`);
-    const bigPast256k = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 260000, maxLength: 20000 }, { scope: 'local-read' });
+    const bigPast256k = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 260000, maxLength: 20000 }, localReadOptions);
     assert.strictEqual(bigPast256k, `${'y'.repeat(20000)}\n[truncated: 300000 bytes total, next cursor 280000]`);
-    const bigTail = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 280000, maxLength: 20000 }, { scope: 'local-read' });
+    const bigTail = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 280000, maxLength: 20000 }, localReadOptions);
     assert.strictEqual(bigTail, 'y'.repeat(20000));
 
     const u16Part1 = await readText('utf16le.txt', { maxLength: 5 });
@@ -436,22 +455,81 @@ async function testLocalActionExecutor() {
     assert.strictEqual(cpPart2, ' 주문번호 1234\n배송지: 서울특별시 강남구\n[decoded as CP949]');
     assert.strictEqual(cpPart1.split('\n[truncated:')[0] + cpPart2.split('\n[decoded as CP949]')[0], sample);
 
+    const readAllPages = async (filePath, { expectFirstCp949 = false } = {}) => {
+      let cursor = 0;
+      let text = '';
+      let sawCp949 = false;
+      let firstChunk = true;
+      while (true) {
+        const chunk = await runLocalAction({ action: 'read_file', path: filePath, cursor, maxLength: 20000 }, localReadOptions);
+        if (chunk === '(empty file)') break;
+        if (firstChunk) {
+          if (expectFirstCp949) assert.ok(chunk.endsWith('\n[decoded as CP949]'), chunk.slice(-40));
+          firstChunk = false;
+        }
+        let body = chunk;
+        if (body.endsWith('\n[decoded as CP949]')) {
+          sawCp949 = true;
+          body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
+        }
+        const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+        if (match) {
+          text += body.slice(0, match.index);
+          cursor = Number(match[1]);
+        } else {
+          text += body;
+          break;
+        }
+      }
+      return { text, sawCp949 };
+    };
+
+    const lateCp949File = path.join(dir, 'late-cp949.txt');
+    fs.writeFileSync(lateCp949File, Buffer.concat([Buffer.from('a'.repeat(300000)), fs.readFileSync(path.join(dir, 'cp949.txt'))]));
+    const { text: lateRead, sawCp949: lateSawCp949 } = await readAllPages(lateCp949File, { expectFirstCp949: true });
+    assert.strictEqual(lateRead, `${'a'.repeat(300000)}${sample}`);
+    assert.strictEqual(lateSawCp949, true);
+
+    const feffFile = path.join(dir, 'mid-feff.txt');
+    fs.writeFileSync(feffFile, 'aaaa\uFEFFbbbb', 'utf8');
+    const feffPart1 = await runLocalAction({ action: 'read_file', path: feffFile, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feffPart1, 'aaaa\n[truncated: 11 bytes total, next cursor 4]');
+    const feffPart2 = await runLocalAction({ action: 'read_file', path: feffFile, cursor: 4 }, localReadOptions);
+    assert.strictEqual(feffPart2, '\uFEFFbbbb');
+    assert.strictEqual(feffPart1.split('\n[truncated:')[0] + feffPart2, 'aaaa\uFEFFbbbb');
+
+    const feff16File = path.join(dir, 'mid-feff-utf16le.txt');
+    fs.writeFileSync(feff16File, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('aaaa\uFEFFbbbb', 'utf16le')]));
+    const feff16Part1 = await runLocalAction({ action: 'read_file', path: feff16File, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feff16Part1, 'aaaa\n[truncated: 20 bytes total, next cursor 10]');
+    const feff16Part2 = await runLocalAction({ action: 'read_file', path: feff16File, cursor: 10 }, localReadOptions);
+    assert.strictEqual(feff16Part2, '\uFEFFbbbb');
+    assert.strictEqual(feff16Part1.split('\n[truncated:')[0] + feff16Part2, 'aaaa\uFEFFbbbb');
+
+    const feff16BeFile = path.join(dir, 'mid-feff-utf16be.txt');
+    fs.writeFileSync(feff16BeFile, Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('aaaa\uFEFFbbbb', 'utf16le').swap16()]));
+    const feff16BePart1 = await runLocalAction({ action: 'read_file', path: feff16BeFile, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feff16BePart1, 'aaaa\n[truncated: 20 bytes total, next cursor 10]');
+    const feff16BePart2 = await runLocalAction({ action: 'read_file', path: feff16BeFile, cursor: 10 }, localReadOptions);
+    assert.strictEqual(feff16BePart2, '\uFEFFbbbb');
+    assert.strictEqual(feff16BePart1.split('\n[truncated:')[0] + feff16BePart2, 'aaaa\uFEFFbbbb');
+
     const astralPart2 = await readText('astral.txt', { cursor: 7999 });
     assert.strictEqual(astralPart2, '😀tail');
     const splitTail = await readText('split.txt', { cursor: 262143 });
     assert.strictEqual(splitTail, '한');
     const alignFile = path.join(dir, 'align.txt');
     fs.writeFileSync(alignFile, '가나다');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 1 }, { scope: 'local-read' }), '나다');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 2 }, { scope: 'local-read' }), '나다');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 1 }, localReadOptions), '나다');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 2 }, localReadOptions), '나다');
 
     const emojiFile = path.join(dir, 'emoji-step.txt');
     fs.writeFileSync(emojiFile, 'a😀b');
-    const em1 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 0, maxLength: 1 }, { scope: 'local-read' });
+    const em1 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 0, maxLength: 1 }, localReadOptions);
     assert.strictEqual(em1, 'a\n[truncated: 6 bytes total, next cursor 1]');
-    const em2 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 1, maxLength: 1 }, { scope: 'local-read' });
+    const em2 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 1, maxLength: 1 }, localReadOptions);
     assert.strictEqual(em2, '😀\n[truncated: 6 bytes total, next cursor 5]');
-    const em3 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 5, maxLength: 1 }, { scope: 'local-read' });
+    const em3 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 5, maxLength: 1 }, localReadOptions);
     assert.strictEqual(em3, 'b');
 
     const invalidByteFile = path.join(dir, 'invalid-byte.txt');
@@ -459,7 +537,7 @@ async function testLocalActionExecutor() {
     let invalidCursor = 0;
     let invalidRead = '';
     while (true) {
-      const chunk = await runLocalAction({ action: 'read_file', path: invalidByteFile, cursor: invalidCursor, maxLength: 20000 }, { scope: 'local-read' });
+      const chunk = await runLocalAction({ action: 'read_file', path: invalidByteFile, cursor: invalidCursor, maxLength: 20000 }, localReadOptions);
       if (chunk === '(empty file)') break;
       const match = chunk.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
       if (match) {
@@ -473,6 +551,85 @@ async function testLocalActionExecutor() {
     const expectedDirect = new TextDecoder('utf-8').decode(fs.readFileSync(invalidByteFile));
     assert.strictEqual(invalidRead, expectedDirect);
     assert.strictEqual(invalidRead.length, 400008);
+
+    const damagedUtf8File = path.join(dir, 'damaged-utf8.txt');
+    const damagedUtf8Bytes = Buffer.concat([Buffer.from('한'.repeat(100000)), Buffer.from([0xff]), Buffer.from('a'.repeat(1000))]);
+    fs.writeFileSync(damagedUtf8File, damagedUtf8Bytes);
+    const { text: damagedRead, sawCp949: damagedSawCp949 } = await readAllPages(damagedUtf8File);
+    assert.strictEqual(damagedRead, new TextDecoder('utf-8').decode(damagedUtf8Bytes));
+    assert.strictEqual(damagedSawCp949, false);
+
+    const damagedLatinUtf8File = path.join(dir, 'damaged-latin-utf8.txt');
+    const damagedLatinUtf8Bytes = Buffer.concat([Buffer.from('café résumé naïve façade '.repeat(12000)), Buffer.from([0xff])]);
+    fs.writeFileSync(damagedLatinUtf8File, damagedLatinUtf8Bytes);
+    const { text: damagedLatinRead, sawCp949: damagedLatinSawCp949 } = await readAllPages(damagedLatinUtf8File);
+    assert.strictEqual(damagedLatinRead, new TextDecoder('utf-8').decode(damagedLatinUtf8Bytes));
+    assert.strictEqual(damagedLatinSawCp949, false);
+
+    const cp949PairLatinFile = path.join(dir, 'cp949-pair-latin-utf8.txt');
+    const cp949PairLatinBytes = Buffer.concat([Buffer.from('café '.repeat(1000)), Buffer.from([0xa9, 0xa9])]);
+    fs.writeFileSync(cp949PairLatinFile, cp949PairLatinBytes);
+    const cp949PairLatinRead = await runLocalAction({ action: 'read_file', path: cp949PairLatinFile, maxLength: 20000 }, localReadOptions);
+    assert.strictEqual(cp949PairLatinRead, new TextDecoder('utf-8').decode(cp949PairLatinBytes));
+    assert.strictEqual(cp949PairLatinRead.includes('[decoded as CP949]'), false);
+
+    const heavyTailLatinFile = path.join(dir, 'heavy-tail-latin-utf8.txt');
+    fs.writeFileSync(heavyTailLatinFile, Buffer.concat([Buffer.from('café '.repeat(80000)), Buffer.alloc(50000, 0xa9)]));
+    const heavyTailLatinRead = await runLocalAction({ action: 'read_file', path: heavyTailLatinFile, maxLength: 100 }, localReadOptions);
+    assert.strictEqual(heavyTailLatinRead, `${'café '.repeat(20)}\n[truncated: 530000 bytes total, next cursor 120]`);
+    assert.strictEqual(heavyTailLatinRead.includes('[decoded as CP949]'), false);
+
+    const cp949C2OverlapFile = path.join(dir, 'cp949-c2-overlap.txt');
+    fs.writeFileSync(cp949C2OverlapFile, Buffer.from(`${'c2a5c2a6c2aac2b0c2afc2bcc2be'.repeat(800)}b0a1`, 'hex'));
+    const cp949C2OverlapRead = await runLocalAction({ action: 'read_file', path: cp949C2OverlapFile, maxLength: 20000 }, localReadOptions);
+    assert.strictEqual(cp949C2OverlapRead, `${'짜짝짧째짱쩌쩐'.repeat(800)}가\n[decoded as CP949]`);
+
+    for (const [name, hex, expected] of [
+      ['cp949-c3-cheoldocheong.txt', 'c3b6b5b5c3bb', '철도청'],
+      ['cp949-c3-cheongjusicheong.txt', 'c3bbc1d6bdc3c3bb', '청주시청'],
+      ['cp949-c3-chaetingbang.txt', 'c3a4c6c3b9e6', '채팅방'],
+    ]) {
+      const sampleFile = path.join(dir, name);
+      fs.writeFileSync(sampleFile, Buffer.from(hex, 'hex'));
+      const sampleRead = await runLocalAction({ action: 'read_file', path: sampleFile }, localReadOptions);
+      assert.strictEqual(sampleRead, `${expected}\n[decoded as CP949]`);
+    }
+
+    const lateNulFile = path.join(dir, 'late-nul.txt');
+    fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
+      `${'a'.repeat(100)}\n[truncated: 301001 bytes total, next cursor 100]`,
+    );
+
+    const binaryFrontFile = path.join(dir, 'binary-front.dat');
+    const binaryFront = Buffer.alloc(256 * 1024);
+    let binarySeed = 0x12345678;
+    for (let index = 0; index < binaryFront.length; index += 1) {
+      binarySeed = (binarySeed * 1664525 + 1013904223) >>> 0;
+      binaryFront[index] = 1 + ((binarySeed >>> 24) % 255);
+    }
+    fs.writeFileSync(binaryFrontFile, Buffer.concat([binaryFront, Buffer.alloc(3 * 1024 * 1024, 0x61)]));
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: binaryFrontFile, maxLength: 100 }, localReadOptions),
+      /looks binary/,
+    );
+
+    const cacheStaleFile = path.join(dir, 'cache-stale.txt');
+    const fixedTime = new Date(1700000000000);
+    fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from('c7d1'.repeat(100), 'hex'), Buffer.alloc(101, 0x61)]));
+    fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
+      `${'한'.repeat(10)}\n[truncated: 301 bytes total, next cursor 20]\n[decoded as CP949]`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from([0xff]), Buffer.from('한'.repeat(100))]));
+    fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
+      `\uFFFD${'한'.repeat(9)}\n[truncated: 301 bytes total, next cursor 28]`,
+    );
 
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),
@@ -493,67 +650,88 @@ async function testLocalActionExecutor() {
     );
     assert.ok(!fs.existsSync(path.join(dir, 'big.txt')));
 
-    assert.strictEqual(await runLocalAction({ action: 'shell', command: nodeCommand('console.log(42)') }, { scope: 'full' }), 'exit code 0\nstdout:\n42');
     const cwdCommand = nodeCommand("console.log(require('fs').realpathSync.native(process.cwd()))");
-    assert.strictEqual(
-      await runLocalAction({ action: 'shell', command: cwdCommand, cwd: dir }, { scope: 'full' }),
-      `exit code 0\nstdout:\n${fs.realpathSync.native(dir)}`,
-    );
-    await assert.rejects(
-      runLocalAction({ action: 'shell', command: cwdCommand, cwd: 'relative-dir' }, { scope: 'full' }),
-      { message: 'cwd must be an absolute path' },
-    );
     const missingCwd = path.join(dir, 'missing');
-    await assert.rejects(
-      runLocalAction({ action: 'shell', command: cwdCommand, cwd: missingCwd }, { scope: 'full' }),
-      { message: `cwd not found: ${missingCwd}` },
-    );
-    await assert.rejects(
-      runLocalAction({ action: 'shell', command: cwdCommand, cwd: file }, { scope: 'full' }),
-      { message: `cwd is not a directory: ${file}` },
-    );
     const childOfFile = path.join(file, 'child');
-    await assert.rejects(
-      runLocalAction({ action: 'shell', command: cwdCommand, cwd: childOfFile }, { scope: 'full' }),
-      (err) => [`cwd not found: ${childOfFile}`, `cwd is not a directory: ${childOfFile}`].includes(err.message),
-    );
-    const longOutput = await runLocalAction({ action: 'shell', command: nodeCommand("process.stdout.write('x'.repeat(9000))") }, { scope: 'full' });
+    await Promise.all([
+      assert.rejects(
+        runLocalAction({ action: 'shell', command: cwdCommand, cwd: 'relative-dir' }, { scope: 'full' }),
+        { message: 'cwd must be an absolute path' },
+      ),
+      assert.rejects(
+        runLocalAction({ action: 'shell', command: cwdCommand, cwd: missingCwd }, { scope: 'full' }),
+        { message: `cwd not found: ${missingCwd}` },
+      ),
+      assert.rejects(
+        runLocalAction({ action: 'shell', command: cwdCommand, cwd: file }, { scope: 'full' }),
+        { message: `cwd is not a directory: ${file}` },
+      ),
+      assert.rejects(
+        runLocalAction({ action: 'shell', command: cwdCommand, cwd: childOfFile }, { scope: 'full' }),
+        (err) => [`cwd not found: ${childOfFile}`, `cwd is not a directory: ${childOfFile}`].includes(err.message),
+      ),
+    ]);
+    const [echo42, cwdOut, longOutput, failed] = await mapLimit([
+      () => runLocalAction({ action: 'shell', command: nodeCommand('console.log(42)') }, { scope: 'full' }),
+      () => runLocalAction({ action: 'shell', command: cwdCommand, cwd: dir }, { scope: 'full' }),
+      () => runLocalAction({ action: 'shell', command: nodeCommand("process.stdout.write('x'.repeat(9000))") }, { scope: 'full' }),
+      () => runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' }),
+    ], 2, (run) => run());
+    assert.strictEqual(echo42, 'exit code 0\nstdout:\n42');
+    assert.strictEqual(cwdOut, `exit code 0\nstdout:\n${fs.realpathSync.native(dir)}`);
     assert.ok(longOutput.includes('[truncated: showing 8000 of 9000 chars]'));
     assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('x'.repeat(8000)));
     assert.strictEqual(formatLastActionResult([{ action: 'get_read_result', detail: 'x'.repeat(16000) }]), 'x'.repeat(16000));
-    const failed = await runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' });
     assert.strictEqual(failed, 'exit code 3\n(no output)');
     if (process.platform === 'win32') {
       const shell = (command) => runLocalAction({ action: 'shell', command }, { scope: 'full' });
-      assert.match(await shell('cmd /c "exit 0"; Get-Item C:\\__no_such_path__'), /^exit code 1\n/);
-      assert.match(await shell('Get-Item C:\\__no_such_path__'), /^exit code 1\n/);
-      assert.match(await shell('cmd /c "exit 5"'), /^exit code 5\n\(no output\)$/);
-      assert.match(await shell('cmd /c "exit 5" # comment'), /^exit code 5\n\(no output\)$/);
-      assert.match(await shell('cmd /c "exit 5" `'), /^exit code 5\n\(no output\)$/);
-      for (const quote of ["'", '‘', '’', '‚', '‛']) {
-        assert.strictEqual(await shell(`Write-Output "it${quote}s"`), `exit code 0\nstdout:\nit${quote}s`);
-        assert.strictEqual(await shell(`Write-Output 1 # don${quote}t`), 'exit code 0\nstdout:\n1');
-      }
-      assert.strictEqual(await shell("Write-Output 'it''s'"), "exit code 0\nstdout:\nit's");
+      const quotes = ["'", '‘', '’', '‚', '‛'];
       const longCommand = `$text = '${'x'.repeat(40000)}'; Write-Output $text.Length`;
-      assert.strictEqual(await shell(longCommand), 'exit code 0\nstdout:\n40000');
-      const parseError = await shell("@'\nhello");
+      const winCommands = [
+        'cmd /c "exit 0"; Get-Item C:\\__no_such_path__',
+        'Get-Item C:\\__no_such_path__',
+        'cmd /c "exit 5"',
+        'cmd /c "exit 5" # comment',
+        'cmd /c "exit 5" `',
+        ...quotes.flatMap((quote) => [`Write-Output "it${quote}s"`, `Write-Output 1 # don${quote}t`]),
+        "Write-Output 'it''s'",
+        longCommand,
+        "@'\nhello",
+        '(Get-UICulture).Name',
+        '1 한글',
+        "Write-Error 'boom'",
+        'Write-Output "한글"',
+      ];
+      const winResults = await mapLimit(winCommands, 2, shell);
+      let idx = 0;
+      assert.match(winResults[idx++], /^exit code 1\n/);
+      assert.match(winResults[idx++], /^exit code 1\n/);
+      assert.match(winResults[idx++], /^exit code 5\n\(no output\)$/);
+      assert.match(winResults[idx++], /^exit code 5\n\(no output\)$/);
+      assert.match(winResults[idx++], /^exit code 5\n\(no output\)$/);
+      for (const quote of quotes) {
+        assert.strictEqual(winResults[idx++], `exit code 0\nstdout:\nit${quote}s`);
+        assert.strictEqual(winResults[idx++], 'exit code 0\nstdout:\n1');
+      }
+      assert.strictEqual(winResults[idx++], "exit code 0\nstdout:\nit's");
+      assert.strictEqual(winResults[idx++], 'exit code 0\nstdout:\n40000');
+      const parseError = winResults[idx++];
       assert.match(parseError, /^exit code 1\nstderr:\n/);
       assert.match(parseError, /CategoryInfo\s*:\s*ParserError:.*ParseException/);
-      const culture = await shell('(Get-UICulture).Name');
+      const culture = winResults[idx++];
       if (/stdout:\nko(?:-|$)/.test(culture)) assert.match(parseError, /종결자/);
       assert.ok(!parseError.includes('\ufffd'), parseError);
-      const koreanTokenError = await shell('1 한글');
+      const koreanTokenError = winResults[idx++];
       assert.match(koreanTokenError, /^exit code 1\nstderr:\n/);
       assert.match(koreanTokenError, /CategoryInfo\s*:\s*ParserError:.*ParseException/);
       assert.match(koreanTokenError, /한글/);
       assert.ok(!koreanTokenError.includes('\ufffd'), koreanTokenError);
-      const writeError = await shell("Write-Error 'boom'");
+      const writeError = winResults[idx++];
       assert.match(writeError, /^exit code 1\nstderr:\n/);
       assert.match(writeError, /\bboom\b/);
       assert.ok(!writeError.includes('[Console]::OutputEncoding'));
       assert.ok(!writeError.includes('exit 0'));
-      assert.strictEqual(await shell('Write-Output "한글"'), 'exit code 0\nstdout:\n한글');
+      assert.strictEqual(winResults[idx++], 'exit code 0\nstdout:\n한글');
     }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
@@ -561,11 +739,15 @@ async function testLocalActionExecutor() {
     assert.ok(Date.now() - started < 30000, 'a timed-out command is killed');
 
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 300);
-    await assert.rejects(
-      runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)') }, { scope: 'full', signal: controller.signal }),
-      { message: 'Operation aborted by user' },
-    );
+    const abortTimer = setTimeout(() => controller.abort(), 300);
+    try {
+      await assert.rejects(
+        runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)') }, { scope: 'full', signal: controller.signal }),
+        { message: 'Operation aborted by user' },
+      );
+    } finally {
+      clearTimeout(abortTimer);
+    }
 
     const preAborted = new AbortController();
     preAborted.abort();
@@ -589,9 +771,9 @@ async function testListDirMarksDirectoryLinks() {
     fs.mkdirSync(target);
     fs.writeFileSync(path.join(dir, 'file.txt'), 'x');
     fs.symlinkSync(target, path.join(dir, 'junc'), 'junction');
-    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf: createDriveTypeLookup() });
     assert.deepStrictEqual(listing.split('\n').slice(1), ['junc/', 'target/', 'file.txt']);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read' }), /path is not a file/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read', driveTypeOf: createDriveTypeLookup() }), /path is not a file/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -773,12 +955,124 @@ async function testListDirKeepsLocaleOrderWithFoldersFirst() {
   try {
     fs.mkdirSync(path.join(dir, 'Zeta'));
     for (const name of ['Banana.txt', 'apple.txt', 'cherry.txt']) fs.writeFileSync(path.join(dir, name), 'x');
-    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf: createDriveTypeLookup() });
     assert.deepStrictEqual(listing.split('\n').slice(1), ['Zeta/', 'apple.txt', 'Banana.txt', 'cherry.txt']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('OK list_dir keeps folders first and the locale order of names.');
+}
+
+async function testWriteFileStopsOnAbort() {
+  console.log('\n[TEST] write_file stops unstarted directory creation and file writes after abort or deadline...');
+  const dir = tempDir();
+  const originalStat = fs.promises.stat;
+  const originalMkdir = fs.promises.mkdir;
+  const originalWriteFile = fs.promises.writeFile;
+
+  const restoreFs = () => {
+    fs.promises.stat = originalStat;
+    fs.promises.mkdir = originalMkdir;
+    fs.promises.writeFile = originalWriteFile;
+  };
+
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preAbortedTarget = path.join(dir, 'pre', 'a.txt');
+    let statCalls = 0;
+    let mkdirCalls = 0;
+    let writeCalls = 0;
+    fs.promises.stat = async (target, options) => {
+      statCalls += 1;
+      return originalStat(target, options);
+    };
+    fs.promises.mkdir = async (target, options) => {
+      mkdirCalls += 1;
+      return originalMkdir(target, options);
+    };
+    fs.promises.writeFile = async (target, data, options) => {
+      writeCalls += 1;
+      return originalWriteFile(target, data, options);
+    };
+    await assert.rejects(
+      runLocalAction({ action: 'write_file', path: preAbortedTarget, content: 'x' }, { scope: 'full', signal: preAborted.signal }),
+      { message: 'Operation aborted by user' },
+    );
+    assert.strictEqual(statCalls, 0);
+    assert.strictEqual(mkdirCalls, 0);
+    assert.strictEqual(writeCalls, 0);
+    assert.strictEqual(fs.existsSync(path.dirname(preAbortedTarget)), false);
+    restoreFs();
+
+    for (const mode of ['user', 'deadline']) {
+      const precheckTarget = path.join(dir, `precheck-${mode}`, 'a.txt');
+      const ctrl = new AbortController();
+      let precheckMkdirCalls = 0;
+      let precheckWriteCalls = 0;
+      let triggered = false;
+      fs.promises.stat = async (target, options) => {
+        if (!triggered && path.resolve(target) === path.resolve(precheckTarget)) {
+          triggered = true;
+          if (mode === 'user') {
+            ctrl.abort();
+          } else {
+            armQueryDeadline(ctrl, Date.now() + 20);
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
+        }
+        return originalStat(target, options);
+      };
+      fs.promises.mkdir = async (target, options) => {
+        precheckMkdirCalls += 1;
+        return originalMkdir(target, options);
+      };
+      fs.promises.writeFile = async (target, data, options) => {
+        precheckWriteCalls += 1;
+        return originalWriteFile(target, data, options);
+      };
+      await assert.rejects(
+        runLocalAction({ action: 'write_file', path: precheckTarget, content: 'x' }, { scope: 'full', signal: ctrl.signal }),
+        { message: 'Operation aborted by user' },
+      );
+      assert.strictEqual(triggered, true);
+      assert.strictEqual(precheckMkdirCalls, 0);
+      assert.strictEqual(precheckWriteCalls, 0);
+      assert.strictEqual(fs.existsSync(path.dirname(precheckTarget)), false);
+      assert.strictEqual(fs.existsSync(precheckTarget), false);
+      restoreFs();
+
+      const mkdirTarget = path.join(dir, `after-mkdir-${mode}`, 'a.txt');
+      const mkdirCtrl = new AbortController();
+      let afterMkdirWriteCalls = 0;
+      fs.promises.mkdir = async (target, options) => {
+        const result = await originalMkdir(target, options);
+        if (mode === 'user') {
+          mkdirCtrl.abort();
+        } else {
+          armQueryDeadline(mkdirCtrl, Date.now() + 20);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        return result;
+      };
+      fs.promises.writeFile = async (target, data, options) => {
+        afterMkdirWriteCalls += 1;
+        return originalWriteFile(target, data, options);
+      };
+      await assert.rejects(
+        runLocalAction({ action: 'write_file', path: mkdirTarget, content: 'x' }, { scope: 'full', signal: mkdirCtrl.signal }),
+        { message: 'Operation aborted by user' },
+      );
+      assert.strictEqual(afterMkdirWriteCalls, 0);
+      assert.strictEqual(fs.existsSync(path.dirname(mkdirTarget)), true);
+      assert.strictEqual(fs.existsSync(mkdirTarget), false);
+      restoreFs();
+    }
+  } finally {
+    restoreFs();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK write_file skips unstarted mkdir and file writes on user abort and deadline.');
 }
 
 async function testWriteFileSkipsDriveRootParent() {
@@ -902,7 +1196,7 @@ async function testAgentLoopRunsLocalReadBatch() {
     loop.bridgeClient = {
       runLocalAction: async (action, scope) => {
         calls.push({ action, scope });
-        const reply = await runLocalAction(action, { scope });
+        const reply = await runLocalAction(action, { scope, driveTypeOf: createDriveTypeLookup() });
         return { success: true, detail: reply };
       },
     };
@@ -927,6 +1221,7 @@ async function testAgentLoopRunsLocalReadBatch() {
 
 test('batch file cursors cover every byte shown in UTF-8 and CP949 chunks', async () => {
   const dir = tempDir();
+  const driveTypeOf = createDriveTypeLookup();
   try {
     const files = Array.from({ length: 10 }, (_, index) => {
       const encoding = index % 2 === 0 ? 'utf-8' : 'euc-kr';
@@ -946,7 +1241,7 @@ test('batch file cursors cover every byte shown in UTF-8 and CP949 chunks', asyn
       const results = await Promise.all((action.actions ?? [action]).map(async (item) => ({
         action: item.action,
         target: item.path,
-        detail: await runLocalAction(item, { scope: 'local-read' }),
+        detail: await runLocalAction(item, { scope: 'local-read', driveTypeOf }),
       })));
       const observed = formatLastActionResult(results);
       if (pending.length > 1) assert.ok(observed.length <= 20000);
@@ -1017,6 +1312,7 @@ async function testLocalFailureRecovery() {
   console.log('\n[TEST] local failures keep their reasons and only identical retries stop the run...');
   const previousChrome = globalThis.chrome;
   const dir = tempDir();
+  const driveTypeOf = createDriveTypeLookup();
   const tab = { id: 302, url: 'https://example.com/local' };
   globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
   try {
@@ -1041,7 +1337,7 @@ async function testLocalFailureRecovery() {
         },
         runLocalAction: async (action, scope) => {
           try {
-            return { success: true, detail: await runLocalAction(action, { scope }) };
+            return { success: true, detail: await runLocalAction(action, { scope, driveTypeOf }) };
           } catch (error) {
             return { success: false, error: error.message };
           }
@@ -1495,6 +1791,106 @@ async function testClientSignalAbortCancelsRunningLocalAction() {
   console.log('OK aborting the client signal rejects locally and kills the running shell at the bridge.');
 }
 
+for (const queued of [true, false]) {
+  test(`a local response timeout cancels ${queued ? 'a queued action' : 'an active directory listing'} only`, { timeout: 10000 }, async (t) => {
+    const dir = tempDir();
+    const completedFile = path.join(dir, 'completed.txt');
+    const queuedFile = path.join(dir, 'queued.txt');
+    const survivorFile = path.join(dir, 'survivor.txt');
+    const readStarted = Promise.withResolvers();
+    const releaseRead = Promise.withResolvers();
+    const originalOpenDir = fs.promises.opendir;
+    let reads = 0;
+    let closed = false;
+    t.mock.method(fs.promises, 'opendir', async (target, ...args) => {
+      if (target !== dir) return originalOpenDir(target, ...args);
+      return {
+        async read() {
+          reads += 1;
+          readStarted.resolve();
+          await releaseRead.promise;
+          return reads === 1 ? { name: 'entry', isDirectory: () => false, isSymbolicLink: () => false } : null;
+        },
+        async close() { closed = true; },
+      };
+    });
+    setSessionFactory(() => ({
+      turns: 0,
+      async start() {},
+      async ask() {
+        return { action: { action: 'click', ref: 1 }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+      },
+      async close() {},
+    }));
+    const bridge = await startBridge(0);
+    const client = new BridgeClient({ port: bridge.port, token: bridge.token });
+    const runId = 'local-timeout-run';
+    const write = (file) => ({ action: 'write_file', path: file, content: 'done' });
+    const run = (action) => client.runLocalAction(action, 'full', runId);
+    const list = { action: 'list_dir', path: dir };
+    try {
+      await client.connect();
+      const socket = client.ws;
+      const nextMessage = (matches) => new Promise((resolve) => {
+        const listener = ({ data }) => {
+          const msg = JSON.parse(data);
+          if (!matches(msg)) return;
+          socket.removeEventListener('message', listener);
+          resolve(msg);
+        };
+        socket.addEventListener('message', listener);
+      });
+      socket.send(JSON.stringify({
+        type: 'query_action', id: 'q-local-timeout', runId, scope: 'full', step: 1,
+        url: 'https://example.com', goal: 'g', interactiveElements: [],
+      }));
+      assert.equal((await run(write(completedFile))).success, true);
+
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const blocker = queued ? run(list) : null;
+      if (queued) await readStarted.promise;
+      client.queryTimeoutMs = 100;
+      const timedOut = run(queued ? write(queuedFile) : list);
+      const timeoutId = [...client.pendingRequests.keys()].at(-1);
+      const rejected = assert.rejects(timedOut, /로컬 실행 응답이 제한 시간 안에 오지 않았습니다/);
+      if (!queued) await readStarted.promise;
+      client.queryTimeoutMs = 5000;
+      const survivor = run(write(survivorFile));
+      const lateResult = nextMessage((msg) => msg.type === 'local_result' && msg.id === timeoutId);
+      t.mock.timers.tick(100);
+      await rejected;
+      assert.equal(client.pendingRequests.has(timeoutId), false);
+
+      const pong = nextMessage((msg) => msg.type === 'pong');
+      socket.send(JSON.stringify({ type: 'ping' }));
+      await pong;
+      releaseRead.resolve();
+
+      assert.equal((await lateResult).error, 'Operation aborted by user');
+      assert.equal((await survivor).success, true);
+      assert.equal(closed, true);
+      if (queued) {
+        assert.equal((await blocker).success, true);
+        assert.equal(fs.existsSync(queuedFile), false);
+        assert.equal(reads, 2);
+      } else {
+        assert.equal(reads, 1);
+      }
+      assert.equal(fs.readFileSync(completedFile, 'utf8'), 'done');
+      assert.equal(fs.readFileSync(survivorFile, 'utf8'), 'done');
+    } finally {
+      releaseRead.resolve();
+      t.mock.timers.reset();
+      client.resetSocket();
+      bridge.server.close();
+      for (const connected of wss.clients) connected.terminate();
+      await closeAllSessions();
+      resetSessionFactory();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 async function testLocalActionKeepsSessionPastIdleTimer() {
   console.log('\n[TEST] an idle timer that expires during a local action does not close the session after it...');
   let closed = 0;
@@ -1570,101 +1966,104 @@ async function testSecretTokenFileIsProtected() {
   console.log('\n[TEST] local reads and writes cannot reach the bridge token file...');
   const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
   const tokenFile = path.join(bridgeDir, 'secret.token');
-  const existed = fs.existsSync(tokenFile);
-  const original = existed ? fs.readFileSync(tokenFile) : null;
-  if (!existed) fs.writeFileSync(tokenFile, 'test-secret');
-  const before = fs.readFileSync(tokenFile);
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-alias-'));
-  const junction = path.join(temp, 'junction');
-  const beside = path.join(bridgeDir, `.secret.${process.pid}.link`);
-  let serverUnc = '';
-  const skipped = [];
-  try {
-    const files = [['path', tokenFile]];
-    const directories = [['path', bridgeDir]];
+  await withSecretTokenLock(tokenFile, async () => {
+    const existed = fs.existsSync(tokenFile);
+    const original = existed ? fs.readFileSync(tokenFile) : null;
+    if (!existed) fs.writeFileSync(tokenFile, 'test-secret');
+    const before = fs.readFileSync(tokenFile);
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-alias-'));
+    const junction = path.join(temp, 'junction');
+    const beside = path.join(bridgeDir, `.secret.${process.pid}.link`);
+    let serverUnc = '';
+    const skipped = [];
     try {
-      const link = path.join(temp, 'hard.link');
-      fs.linkSync(tokenFile, link);
-      files.push(['hard link', link]);
-    } catch (err) {
-      if (err.code !== 'EXDEV') throw err;
-      fs.linkSync(tokenFile, beside);
-      files.push(['hard link', beside]);
-    }
-    if (process.platform !== 'win32') {
-      const symlink = path.join(temp, 'secret.link');
-      fs.symlinkSync(tokenFile, symlink);
-      files.push(['symlink', symlink]);
-    }
-    if (process.platform === 'win32') {
-      fs.symlinkSync(bridgeDir, junction, 'junction');
-      files.push(['junction', path.join(junction, 'secret.token')]);
-      directories.push(['junction', junction]);
-      const resolved = path.resolve(tokenFile);
-      const root = path.parse(resolved).root;
-      const drive = root[0].toLowerCase();
-      const rest = resolved.slice(root.length);
-      const uncFile = `\\\\localhost\\${drive}$\\${rest}`;
-      let uncReady = false;
+      const files = [['path', tokenFile]];
+      const directories = [['path', bridgeDir]];
       try {
-        await fs.promises.stat(uncFile);
-        uncReady = true;
+        const link = path.join(temp, 'hard.link');
+        fs.linkSync(tokenFile, link);
+        files.push(['hard link', link]);
       } catch (err) {
-        skipped.push(`UNC admin share (${err.code || 'unreachable'})`);
+        if (err.code !== 'EXDEV') throw err;
+        fs.linkSync(tokenFile, beside);
+        files.push(['hard link', beside]);
       }
-      if (uncReady) {
-        files.push(['UNC', uncFile]);
-        files.push(['UNC loopback', `\\\\127.0.0.1\\${drive}$\\${rest}`]);
-        files.push(['UNC extended', `\\\\?\\UNC\\localhost\\${drive}$\\${rest}`]);
-        directories.push(['UNC', `\\\\localhost\\${drive}$\\${path.resolve(bridgeDir).slice(root.length)}`]);
-        serverUnc = `\\\\localhost\\${drive}$\\${path.resolve(path.join(bridgeDir, 'server.js')).slice(root.length)}`;
+      if (process.platform !== 'win32') {
+        const symlink = path.join(temp, 'secret.link');
+        fs.symlinkSync(tokenFile, symlink);
+        files.push(['symlink', symlink]);
       }
-      files.push(['extended path', `\\\\?\\${resolved}`]);
-      files.push(['ADS', `${resolved}::$DATA`]);
-    }
-    const other = path.join(temp, 'other.txt');
-    assert.strictEqual(
-      await runLocalAction({ action: 'write_file', path: other, content: 'ordinary' }, { scope: 'full' }),
-      `wrote 8 bytes to ${other}`,
-    );
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: other }, { scope: 'local-read' }), 'ordinary');
-    for (const [name, file] of files) {
-      for (const action of ['read_file', 'write_file']) {
-        const payload = action === 'write_file'
-          ? { action, path: file, content: 'overwritten' }
-          : { action, path: file };
-        let rejected = false;
+      if (process.platform === 'win32') {
+        fs.symlinkSync(bridgeDir, junction, 'junction');
+        files.push(['junction', path.join(junction, 'secret.token')]);
+        directories.push(['junction', junction]);
+        const resolved = path.resolve(tokenFile);
+        const root = path.parse(resolved).root;
+        const drive = root[0].toLowerCase();
+        const rest = resolved.slice(root.length);
+        const uncFile = `\\\\localhost\\${drive}$\\${rest}`;
+        let uncReady = false;
         try {
-          await runLocalAction(payload, { scope: action === 'read_file' ? 'local-read' : 'full' });
+          await fs.promises.stat(uncFile);
+          uncReady = true;
         } catch (err) {
-          rejected = true;
-          assert.match(err.message, /path is a protected bridge file/, `${name} ${action}`);
+          skipped.push(`UNC admin share (${err.code || 'unreachable'})`);
         }
-        assert.ok(rejected, `${name} ${action} was not rejected`);
-        assert.ok(fs.readFileSync(tokenFile).equals(before), `${name} ${action} changed the token file`);
+        if (uncReady) {
+          files.push(['UNC', uncFile]);
+          files.push(['UNC loopback', `\\\\127.0.0.1\\${drive}$\\${rest}`]);
+          files.push(['UNC extended', `\\\\?\\UNC\\localhost\\${drive}$\\${rest}`]);
+          directories.push(['UNC', `\\\\localhost\\${drive}$\\${path.resolve(bridgeDir).slice(root.length)}`]);
+          serverUnc = `\\\\localhost\\${drive}$\\${path.resolve(path.join(bridgeDir, 'server.js')).slice(root.length)}`;
+        }
+        files.push(['extended path', `\\\\?\\${resolved}`]);
+        files.push(['ADS', `${resolved}::$DATA`]);
       }
+      const driveTypeOf = createDriveTypeLookup();
+      const other = path.join(temp, 'other.txt');
+      assert.strictEqual(
+        await runLocalAction({ action: 'write_file', path: other, content: 'ordinary' }, { scope: 'full', driveTypeOf }),
+        `wrote 8 bytes to ${other}`,
+      );
+      assert.strictEqual(await runLocalAction({ action: 'read_file', path: other }, { scope: 'local-read', driveTypeOf }), 'ordinary');
+      for (const [name, file] of files) {
+        for (const action of ['read_file', 'write_file']) {
+          const payload = action === 'write_file'
+            ? { action, path: file, content: 'overwritten' }
+            : { action, path: file };
+          let rejected = false;
+          try {
+            await runLocalAction(payload, { scope: action === 'read_file' ? 'local-read' : 'full', driveTypeOf });
+          } catch (err) {
+            rejected = true;
+            assert.match(err.message, /path is a protected bridge file/, `${name} ${action}`);
+          }
+          assert.ok(rejected, `${name} ${action} was not rejected`);
+          assert.ok(fs.readFileSync(tokenFile).equals(before), `${name} ${action} changed the token file`);
+        }
+      }
+      for (const [name, dir] of directories) {
+        const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf });
+        assert.doesNotMatch(listing, /secret\.token/, `${name} listing`);
+        assert.match(listing, /server\.js/, `${name} listing`);
+      }
+      if (serverUnc) {
+        const serverText = await runLocalAction({ action: 'read_file', path: serverUnc }, { scope: 'local-read', driveTypeOf });
+        assert.ok(serverText.length > 40, 'UNC read of an ordinary file was empty');
+      }
+    } finally {
+      if (existed) {
+        if (!fs.existsSync(tokenFile) || !fs.readFileSync(tokenFile).equals(original)) fs.writeFileSync(tokenFile, original);
+      } else {
+        fs.rmSync(tokenFile, { force: true });
+      }
+      fs.rmSync(beside, { force: true });
+      if (fs.existsSync(junction)) fs.rmdirSync(junction);
+      fs.rmSync(temp, { recursive: true, force: true });
     }
-    for (const [name, dir] of directories) {
-      const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
-      assert.doesNotMatch(listing, /secret\.token/, `${name} listing`);
-      assert.match(listing, /server\.js/, `${name} listing`);
-    }
-    if (serverUnc) {
-      const serverText = await runLocalAction({ action: 'read_file', path: serverUnc }, { scope: 'local-read' });
-      assert.ok(serverText.length > 40, 'UNC read of an ordinary file was empty');
-    }
-  } finally {
-    if (existed) {
-      if (!fs.existsSync(tokenFile) || !fs.readFileSync(tokenFile).equals(original)) fs.writeFileSync(tokenFile, original);
-    } else {
-      fs.rmSync(tokenFile, { force: true });
-    }
-    fs.rmSync(beside, { force: true });
-    if (fs.existsSync(junction)) fs.rmdirSync(junction);
-    fs.rmSync(temp, { recursive: true, force: true });
-  }
-  const skipNote = skipped.length ? ` Skipped ${skipped.join(', ')}.` : '';
-  console.log(`OK read_file and write_file refuse the token file, including aliases, and list_dir hides it.${skipNote}`);
+    const skipNote = skipped.length ? ` Skipped ${skipped.join(', ')}.` : '';
+    console.log(`OK read_file and write_file refuse the token file, including aliases, and list_dir hides it.${skipNote}`);
+  });
 }
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
@@ -2158,6 +2557,11 @@ async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
   try {
     assert.equal(await remoteDriveLetterSet(undefined, async () => { throw timeout; }), null);
     assert.equal(await remoteDriveLetterSet(async () => null), null);
+    assert.equal(await remoteDriveLetterSet(async () => undefined), null);
+    assert.equal(await remoteDriveLetterSet(async () => 0), null);
+    assert.equal(await remoteDriveLetterSet(async () => 7), null);
+    assert.equal(await remoteDriveLetterSet(undefined, async () => new Map([['C', 0]])), null);
+    assert.deepStrictEqual([...await remoteDriveLetterSet(undefined, async () => new Map([['C', 3], ['Z', 4]]))], ['Z']);
     const failed = await runLocalAction(
       { action: 'system_info' },
       { scope: 'local-read', driveTypeOf: async () => { throw timeout; } },
@@ -2172,6 +2576,22 @@ async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
     );
     assert.match(unknown, /not queried; drive type unknown/);
     assert.equal(calls.length, 0, calls.join('\n'));
+    const zero = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', driveTypeOf: async () => 0 },
+    );
+    assert.match(zero, /not queried; drive type unknown/);
+    assert.doesNotMatch(zero, /remote share, not queried/);
+    assert.equal(calls.length, 0, calls.join('\n'));
+    const mixed = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', driveTypeOf: async (letter) => (String(letter).toUpperCase() === 'Z' ? 4 : String(letter).toUpperCase() === 'Y' ? 0 : 3) },
+    );
+    assert.match(mixed, /Y:\\ not queried; drive type unknown/);
+    assert.match(mixed, /Z:\\ remote share, not queried/);
+    assert.equal(calls.includes('Y:\\'), false, calls.join('\n'));
+    assert.equal(calls.includes('Z:\\'), false, calls.join('\n'));
+    assert.equal(calls.includes('C:\\'), true, calls.join('\n'));
   } finally {
     fs.promises.statfs = original;
   }
@@ -2748,6 +3168,7 @@ for (const fn of [
   testListDirPosixDirectorySymlinks,
   testListDirPosixUnconfirmedSymlinksNotFollowed,
   testListDirKeepsLocaleOrderWithFoldersFirst,
+  testWriteFileStopsOnAbort,
   testWriteFileSkipsDriveRootParent,
   testAgentLoopRoutesLocalActions,
   testBatchOfLocalReads,

@@ -1,4 +1,4 @@
-import { LIMIT_OUTCOME } from '../agent/limit-outcomes.js';
+import { LIMIT_OUTCOME } from '../shared/limit-outcomes.js';
 
 export const messages = {
   ko: {
@@ -12,6 +12,7 @@ export const messages = {
     [`outcome.${LIMIT_OUTCOME.READ_CHUNKS}`]: '읽기 한도 도달',
     [`outcome.${LIMIT_OUTCOME.STALL}`]: '페이지 변화 없음',
     'outcome.needs_confirm': '확인 필요',
+    'outcome.incomplete': '미완료',
 
     'copyFeedback.failed': '복사 실패',
     'copyFeedback.done': '복사 완료',
@@ -103,6 +104,7 @@ export const messages = {
     'secret.deleteLabel': '{name} 삭제',
 
     'history.clearConfirm': '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.',
+    'history.deleteConfirm': '이 실행 기록과 답변을 삭제할까요? 되돌릴 수 없습니다.',
     'history.deleteFailed': '기록을 삭제하지 못했습니다. 다시 시도해 주세요.',
     'history.exportConfirm': '목표와 답변에는 페이지에서 읽은 개인정보가 포함될 수 있습니다. 저장된 입력값·URL 가림은 유지되지만 파일 공유와 보관에 주의해 주세요. 기록을 내보낼까요?',
     'history.dateRangeInvalid': '시작일은 종료일보다 늦을 수 없습니다.',
@@ -181,6 +183,7 @@ export const messages = {
     'history.batchRow.cancelled': '실행 안 함',
     'history.batchRow.running': '진행 중',
     'history.batchRow.interrupted': '중단됨',
+    'history.batchRow.not_started': '미시작',
     'history.batchOpenRow': '회차 보기',
     'history.batchRowMissing': '기록 없음',
     'history.deleteEntry': '{goal} 기록 삭제',
@@ -213,6 +216,7 @@ export const messages = {
     'history.summary.colTokens': '토큰 합계 / 중앙값',
     'history.summary.groupRuns': '{label} {count}건',
     'history.summary.tokensReported': '{tokens} (보고 {reported}/{count}건)',
+    'history.summary.minimumTokens': '최소 {tokens}',
     'history.summary.hint': '현재 보관 한도 {maxEntries}개·{maxDays}일 안에 남아 있는 기록만 집계합니다(기본 100개·30일). 시작 시각 기준 최근 7×24시간·30×24시간이며, 대화 1개 또는 예약 기록 1개를 실행 1건으로 셉니다. 후속 턴의 토큰은 같은 대화에 합산하고 결과는 마지막 턴 기준입니다. 토큰 합계·실행당 중앙값은 토큰이 보고된 기록만 사용합니다. 삭제되거나 저장하지 않은 기록은 포함되지 않습니다.',
   },
   en: {
@@ -226,6 +230,7 @@ export const messages = {
     [`outcome.${LIMIT_OUTCOME.READ_CHUNKS}`]: 'Read limit reached',
     [`outcome.${LIMIT_OUTCOME.STALL}`]: 'Page stopped changing',
     'outcome.needs_confirm': 'Needs confirmation',
+    'outcome.incomplete': 'Incomplete',
 
     'copyFeedback.failed': 'Copy failed',
     'copyFeedback.done': 'Copied',
@@ -317,6 +322,7 @@ export const messages = {
     'secret.deleteLabel': 'Delete {name}',
 
     'history.clearConfirm': 'Delete all saved history? This can\u2019t be undone.',
+    'history.deleteConfirm': 'Delete this run and its answers? This can\u2019t be undone.',
     'history.deleteFailed': 'Could not delete history. Try again.',
     'history.exportConfirm': 'Goals and answers may contain personal information read from pages. Masking of saved inputs and URLs is kept, but be careful when sharing or storing the file. Export history?',
     'history.dateRangeInvalid': 'Start date can\u2019t be later than end date.',
@@ -395,6 +401,7 @@ export const messages = {
     'history.batchRow.cancelled': 'Not run',
     'history.batchRow.running': 'Running',
     'history.batchRow.interrupted': 'Interrupted',
+    'history.batchRow.not_started': 'Not started',
     'history.batchOpenRow': 'View run',
     'history.batchRowMissing': 'Not available',
     'history.deleteEntry': 'Delete history: {goal}',
@@ -427,6 +434,7 @@ export const messages = {
     'history.summary.colTokens': 'Tokens total / median',
     'history.summary.groupRuns': '{label}: {count} runs',
     'history.summary.tokensReported': '{tokens} ({reported}/{count} reported)',
+    'history.summary.minimumTokens': 'At least {tokens}',
     'history.summary.hint': 'Only history kept within the current limits ({maxEntries} entries \u00b7 {maxDays} days) is counted (defaults: 100 entries \u00b7 30 days). Periods are the last 7\u00d724 and 30\u00d724 hours by start time, and each conversation or scheduled record counts as one run. Tokens from follow-up turns are added to the same conversation, and the outcome is from the last turn. Token totals and per-run medians use only records that reported tokens. Deleted or unsaved history is not included.',
   },
 };

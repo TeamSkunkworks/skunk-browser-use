@@ -1,6 +1,6 @@
-import { sensitiveFieldFlags } from './dom-snapshot.js';
+import { sensitiveFieldFlags } from './snapshot/dom-snapshot.js';
 import { clipText, publicPageUrl } from './page-tools.js';
-import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from './confusables.js';
+import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from '../shared/confusables.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -138,7 +138,8 @@ export function isRiskyClickName(name) {
 }
 
 export function isSamePointTarget(before, after) {
-  if (!before || !after) return false;
+  if (!before?.activationBackendNodeId || before.activationBackendNodeId !== after?.activationBackendNodeId
+    || before.frameId !== after.frameId || before.sessionId !== after.sessionId) return false;
   return POINT_TARGET_FIELDS.every((field) => String(before[field] ?? '') === String(after[field] ?? ''));
 }
 

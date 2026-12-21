@@ -1,13 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { summarize, statistics, formatSummary, logFiles, logLines } from '../scripts/summarize-dev-log.js';
-import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
-import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
+import { summarize, statistics, formatSummary, summarizeRunUsage, formatRunUsage, logFiles, logLines } from '../scripts/summarize-dev-log.js';
+import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
+import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
 
 const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
 
@@ -133,10 +133,11 @@ test('counts rejected retries toward the inferred turn limit', async () => {
 });
 
 test('reports the inclusive 20 second median gap and filtered measurement period', async () => {
+  const config = { backend: 'agy', model: 'gemini', effort: 'low', versions: { bridge: 'build-a' } };
   for (const [delay, expected] of [[21, '이상'], [20, '미만']]) {
     const result = await summarize([
-      event(2, 'stdin.preamble', 0), event(2, 'stdin.observation', 0), action(2, delay),
-      event(3, 'stdin.observation', 30), action(3, 31), action(4, 59, 'done'),
+      event(2, 'stdin.preamble', 0), event(2, 'stdin.observation', 0), action(2, delay, 'click', config),
+      event(3, 'stdin.observation', 30), action(3, 31, 'click', config), action(4, 59, 'done'),
     ]);
     assert.equal(result.medianGapMs, (delay - 1) * 1000);
     assert.deepEqual(result.period, { start: new Date(Date.UTC(2026, 9, 18, 0, 0, delay)).toISOString(), end: '2026-10-18T00:00:31.000Z' });
@@ -145,12 +146,75 @@ test('reports the inclusive 20 second median gap and filtered measurement period
 });
 
 test('reports insufficient comparison samples and empty periods', async () => {
-  const result = await summarize([event(1, 'stdin.observation', 0), action(1, 1)]);
+  const config = { backend: 'agy', model: 'gemini', effort: 'low', versions: { bridge: 'build-a' } };
+  const result = await summarize([event(1, 'stdin.observation', 0), action(1, 1, 'click', config)]);
   assert.equal(result.medianGapMs, null);
   assert.ok(formatSummary(result).includes('표본 부족'));
   const empty = await summarize([]);
   assert.equal(empty.period, null);
   assert.ok(formatSummary(empty).includes('UTC): N/A'));
+});
+
+test('separates latency verdicts and token reporting for the same model across effort and bridge builds', async () => {
+  const lines = [];
+  const base = { backend: 'agy', model: 'gemini' };
+  for (const [effort, build, delay, tokens] of [
+    ['low', 'build-a', 25, 11],
+    ['high', 'build-a', 5, 22],
+    ['low', 'build-b', 9, undefined],
+    ['low', undefined, 29, 44],
+  ]) {
+    const step = lines.length + 2;
+    for (const [offset, duration] of [[0, delay], [1, 1]]) {
+      const number = step + offset;
+      const requestId = `q-${number}`;
+      const start = number * 60;
+      const config = { ...base, effort, versions: { bridge: build }, requestId, usageUnit: 'per-turn' };
+      const usage = tokens !== undefined && offset === 0 ? { totalTokens: tokens } : undefined;
+      lines.push(
+        event(number, 'query.start', start, { requestId, data: { phase: 'action' } }),
+        ...(offset === 0 ? [event(number, 'stdin.preamble', start, { requestId })] : []),
+        event(number, 'stdin.observation', start, { requestId }),
+        event(number, 'query.attempt', start + duration, { ...config, usage, data: { revives: 0, success: true } }),
+        action(number, start + duration, 'click', { ...config, usage }),
+        event(number, 'query.result', start + duration, { requestId, data: { success: true } }),
+      );
+    }
+  }
+  const summary = await summarize(lines);
+  const output = formatSummary(summary);
+  assert.equal(summary.medianGapMs, null);
+  assert.deepEqual(output.split('\n').filter((line) => line.includes('20초 기준')).sort(), [
+    '[agy / gemini / high / build-a] 재앵커링−재사용 중앙값 차이: 4000.0ms, 20초 기준 미만 (requestId·action 단계 확인).',
+    '[agy / gemini / low / build-a] 재앵커링−재사용 중앙값 차이: 24000.0ms, 20초 기준 이상 (requestId·action 단계 확인).',
+    '[agy / gemini / low / build-b] 재앵커링−재사용 중앙값 차이: 8000.0ms, 20초 기준 미만 (requestId·action 단계 확인).',
+  ]);
+  assert.match(output, /\[agy \/ gemini \/ low \/ N\/A\] 재측정 판단 제외: 설정 미확인/);
+  assert.match(output, /^agy\tgemini\treanchor\t1\t.*1 \/ 11 \/ 11 \/ 11\t.*\tlow\tbuild-a\t100\.0% \(1\/1\)$/m);
+  assert.match(output, /^agy\tgemini\treanchor\t1\t.*\tlow\tbuild-b\t0\.0% \(0\/1\)$/m);
+
+  const runOutput = formatRunUsage(await summarizeRunUsage(lines));
+  assert.deepEqual(runOutput.split('\n').filter((line) => line.startsWith('"run" | agy | gemini |')).map((line) => line.split(' | ').slice(3)), [
+    ['2', ...Array(6).fill('N/A'), '11 (1/2)', 'low', 'build-a', '50.0% (1/2)'],
+    ['2', ...Array(6).fill('N/A'), '22 (1/2)', 'high', 'build-a', '50.0% (1/2)'],
+    ['2', ...Array(7).fill('N/A'), 'low', 'build-b', '0.0% (0/2)'],
+    ['2', ...Array(6).fill('N/A'), '44 (1/2)', 'low', 'N/A', '50.0% (1/2)'],
+  ]);
+});
+
+test('does not difference cumulative token counters across bridge builds', async () => {
+  const lines = [event(1, 'stdin.preamble', 0)];
+  for (const [step, build, totalTokens] of [[1, 'a', 100], [2, 'b', 150], [3, 'b', 190]]) {
+    lines.push(event(step, 'stdin.observation', step * 2), action(step, step * 2 + 1, 'click', {
+      backend: 'agy', model: 'gemini', effort: 'low', versions: { bridge: build },
+      usageUnit: 'cumulative', usage: { totalTokens },
+    }));
+  }
+  const summary = await summarize(lines, { cumulativeUsage: true });
+  const reuse = summary.backendGroups.find((group) => group.type === 'reuse');
+  assert.equal(reuse.steps, 2);
+  assert.equal(reuse.totalTokens.n, 1);
+  assert.equal(reuse.totalTokens.median, 40);
 });
 
 test('converts cumulative process usage to per-turn values only when requested', async () => {
@@ -180,6 +244,31 @@ test('converts cumulative process usage to per-turn values only when requested',
   assert.equal(cumulative.groups.reanchor.tokens.median, 30);
   assert.equal(cumulative.groups.reanchor.inputTokens.median, 900);
   assert.ok(formatSummary(cumulative).includes('누적 usage를 턴 증가분으로 환산'));
+});
+
+test('preserves explicit cumulative usage in support logs and only differences it in cumulative mode', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-cumulative-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.support.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file, AGY_BRIDGE_DEV_RAW: '' };
+  const write = (step, kind, extra) => devLog({ kind, runId: 'grok-run', step, attempt: 1, backend: 'grok', toConsole: false, ...extra }, '', undefined, env);
+  write(1, 'stdin.preamble');
+  for (const [step, totalTokens] of [[1, 120], [2, 175]]) {
+    write(step, 'stdin.observation');
+    write(step, 'action', { data: { action: 'click' }, usageUnit: 'cumulative', usage: { totalTokens } });
+  }
+
+  await flushDevLog();
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  const entries = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(entries.map((entry) => entry.usageUnit), [undefined, undefined, 'cumulative', undefined, 'cumulative']);
+
+  const perTurn = await summarize(lines);
+  assert.equal(perTurn.unverifiedUsage, true);
+  assert.ok(perTurn.backendGroups.every((group) => group.totalTokens.n === 0));
+  const cumulative = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(cumulative.unverifiedUsage, false);
+  assert.deepEqual(cumulative.backendGroups.map((group) => group.totalTokens.median), [120, 55]);
 });
 
 test('does not difference usage across a retried step or a missing usage record', async () => {
@@ -238,6 +327,11 @@ test('dev log moves the file to one previous generation once it passes its byte 
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700' };
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     for (let step = 1; step <= 6; step += 1) {
       devLog({ kind: 'action', step, runId: 'run', toConsole: false }, 'x'.repeat(200), undefined, env);
@@ -248,6 +342,145 @@ test('dev log moves the file to one previous generation once it passes its byte 
     assert.ok(fs.statSync(`${logPath}.1`).size <= 700);
     assert.match(fs.readFileSync(logPath, 'utf8'), /"step":6/);
   } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log computes and caches versions only when preparing its first entry', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-versions-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const manifest = fileURLToPath(new URL('../extension/manifest.json', import.meta.url));
+  const statSync = fs.statSync;
+  let manifestStats = 0;
+  t.mock.method(fs, 'statSync', (name, ...args) => {
+    if (name === manifest) manifestStats += 1;
+    return statSync(name, ...args);
+  });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const logger = await import('../bridge/core/dev-log.js?test-lazy-versions');
+  assert.equal(manifestStats, 0);
+  const context = { kind: 'action', toConsole: false };
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  logger.devLog(context, '', undefined, { ...env, AGY_BRIDGE_DEV: '0' });
+  logger.devLog(context, '', undefined, { AGY_BRIDGE_DEV: '1' });
+  assert.equal(manifestStats, 0);
+
+  logger.devLog(context, '', undefined, env);
+  assert.equal(manifestStats, 1);
+  logger.devLog(context, '', undefined, env);
+  await logger.flushDevLog();
+  assert.equal(manifestStats, 1);
+
+  const [first, second] = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.match(first.versions.extensionSource, /^[a-f0-9]{12}$/);
+  assert.deepEqual(second.versions, first.versions);
+});
+
+test('support log preparation failure does not report a drop on the next drain', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-prepare-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const context = { kind: 'action', toConsole: false };
+  const warnings = t.mock.method(console, 'warn', () => {});
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const usage = { get incomplete() { throw new Error('invalid usage'); } };
+  devLog({ ...context, step: 1, usage }, '', undefined, env);
+  assert.match(warnings.mock.calls[0]?.arguments[0] ?? '', /Failed to prepare support log.*invalid usage/);
+
+  devLog({ ...context, step: 2 }, '', undefined, env);
+  await flushDevLog();
+  const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(entries.map(({ step }) => step), [2]);
+  assert.equal(warnings.mock.calls.length, 1);
+});
+
+for (const [suffix, code] of [['', 'ENOENT'], ['.1', 'EACCES']]) {
+  test(`support log keeps the queued entry when reading dev.jsonl${suffix} fails with ${code}`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-read-fail-'));
+    const file = path.join(dir, 'dev.jsonl');
+    const unreadable = `${file}${suffix}`;
+    const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+    resetDevLog();
+    t.after(() => {
+      resetDevLog();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    fs.writeFileSync(unreadable, '');
+    const readFile = fs.promises.readFile;
+    t.mock.method(fs.promises, 'readFile', async (name, ...args) => {
+      if (name !== unreadable) return readFile(name, ...args);
+      if (code === 'ENOENT') fs.unlinkSync(name);
+      throw Object.assign(new Error('support log read failed'), { code });
+    });
+    const warnings = t.mock.method(console, 'warn', () => {});
+
+    devLog({ kind: 'action', step: 1, toConsole: false }, '', undefined, env);
+    await flushDevLog();
+
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 1);
+    assert.deepEqual(warnings.mock.calls, []);
+  });
+}
+
+test('support log drains in order after slow rotation and reports dropped lines', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-queue-'));
+  const file = path.join(dir, 'nested', 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const log = (step, maxBytes, body) => devLog(
+    { kind: 'stdin.preamble', step, toConsole: false }, body, undefined,
+    { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: maxBytes },
+  );
+  const unreadBody = { toString() { throw new Error('support logging must not read preamble bodies'); } };
+  const rotationStarted = Promise.withResolvers();
+  const releaseRotation = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs.promises, 'rename', async (...args) => {
+    rotationStarted.resolve();
+    await releaseRotation.promise;
+    return rename(...args);
+  });
+  resetDevLog();
+  try {
+    const oversizedKind = 'x'.repeat(4 * 1024 * 1024);
+    const logOversized = () => devLog({ kind: oversizedKind, toConsole: false }, '', undefined, env);
+    logOversized();
+    assert.equal(warnings.mock.calls[0]?.arguments[0], '[Bridge][dev] Dropped 1 support log line (write queue byte limit)');
+    log(0, '100000', unreadBody);
+    await flushDevLog();
+    log(1, '1', unreadBody);
+    await rotationStarted.promise;
+    logOversized();
+    logOversized();
+    for (let step = 2; step <= 130; step += 1) log(step, '100000', unreadBody);
+    let flushed = false;
+    const flush = flushDevLog().then(() => { flushed = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(flushed, false);
+    releaseRotation.resolve();
+    await flush;
+
+    const entries = (name) => fs.readFileSync(name, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(entries(`${file}.1`).map(({ step }) => step), [0]);
+    const current = entries(file);
+    assert.deepEqual(current.map(({ step }) => step), Array.from({ length: 128 }, (_, index) => index + 1));
+    assert.ok(current.every((entry) => !('hash' in entry) && !('text' in entry)));
+    assert.deepEqual(warnings.mock.calls.slice(1).map(({ arguments: args }) => args[0]), [
+      '[Bridge][dev] Dropped 2 support log lines (queue full or write failed)',
+      '[Bridge][dev] Dropped 2 support log lines (write queue byte limit)',
+    ]);
+  } finally {
+    releaseRotation.resolve();
+    await flushDevLog();
+    resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -259,11 +492,13 @@ test('dev log keeps the entry when rotation fails', async () => {
   resetDevLog();
   try {
     devLog({ kind: 'action', toConsole: false }, 'existing', undefined, { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '10000' });
+    await flushDevLog();
     fs.mkdirSync(`${logPath}.1`);
     devLog({ kind: 'action', toConsole: false }, 'retained', undefined, env);
     await flushDevLog();
     assert.match(fs.readFileSync(logPath, 'utf8'), /retained/);
   } finally {
+    resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -340,7 +575,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   const attempt = (requestId, number, revives, tokens, success = true, backend = 'codex', model = 'gpt-5.4', uncachedInputTokens) => write(
     requestId, 'query.attempt', { revives, success },
     {
-      attempt: number, backend, model,
+      attempt: number, backend, model, usageUnit: 'per-turn',
       usage: tokens === null ? null : {
         totalTokens: tokens, totalInputTokens: tokens, inputTokens: tokens,
         cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0,
@@ -354,11 +589,12 @@ test('run usage sums reported attempts by backend and model without filling miss
   write('action', 'query.start', { phase: 'action' });
   attempt('action', 1, 0, 20, false);
   attempt('action', 2, 0, null, false);
+  await flushDevLog();
   fs.renameSync(file, `${file}.1`);
   attempt('action', 2, 0, null, false);
   attempt('action', 1, 1, 30, false, 'codex', 'gpt-5.4', 15);
-  write('action', 'error', undefined, { usage: { totalTokens: 50 } });
-  write('action', 'error', undefined, { usage: { totalTokens: 50 } });
+  write('action', 'error', undefined, { usage: { totalTokens: 50 }, usageUnit: 'per-turn' });
+  write('action', 'error', undefined, { usage: { totalTokens: 50 }, usageUnit: 'per-turn' });
   write('action', 'query.result', { success: false });
   write('correction', 'query.start', { phase: 'correction' });
   attempt('correction', 1, 0, 40, true, 'claude', 'sonnet', 40);
@@ -367,17 +603,108 @@ test('run usage sums reported attempts by backend and model without filling miss
   attempt('done', 1, 0, 50, true, 'codex', 'gpt-5.4', 25);
   write('done', 'query.result', { success: true, done: true });
   write('pending', 'query.start', { phase: 'action' }, { runId: 'other' });
+  write('action', 'action.execution', { status: 'executed', code: 'covered' });
+  write('action', 'action.execution', { status: 'reobserve', code: 'action_failed' });
+  write('correction', 'action.execution', { status: 'executed', code: 'recovered' });
+  write('done', 'action.execution', { status: 'executed', code: 'success', batchIndex: 0 });
+  write('done', 'action.execution', { status: 'skipped', code: 'stale_document', batchIndex: 1 });
+  write('pending', 'action.execution', { status: 'skipped', code: 'needs_confirm' }, { runId: 'other' });
 
   await flushDevLog();
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /브리지 done 수락률: 50\.0% \(1\/2\)/);
-  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건/);
+  assert.match(output, /브라우저 액션: executed\/covered 1건, executed\/recovered 1건, executed\/success 1건, reobserve\/action_failed 1건, skipped\/needs_confirm 1건, skipped\/stale_document 1건/);
+  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건, 연결 상실 0건/);
   assert.match(output, /^"run" \| 예 \| 미확인 \| N\/A \| N\/A \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\) \| N\/A \| [a-f0-9]{12}$/m);
   assert.match(output, /위 전체 합계에 이미 포함된 값입니다/);
   assert.match(output, /^"run" \| claude \| sonnet \| 1 \| 40 \(1\/1\) \| 40 \(1\/1\)/m);
   assert.match(output, /^"other" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
+  assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+});
+
+test('run usage counts only executions tied to queries included by --since', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-execution-since-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const execution = (seconds, extra) => event(1, 'action.execution', seconds, {
+    requestId: 'current', data: { status: 'executed', code: 'success' }, ...extra,
+  });
+  fs.writeFileSync(file, [
+    event(1, 'query.start', 1, { requestId: 'earlier' }),
+    execution(1),
+    execution(2),
+    event(1, 'query.start', 2, { requestId: 'current' }),
+    event(1, 'query.result', 3, { requestId: 'earlier', data: { success: true } }),
+    execution(3, { requestId: 'earlier' }),
+    execution(3, { runId: undefined }),
+    execution(3, { requestId: undefined }),
+    execution(3, { runId: 'other' }),
+    event(1, 'query.result', 3, { requestId: 'current', data: { success: true } }),
+  ].join('\n'));
+
+  const output = execFileSync(process.execPath, [
+    script, file, '--run-usage', '--since', '2026-10-18T00:00:02.000Z',
+  ], { encoding: 'utf8' });
+  assert.match(output, /^브라우저 액션: executed\/success 1건$/m);
+  assert.match(output, /^"run" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 100\.0% \(1\/1\) \|/m);
+});
+
+for (const [name, middle, tail, expectedMalformed] of [
+  ['clean log', '', '', 0],
+  ['malformed middle line', '{"text": "MALFORMED_PRIVATE_CONTENT",}', '', 1],
+  ['truncated final line', '', '{"kind":"run.end","text":"TRUNCATED_PRIVATE_CONTENT', 1],
+  ['multiple malformed lines', '{"text": "MALFORMED_PRIVATE_CONTENT",}', '{"kind":"run.end","text":"TRUNCATED_PRIVATE_CONTENT', 2],
+]) {
+  test(`run usage reports readable totals for a ${name}`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-malformed-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'dev.jsonl');
+    const requestId = 'request';
+    fs.writeFileSync(file, [
+      event(1, 'query.start', 1, { requestId }),
+      middle,
+      '   ',
+      event(1, 'query.attempt', 2, { requestId, usageUnit: 'per-turn', usage: { totalTokens: 17 } }),
+      event(1, 'query.result', 3, { requestId, data: { success: true, done: true } }),
+      tail,
+    ].join('\n'));
+    const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+    assert.match(output, /브리지 done 수락률: 100\.0% \(1\/1\)/);
+    assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\) \| N\/A \| N\/A \| 100\.0% \(1\/1\)$/m);
+    assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+    if (expectedMalformed) {
+      assert.match(output, new RegExp(`경고: 잘못된 JSON 줄 ${expectedMalformed}개를 건너뛰었습니다\\..*불완전한 결과입니다`));
+      assert.doesNotMatch(output, /--since 이전 기록도/);
+    } else {
+      assert.doesNotMatch(output, /잘못된 JSON 줄/);
+    }
+  });
+}
+
+test('run usage counts malformed lines across the whole log when --since is set', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-malformed-since-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const oldTime = '2026-01-01T00:00:00.000Z';
+  const newTime = '2026-01-02T00:00:00.000Z';
+  const row = (ts, kind, extra = {}) => JSON.stringify({
+    ts, kind, runId: 'run', requestId: ts, step: 1, ...extra,
+  });
+  fs.writeFileSync(file, [
+    row(oldTime, 'query.start'),
+    '{"text": "OLD_MALFORMED_PRIVATE_CONTENT",}',
+    row(oldTime, 'query.attempt', { usageUnit: 'per-turn', usage: { totalTokens: 99 } }),
+    row(oldTime, 'query.result', { data: { success: true, done: true } }),
+    row(newTime, 'query.start'),
+    row(newTime, 'query.attempt', { usageUnit: 'per-turn', usage: { totalTokens: 17 } }),
+    row(newTime, 'query.result', { data: { success: true, done: true } }),
+    '{"kind":"run.end","text":"NEW_TRUNCATED_PRIVATE_CONTENT',
+  ].join('\n'));
+  const output = execFileSync(process.execPath, [script, file, '--run-usage', '--since', '2026-01-01T12:00:00.000Z'], { encoding: 'utf8' });
+  assert.match(output, /경고: 잘못된 JSON 줄 2개를 건너뛰었습니다\. 손상된 줄은 시각을 알 수 없어 --since 이전 기록도 건수에 포함될 수 있으며, 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다\./);
+  assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\) \| N\/A \| N\/A \| 100\.0% \(1\/1\)$/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 
@@ -393,7 +720,7 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
     requestId, 'query.attempt', {
       revives: 0, success, phase, ...(errorType ? { errorType } : {}),
     },
-    { attempt: number, backend: 'codex', model: 'gpt-5.4', usage },
+    { attempt: number, backend: 'codex', model: 'gpt-5.4', usage, usageUnit: 'per-turn' },
   );
 
   write('recovered', 'query.start', { phase: 'action' });
@@ -430,8 +757,9 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
   ].join('\n') + '\n');
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 6 \| 132 \(4\/6\)/m);
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 1 \| 0 \| 20 \(1\/1\) \| 15 \(1\/1\) \| N\/A \| N\/A \| 2 \(1\/1\) \| 1 \(1\/1\) \| 20 \(1\/1\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 132 \(4\/5\) \| .* \| N\/A \| [a-f0-9]{12} \| 80\.0% \(4\/5\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 1 \| (?:N\/A \| ){9}0\.0% \(0\/1\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 1 \| 0 \| 20 \(1\/1\) \| 15 \(1\/1\) \| N\/A \| N\/A \| 2 \(1\/1\) \| 1 \(1\/1\) \| 20 \(1\/1\) \| N\/A \| [a-f0-9]{12}$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| action_not_allowed \| 1 \| 1 \| 1 \| N\/A/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| action_not_allowed \| 1 \| 0 \| 0 \| 7 \(1\/1\) \| 7 \(1\/1\)/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| unclassified \| 1 \| 0 \| 0 \| 5 \(1\/1\)/m);
@@ -440,6 +768,56 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
   assert.doesNotMatch(output, /SECRET_CODE/);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
   assert.equal(fs.readFileSync(file, 'utf8').includes('SECRET_CODE'), false);
+});
+
+test('run usage reconciles late agy reports with the original paused attempts across rotated logs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-late-attempt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const row = (second, kind, requestId, extra) => ({
+    ts: `2026-01-01T12:00:${String(second).padStart(2, '0')}.000Z`,
+    runId: 'run', step: 2, kind, requestId, ...extra,
+  });
+  const usage = (totalTokens) => ({ usage: { totalTokens }, usageUnit: 'per-turn' });
+  const attempt = (second, requestId, revives, success, tokens) => row(second, 'query.attempt', requestId, {
+    backend: 'agy', model: 'gemini', attempt: 1, data: { revives, success, errorType: 'timeout' },
+    ...(tokens === undefined ? { usage: { incomplete: true }, usageUnit: 'per-turn' } : usage(tokens)),
+  });
+  const late = (second, requestId, revives, tokens, extra) => row(second, 'usage.late', requestId, {
+    attempt: 1, data: { revives }, ...usage(tokens), ...extra,
+  });
+  const write = (path, rows) => fs.writeFileSync(path, rows.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+
+  const afterEnd = late(9, 'paused', 1, 40);
+  write(`${file}.1`, [
+    row(1, 'query.start', 'paused', { data: { phase: 'action' } }),
+    attempt(2, 'paused', 0, false, 10),
+    afterEnd,
+    attempt(3, 'paused', 1, false),
+    row(4, 'query.result', 'paused', { data: { success: false } }),
+    row(5, 'run.end', undefined, { data: { outcome: 'paused_time', steps: 1 } }),
+  ]);
+  write(file, [
+    row(6, 'query.start', 'resumed', { data: { phase: 'action' } }),
+    attempt(7, 'resumed', 0, true, 30),
+    row(8, 'query.result', 'resumed', { data: { success: true, done: true } }),
+    row(8, 'run.end', undefined, { data: { outcome: 'done', steps: 2 } }),
+    afterEnd,
+    late(10, 'paused', 0, 500),
+    late(11, 'paused', 1, 500, { attempt: 2 }),
+    late(12, 'paused', 1, 500, { runId: 'other' }),
+    late(13, undefined, 1, 500),
+  ]);
+
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /^"run" \| 예 \| 완료\(done\) \| 2 \| 2026-01-01T12:00:08.000Z \| 50.0% \(1\/2\) \| 3 \| 0 \| 0$/m);
+  assert.match(output, /^"run" \| agy \| gemini \| 3 \| (?:N\/A \| ){6}80 \(3\/3\) \| N\/A \| N\/A \| 100\.0% \(3\/3\)$/m);
+  assert.match(output, /^"run" \| agy \| gemini \| action \| timeout \| 2 \| 0 \| 0 \| (?:N\/A \| ){6}50 \(2\/2\) \| N\/A \| N\/A$/m);
+  assert.match(output, /원래 시도를 찾지 못한 후행 사용량 기록 3건/);
+  assert.doesNotMatch(output, /^"other" \|/m);
+
+  const recent = execFileSync(process.execPath, [script, file, '--run-usage', '--since', '2026-01-01T12:00:06Z'], { encoding: 'utf8' });
+  assert.match(recent, /^"run" \| agy \| gemini \| 1 \| (?:N\/A \| ){6}30 \(1\/1\) \| N\/A \| N\/A \| 100\.0% \(1\/1\)$/m);
 });
 
 test('measures the first action after a 60 second plan approval wait as a reused session', async () => {
@@ -597,7 +975,7 @@ test('labels legacy and phase-unknown samples as estimates without mixing their 
     event(1, 'stdin.observation', 40, { requestId: 'precise' }),
     action(1, 41, 'click', { requestId: 'precise', backend: 'agy', model: 'model' }),
     event(2, 'stdin.observation', 42, { requestId: 'unknown-phase' }),
-    action(2, 50, 'click', { requestId: 'unknown-phase' }),
+    action(2, 50, 'click', { requestId: 'unknown-phase', backend: 'agy', model: 'model' }),
     event(3, 'stdin.observation', 51),
     action(3, 52, 'click', { requestId: 'missing-observation' }),
   ]);
@@ -656,6 +1034,7 @@ test('records agy backend in new support logs and keeps legacy lines without bac
     requestId: 'agy-q', kind: 'query.attempt', data: { revives: 0, success: true },
     step: 1, attempt: 1, runId: 'run', backend: 'agy', model: 'gemini-3-flash',
     usage: { totalTokens: 15, totalInputTokens: 15, inputTokens: 15, cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0 },
+    usageUnit: 'per-turn',
     toConsole: false,
   }, env);
   devLog('fixture', 'PRIVATE_CONTENT', {
@@ -787,7 +1166,16 @@ test('marks legacy logs without usageUnit as unverified across rotated files', a
 
 test('records usageUnit in raw dev logs so measure:log summarizes them as per-turn', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-unit-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const supportFile = path.join(dir, 'dev.jsonl');
   const rawFile = path.join(dir, 'dev.raw.jsonl');
   const env = {
@@ -803,6 +1191,7 @@ test('records usageUnit in raw dev logs so measure:log summarizes them as per-tu
     data: { action: 'click' },
     timings: { sessionMs: 10, modelMs: 20 },
     usage: { inputTokens: 250, thinkingTokens: 40, totalTokens: 290 },
+    usageUnit: 'per-turn',
     toConsole: false,
   }, env);
   await flushDevLog();
@@ -885,7 +1274,170 @@ test('run usage excludes cumulative and unknown-unit attempts and warns about th
   fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| 3 \| 40 \(1\/3\) \| .* \| 45 \(1\/3\)$/m);
-  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 0 \| 1 \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A$/m);
+  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| 3 \| 40 \(1\/3\) \| .* \| 45 \(1\/3\) \| N\/A \| N\/A \| 33\.3% \(1\/3\)$/m);
+  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 0 \| 1 \| (?:N\/A \| ){8}N\/A$/m);
   assert.match(output, /경고: per-turn 단위가 아닌 시도\(누적 또는 단위 미확인\)가 포함된 실행이 있어 해당 시도의 토큰은 합계에서 제외했습니다\./);
+});
+
+test('selects the bridge-separated support log and its rotation when AGY_BRIDGE_DEV_LOG contains raw entries', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-summary-'));
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const rawPath = path.join(dir, 'dev.log.jsonl');
+  const supportPath = path.join(dir, 'dev.log.support.jsonl');
+  const secret = 'RAW_LEGACY_SECRET_1751';
+  fs.writeFileSync(rawPath, `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'legacy-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: secret,
+  })}\n${JSON.stringify({
+    ts: '2026-01-01T00:00:01.000Z',
+    runId: 'legacy-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.result',
+    data: { success: true, done: true },
+  })}\n`);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: rawPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '400',
+  };
+  devLog('fixture', secret, {
+    kind: 'query.start', runId: 'new-support-run', requestId: 'support-q', step: 1, data: { phase: 'action' }, toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.attempt', runId: 'new-support-run', requestId: 'support-q', step: 1, attempt: 1,
+    backend: 'codex', model: 'gpt-5.4', data: { revives: 0, success: true },
+    usage: { totalInputTokens: 42, totalTokens: 50 }, usageUnit: 'per-turn', toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.result', runId: 'new-support-run', requestId: 'support-q', step: 1, data: { success: true, done: true }, toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  assert.equal(fs.existsSync(supportPath), true);
+  assert.equal(fs.existsSync(`${supportPath}.1`), true);
+
+  const cliEnv = { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath };
+  const auto = spawnSync(process.execPath, [script, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
+  assert.equal(auto.status, 0, auto.stderr);
+  assert.match(auto.stderr, /^안내:/m);
+  assert.equal(auto.stdout.split(/\r?\n/)[0], `읽은 파일: ${supportPath}.1, ${supportPath}`);
+  assert.doesNotMatch(auto.stdout, /^안내:/m);
+  assert.match(auto.stdout, /"new-support-run"/);
+  assert.doesNotMatch(auto.stdout, /"legacy-raw-run"/);
+  assert.doesNotMatch(auto.stdout, new RegExp(secret));
+
+  const skipped = spawnSync(process.execPath, [script, '--run-usage', '--skip-rotated'], { env: cliEnv, encoding: 'utf8' });
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stderr, /^안내:/m);
+  assert.equal(skipped.stdout.split(/\r?\n/)[0], `읽은 파일: ${supportPath}`);
+
+  const explicit = spawnSync(process.execPath, [script, rawPath, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.doesNotMatch(explicit.stderr, /^안내:/m);
+  assert.equal(explicit.stdout.split(/\r?\n/)[0], `읽은 파일: ${rawPath}`);
+  assert.match(explicit.stdout, /"legacy-raw-run"/);
+  assert.doesNotMatch(explicit.stdout, /"new-support-run"/);
+});
+
+test('skips a support log whose rotated .1 file contains raw entries', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-rotated-raw-'));
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const basePath = path.join(dir, 'dev.support.jsonl');
+  const nextPath = path.join(dir, 'dev.support.support.jsonl');
+  const secret = 'ROTATED_RAW_SECRET_1751';
+  fs.writeFileSync(`${basePath}.1`, `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'rotated-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: secret,
+  })}\n`);
+  fs.writeFileSync(basePath, `${JSON.stringify({
+    ts: '2026-01-01T00:00:01.000Z',
+    runId: 'clean-base-run',
+    requestId: 'clean-q',
+    step: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+  })}\n`);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: basePath,
+  };
+  devLog('fixture', secret, {
+    kind: 'query.start', runId: 'next-clean-run', requestId: 'next-q', step: 1, data: { phase: 'action' }, toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.result', runId: 'next-clean-run', requestId: 'next-q', step: 1, data: { success: true, done: true }, toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  assert.equal(fs.existsSync(nextPath), true);
+  const res = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: basePath },
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /^안내:/m);
+  assert.equal(res.stdout.split(/\r?\n/)[0], `읽은 파일: ${nextPath}`);
+  assert.match(res.stdout, /"next-clean-run"/);
+  assert.doesNotMatch(res.stdout, /"rotated-raw-run"/);
+  assert.doesNotMatch(res.stdout, new RegExp(secret));
+});
+
+test('does not fall back to a raw log when the separated support log is missing or exhausted', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-missing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rawPath = path.join(dir, 'dev.log.jsonl');
+  const rawLine = `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'legacy-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: 'RAW_ONLY_SECRET_1751',
+  })}\n`;
+  fs.writeFileSync(rawPath, rawLine);
+
+  const missing = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath },
+    encoding: 'utf8',
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /이전 원문 파일로 대신 집계하지 않습니다/);
+  assert.match(missing.stderr, /경로를 직접 지정하세요/);
+  assert.doesNotMatch(missing.stdout, /legacy-raw-run/);
+
+  for (const suffix of ['.support.jsonl', '.support.support.jsonl', '.support.support.support.jsonl']) {
+    fs.writeFileSync(path.join(dir, `dev.log${suffix}`), rawLine);
+  }
+  const exhausted = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath },
+    encoding: 'utf8',
+  });
+  assert.equal(exhausted.status, 1);
+  assert.match(exhausted.stderr, /집계할 지원 로그 파일을 찾지 못했습니다/);
+  assert.match(exhausted.stderr, /경로를 직접 지정하세요/);
+  assert.doesNotMatch(exhausted.stdout, /legacy-raw-run/);
 });

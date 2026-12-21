@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
-import { createSecretVault } from '../extension/secret-values.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from '../extension/settings/user-instructions.js';
+import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } = await import('../bridge/server.js');
 
 test('standby renews its idle deadline and isolates connections', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -128,8 +132,93 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   assert.equal(calls.length, 5);
 });
 
-test('scheduled and MCP runs keep manual conversation and history separate', async () => {
+test('panel warns when saved instructions differ from the focused draft and uses the latest save for runs', async () => {
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const listeners = new Map();
+  const editor = { value: '', addEventListener: (event, handler) => listeners.set(event, handler) };
+  const count = {};
+  const noticeClasses = new Set(['hidden']);
+  const prepared = [];
+  const saved = [];
+  const { context, queries, run } = createPanelRunHarness(source, {
+    drawerUserInstructions: editor,
+    drawerUserInstructionsCount: count,
+    drawerUserInstructionsNotice: { classList: {
+      add: (name) => noticeClasses.add(name),
+      toggle: (name, force) => force ? noticeClasses.add(name) : noticeClasses.delete(name),
+    } },
+    USER_INSTRUCTIONS_LIMIT,
+    document: { activeElement: null },
+    promptInput: { value: 'goal' },
+    chrome: { storage: { local: {
+      get: async () => ({}),
+      set: async (settings) => saved.push(settings.userInstructions),
+    } } },
+    runActive: false,
+    secretVaultLoaded: true,
+    secretVault: createSecretVault(),
+    currentTab: { url: 'https://example.com' },
+    performance: { now: () => 0 },
+    bridgeClient: { isConnected: true, prepareSession: ({ userInstructions }) => prepared.push(userInstructions) },
+    agentState: { loggedIn: true },
+    selectedAgent: () => ({ supportsImages: false }),
+    execScope: 'browser',
+  });
+  vm.runInContext(section('let preparedStandby =', 'let agentState ='), context);
+  vm.runInContext(section('  if (drawerUserInstructions) {', '  if (drawerUserInstructionsScheduled) {'), context);
+  const onStorageChange = vm.runInContext(`(changes) => {
+${section('    if (changes.userInstructions', '    if (changes.applyUserInstructionsToScheduled)')}
+  }`, context);
+  const receive = (newValue) => onStorageChange({ userInstructions: { newValue } });
+
+  receive('old');
+  context.maybePrepareSession();
+  receive('latest');
+  assert.equal(editor.value, 'latest');
+  assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+  context.maybePrepareSession();
+  assert.deepEqual(prepared, ['old', 'latest']);
+  await run('clean editor');
+  assert.equal(queries.at(-1).userInstructions, 'latest');
+  assert.ok(noticeClasses.has('hidden'));
+
+  context.document.activeElement = editor;
+  editor.value = 'local draft';
+  await listeners.get('input')();
+  assert.deepEqual(saved, ['local draft']);
+  receive('local draft');
+  assert.ok(noticeClasses.has('hidden'));
+  receive('remote');
+  assert.ok(!noticeClasses.has('hidden'));
+  assert.deepEqual(saved, ['local draft']);
+  assert.equal(editor.value, 'local draft');
+  assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
+  context.maybePrepareSession();
+  assert.deepEqual(prepared, ['old', 'latest', 'local draft', 'remote']);
+  await run('edited editor');
+  assert.equal(queries.at(-1).userInstructions, 'remote');
+
+  context.document.activeElement = null;
+  listeners.get('blur')();
+  assert.equal(editor.value, 'remote');
+  assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+  assert.ok(noticeClasses.has('hidden'));
+
+  context.document.activeElement = editor;
+  receive(undefined);
+  context.maybePrepareSession();
+  assert.equal(editor.value, 'remote');
+  assert.equal(prepared.at(-1), '');
+  assert.ok(!noticeClasses.has('hidden'));
+
+  editor.value = 'remote edited';
+  await listeners.get('input')();
+  assert.deepEqual(saved, ['local draft', 'remote edited']);
+  assert.ok(noticeClasses.has('hidden'));
+});
+
+function createPanelRunHarness(source, overrides = {}) {
   const start = source.indexOf('async function executeAgentTurn(');
   const end = source.indexOf('\n}', source.indexOf('async function saveTurnToHistory(', start)) + 2;
   const submitHelpersStart = source.indexOf('function releaseSubmit(', end);
@@ -141,7 +230,7 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
   const context = vm.createContext({
     conversationId: 'manual-session',
     threadTurns: [],
-    historyThreadId: null,
+    chatHistory: {},
     chatGeneration: 0,
     activeSubmit: null,
     bridgeClient: { endConversation: (id) => closedConversations.push(id) },
@@ -150,13 +239,16 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     DEFAULT_EXEC_SCOPE: 'default',
     execScope: 'manual',
     RISKY_HOST_RULES_KEY: 'riskyHostRules',
+    resolveConfirmRiskyActions,
     normalizeRiskyHostRules: () => [],
+    normalizeExecScope: (scope) => scope ?? 'default',
+    isCurrentBridgeSettings: () => true,
     positiveTokenBudget: noop,
     drawerVisionToggle: null,
     drawerHistoryMaskToggle: null,
     userInstructions: '',
     applyUserInstructionsToScheduled: false,
-    instructionsForRun: noop,
+    instructionsForRun,
     secretVault: createSecretVault(),
     AgentLoop: class {
       observedHosts = new Set();
@@ -171,6 +263,8 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     currentAgentLoop: null,
     runActive: false,
     preparedStandby: false,
+    bridgeSettingsDeferred: false,
+    applyBridgeSettings: noop,
     submitGate: { leave: noop },
     renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
     renderInThreadError: (message) => assert.fail(message),
@@ -188,10 +282,12 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     },
     notifyScheduledRunFinished: noop,
     notifyInteractiveRun: noop,
+    document: { visibilityState: 'visible' },
     containsSecretReference: () => false,
     boundTabId: 1,
     finishRunGif: noop,
     refreshActiveTab: noop,
+    ...overrides,
   });
   vm.runInContext(source.slice(start, end) + source.slice(submitHelpersStart, submitHelpersEnd), context);
   const run = (goal, options) => context.executeAgentTurn(
@@ -200,6 +296,12 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     { agent: {}, ...options },
     { conversationId: 'manual-session' },
   );
+  return { context, run, queries, history, closedConversations };
+}
+
+test('scheduled and MCP runs keep manual conversation and history separate', async () => {
+  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const { run, queries, history, closedConversations } = createPanelRunHarness(source);
   await run('수동 첫 질문');
   await run('예약 목표', { isScheduled: true });
   await run('MCP 목표', { mcp: true, mcpGoal: true });
@@ -244,4 +346,42 @@ test('idle and standby timers do not retain the event loop', async (t) => {
     await closeAllStandbySessions();
     resetSessionFactory();
   }
+});
+
+test('bridge/session-registry shares session, standby, and image cache state with server re-exports', async () => {
+  const registry = await import('../bridge/core/session-registry.js');
+  const server = await import('../bridge/server.js');
+  const sharedExports = [
+    'SESSION_IDLE_LIMIT_MS',
+    'STANDBY_IDLE_LIMIT_MS',
+    'armIdleClose',
+    'armRunImagesIdle',
+    'armStandbySession',
+    'askSession',
+    'claimStandbySession',
+    'closeAllSessions',
+    'closeAllStandbySessions',
+    'closeRunSession',
+    'closeSession',
+    'closeStandbySession',
+    'forgetClientRunImages',
+    'forgetRunImages',
+    'rememberRunImages',
+    'rememberSession',
+    'resetSessionFactory',
+    'runImagesFor',
+    'sessions',
+    'setSessionFactory',
+    'standbySessions',
+    'summarizeTurnMetrics',
+  ];
+  for (const name of sharedExports) {
+    assert.equal(server[name], registry[name], `server.${name} must re-export bridge/core/session-registry.js`);
+  }
+  const ws = {};
+  const image = { name: 'a.png', mimeType: 'image/png', data: 'AAAA' };
+  registry.rememberRunImages(ws, 'run-1', [image]);
+  assert.deepEqual(server.runImagesFor(ws, 'run-1'), [image]);
+  server.forgetRunImages(ws, 'run-1');
+  assert.deepEqual(registry.runImagesFor(ws, 'run-1'), []);
 });

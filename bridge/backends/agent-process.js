@@ -1,0 +1,266 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
+import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
+import { createBoundedLineReader, STREAM_LINE_LIMIT } from './cli-output-limits.js';
+
+const WINDOWS = process.platform === 'win32';
+const OUTPUT_LIMIT = 1024 * 1024;
+const STDERR_LIMIT = 4096;
+
+export const PAUSE_ABORT_REASON = new Error('Browser query paused');
+const EXIT_TIMEOUT_MS = 5_000;
+
+const PROCESS_ENV = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+  'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+]);
+const BACKEND_ENV = {
+  codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
+  claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
+};
+
+function childEnvironment(source, backend) {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => {
+    const name = WINDOWS ? key.toUpperCase() : key;
+    return PROCESS_ENV.has(name) || BACKEND_ENV[backend]?.has(name);
+  }));
+}
+
+async function waitForProcessExits(pendingExits, signal) {
+  let timer;
+  let abort;
+  try {
+    return await Promise.race([
+      Promise.all(pendingExits).then(() => true),
+      new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        abort = () => reject(signal.reason);
+        signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(() => resolve(false), EXIT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener('abort', abort);
+  }
+}
+
+function executable(file) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cliAt(name, file, env) {
+  let command = file;
+  let prefix = [];
+  if (WINDOWS && /\.(cmd|bat|ps1)$/i.test(file)) {
+    if (name !== 'codex') return null;
+    const entry = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    if (!executable(entry)) return null;
+    command = process.execPath;
+    prefix = [entry];
+  }
+  if (!executable(file)) return null;
+  return {
+    path: file,
+    env,
+    spawn(args, options = {}) {
+      return spawnCliProcess(command, prefix.length ? [...prefix, ...args] : args, {
+        stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env, ...options, shell: false,
+      });
+    },
+  };
+}
+
+export function findAgentCli(name, env = process.env) {
+  const configured = env[`${name.toUpperCase()}_PATH`]?.trim();
+  if (configured) return cliAt(name, path.resolve(configured), env);
+  const basename = WINDOWS ? `${name}.exe` : name;
+  const home = os.homedir();
+  const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
+  if (name === 'claude') dirs.push(path.join(home, '.local', 'bin'));
+  if (name === 'grok') dirs.push(path.join(home, '.grok', 'bin'), path.join(home, '.local', 'bin'));
+  for (const dir of dirs) {
+    const base = path.resolve(dir.replace(/^"(.*)"$/, '$1'));
+    const cli = cliAt(name, path.join(base, basename), env)
+      || (WINDOWS && name === 'codex' ? cliAt(name, path.join(base, 'codex.cmd'), env) : null);
+    if (cli) return cli;
+  }
+  return null;
+}
+
+export function createAgentProcessScope(cli, cwd, backend) {
+  const lifetime = new AbortController();
+  const pendingExits = new Set();
+  return {
+    signal: lifetime.signal,
+    async run(args, options) {
+      if (pendingExits.size) {
+        const exited = await waitForProcessExits(pendingExits, options?.signal);
+        if (!exited || pendingExits.size) {
+          throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
+        }
+      }
+      const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
+      return runAgentProcess(options?.cli || cli, args, {
+        ...options,
+        cwd: options?.cwd ?? cwd,
+        backend,
+        signal,
+        pendingExits,
+      });
+    },
+    async close(reason) {
+      lifetime.abort(reason);
+      if (!pendingExits.size) return;
+      if (!await waitForProcessExits(pendingExits)) throw cleanupError();
+    },
+    async waitForExits() {
+      const seen = new Set();
+      let failed = null;
+      while (true) {
+        const pending = [...pendingExits].filter((exit) => !seen.has(exit));
+        if (!pending.length) break;
+        for (const exit of pending) seen.add(exit);
+        const results = await Promise.allSettled(pending);
+        if (!failed) failed = results.find((result) => result.status === 'rejected') || null;
+      }
+      if (failed) throw failed.reason;
+    },
+  };
+}
+
+export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits, maxLineLength = STREAM_LINE_LIMIT } = {}) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const spawnedAt = Date.now();
+    const proc = cli.spawn(args, { cwd, env: childEnvironment(cli.env, backend) });
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let stdinError;
+    let pausing = false;
+    let terminating = false;
+    let termination;
+    let groupExit;
+    let rejectExit;
+    function reapGroup() {
+      if (terminating) return;
+      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS && proc.pid
+        ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        })
+        : undefined);
+      if (!cleanup) return;
+      terminating = true;
+      termination = cleanup;
+      cleanup.catch((error) => rejectExit?.(error));
+    }
+    function stop() {
+      if (terminating) return;
+      terminating = true;
+      groupExit = cliGroupCleanup.stop(proc);
+      const fallback = async () => {
+        const stopped = await killProcessTree(proc);
+        if (stopped === false) throw cleanupError();
+        if (WINDOWS && proc.pid && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
+          throw cleanupError();
+        }
+      };
+      termination = groupExit ? groupExit.finally(() => {
+        proc.stdin.destroy();
+        proc.stdout.destroy();
+        proc.stderr.destroy();
+      }) : fallback();
+      termination?.catch((error) => rejectExit?.(error));
+    }
+    const exit = pendingExits && new Promise((resolveExit, reject) => {
+      rejectExit = reject;
+      proc.once('close', () => {
+        reapGroup();
+        resolveExit(termination);
+      });
+    });
+    if (exit) {
+      pendingExits.add(exit);
+      exit.then(() => pendingExits.delete(exit), () => {});
+    }
+    function finish(error, code = null, closed = false) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      if (error) {
+        if (!closed) stop();
+        if (groupExit) termination.then(() => reject(error), reject);
+        else reject(error);
+      } else {
+        resolve({ code, stdout, stderr });
+      }
+    }
+    let timer = timeoutMs ? setTimeout(() => {
+      finish(Object.assign(new Error('CLI response timed out'), { code: 'timeout' }));
+    }, timeoutMs) : null;
+    const abort = () => {
+      if (signal.reason !== PAUSE_ABORT_REASON) {
+        finish(signal.reason instanceof Error ? signal.reason : new Error('CLI request aborted'));
+        return;
+      }
+      pausing = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(PAUSE_ABORT_REASON), EXIT_TIMEOUT_MS);
+      stop();
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    proc.on('error', finish);
+    proc.once('close', (code) => {
+      reapGroup();
+      if (pausing) {
+        Promise.resolve(termination).then(
+          () => finish(PAUSE_ABORT_REASON, code, true),
+          (error) => finish(error, code, true),
+        );
+      } else {
+        finish(code === 0 ? stdinError : null, code, true);
+      }
+    });
+    proc.stdin.on('error', (err) => { stdinError = err; });
+    proc.stderr.setEncoding('utf8').on('data', (text) => {
+      stderr = (stderr + text).slice(-STDERR_LIMIT);
+    });
+    if (onLine) {
+      const lineReader = createBoundedLineReader({
+        maxLineLength,
+        onLine(line) {
+          if (settled) return;
+          try { onLine(line, proc.stdin); } catch (err) { finish(err); }
+        },
+        onLimitExceeded() {
+          finish(Object.assign(new Error('CLI stream record exceeded the line limit'), { code: 'lineLimitExceeded' }));
+        },
+      });
+      proc.stdout.on('data', (chunk) => {
+        if (!settled) lineReader.push(chunk);
+      });
+      proc.stdout.on('end', () => {
+        if (!settled) lineReader.end();
+      });
+    } else {
+      proc.stdout.setEncoding('utf8').on('data', (text) => {
+        stdout += text;
+        if (stdout.length > OUTPUT_LIMIT) finish(new Error('CLI output exceeded the status limit'));
+      });
+    }
+    if (keepStdinOpen) proc.stdin.write(input);
+    else proc.stdin.end(input);
+  });
+}

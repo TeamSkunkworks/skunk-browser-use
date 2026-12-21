@@ -5,9 +5,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
-import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLine, formatObservationLines, frameTextBlock, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
-import { buildObservation, pageIdentities } from '../bridge/agy-client.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { customRolePagePrelude, formatObservationLine, formatObservationLines, frameTextBlock, getFrameContextScript, getSnapshotScript, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
+import { textHelpersSource } from '../extension/agent/page-tools.js';
+import { buildFindScript } from '../extension/agent/page-scripts/read.js';
+import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -417,6 +419,37 @@ async function testSignupFormListsLabeledControlsOnceOnRealChrome(client) {
     assert.ok(!rows.some((row) => row.includes(` "${value}"`)), `A field is named by its current value "${value}":\n${elements}`);
   }
   console.log(`OK Signup form elements: ${rows.length} rows, each labeled control listed once.`);
+}
+
+async function testVisibleInputInsideBoxlessWrappersOnRealChrome(client) {
+  const { evaluate, controller } = await openPage(client, `
+    <div style="display: contents"><input aria-label="Wrapped email"></div>
+    <div id="host"><input aria-label="Slotted phone"></div>
+    <div style="opacity: 0">
+      <div style="display: contents"><input aria-label="Hidden nickname"></div>
+    </div>
+    <div style="display: contents; visibility: hidden"><input aria-label="Hidden visibility"></div>
+    <div style="display: contents; content-visibility: hidden"><input aria-label="Shown contents cv"></div>
+    <div style="content-visibility: hidden"><div style="display: contents"><input aria-label="Hidden boxed cv"></div></div>
+    <div style="visibility: hidden"><input style="visibility: visible" aria-label="Shown visibility override"></div>
+    <div style="visibility: hidden"><input aria-label="Hidden boxed visibility"></div>
+    <div style="opacity: 0"><div id="hidden-shadow-host"></div></div>
+    <script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+      document.getElementById('hidden-shadow-host').attachShadow({ mode: 'open' }).innerHTML = '<div style="display: contents"><input aria-label="Hidden shadow input"></div>';
+    </script>
+  `, "Boolean(document.getElementById('host')?.shadowRoot && document.getElementById('hidden-shadow-host')?.shadowRoot)");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const elements = observedElements(snapshot);
+
+  for (const name of ['Wrapped email', 'Slotted phone', 'Shown contents cv', 'Shown visibility override']) {
+    assert.ok(elements.includes(`textbox "${name}"`), elements);
+    assert.equal((await evaluate(buildFindScript(name))).listed, true, name);
+  }
+  for (const name of ['Hidden nickname', 'Hidden visibility', 'Hidden shadow input', 'Hidden boxed cv', 'Hidden boxed visibility']) {
+    assert.ok(!elements.includes(name), elements);
+    assert.equal((await evaluate(buildFindScript(name))).ok, false, name);
+  }
 }
 
 async function testNonControlsKeepTheirTextOnRealChrome(client) {
@@ -989,6 +1022,54 @@ describe('observation masking on real Chrome', () => {
     }
   });
 
+  test('serialized snapshot, frame, role and text helpers run in the page without module scope', async () => {
+    const { evaluate } = await openPage(client, `
+      <p>Snapshot content</p>
+      <button id="action">Save</button>
+      <boundary-widget id="widget">Run custom action</boundary-widget>
+      <div style="position:fixed;left:40px;top:50px;width:60px;height:45px;overflow:hidden">
+        <iframe id="child" style="display:block;border:0;margin:5px;width:100px;height:80px" srcdoc="<p>API key: frameValue123</p>"></iframe>
+      </div>
+      <script>customElements.define('boundary-widget', class extends HTMLElement {});</script>
+    `, 'Boolean(customElements.get("boundary-widget") && document.getElementById("child").contentDocument?.body?.textContent)');
+
+    const snapshot = await evaluate(getSnapshotScript({
+      customRoleSource: 'new WeakMap([[document.getElementById("widget"), "button"]])',
+    }));
+    assert.match(snapshot.visibleText, /Snapshot content/);
+    assert.match(snapshot.visibleText, /\[frame about:srcdoc\]\nAPI key: \(filled, 13 chars\)/);
+    assert.doesNotMatch(snapshot.visibleText, /frameValue123/);
+    assert.strictEqual(snapshot.interactiveElements.find(({ id }) => id === 'widget')?.role, 'button');
+
+    const frame = await evaluate(`(${getFrameContextScript()}).call(document.getElementById('child'))`);
+    assert.deepStrictEqual(frame, {
+      x: 45, y: 55, scaleX: 1, scaleY: 1,
+      clip: { left: 45, right: 100, top: 55, bottom: 95, collapsed: false },
+    });
+
+    const gridRoles = await evaluate(`(() => {
+      ${customRolePagePrelude()}
+      const widget = document.getElementById('widget');
+      const roles = new WeakMap([[widget, 'gridcell']]);
+      const before = interactiveCustomRole(widget, roles);
+      widget.setAttribute('aria-selected', 'true');
+      return [before, interactiveCustomRole(widget, roles)];
+    })()`);
+    assert.deepStrictEqual(gridRoles, ['', 'gridcell']);
+
+    const text = await evaluate(`(() => {
+      ${textHelpersSource()}
+      const value = { nodes: document.querySelectorAll('#action'), count: 2n };
+      value.self = value;
+      return [serializePageValue(value), capText('🙂🙂', 3), capTextWithin('🙂🙂', 1)];
+    })()`);
+    assert.deepStrictEqual(text, [
+      '{"nodes":[{"tag":"button","id":"action","text":"Save"}],"count":"2","self":"[Circular]"}',
+      '🙂\n[truncated: showing 2 of 4 chars]',
+      '…',
+    ]);
+  });
+
   for (const fn of [
     testPrivateUseGlyphsOnRealChrome,
     testObservationMasksSecretsOnRealChrome,
@@ -997,6 +1078,7 @@ describe('observation masking on real Chrome', () => {
     testSplitOtpOnRealChrome,
     testPortalObservationGroupsRegionsOnRealChrome,
     testSignupFormListsLabeledControlsOnceOnRealChrome,
+    testVisibleInputInsideBoxlessWrappersOnRealChrome,
     testNonControlsKeepTheirTextOnRealChrome,
     testReadRefReadsShadowTextOnRealChrome,
     testStaticTextWithTabindexIsNotListed,

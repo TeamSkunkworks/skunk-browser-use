@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { slashQuery } from '../extension/slash-query.js';
-import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
+import { slashQuery } from '../extension/ui/slash-query.js';
+import { headerTabId } from '../extension/ui/header-tab.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
+import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { containsSecretReference } from '../extension/schedule/scheduled-runner.js';
+import { createBatchTabTracker, formatBatchRefusalReason, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from '../extension/schedule/shortcut-batch.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 function makeElement(id) {
@@ -13,6 +17,7 @@ function makeElement(id) {
   return {
     id,
     attributes,
+    dataset: {},
     setAttribute: (name, value) => attributes.set(name, value),
     getAttribute: (name) => attributes.get(name) ?? null,
     removeAttribute: (name) => attributes.delete(name),
@@ -23,6 +28,10 @@ function makeElement(id) {
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
     },
     appendChild: (child) => children.push(child),
+    append: (...nodes) => children.push(...nodes),
+    replaceChildren: (...nodes) => children.splice(0, children.length, ...nodes),
+    addEventListener(type, listener) { this[`on${type}`] = listener; },
+    focus() {},
     get firstElementChild() { return children[0]; },
     set innerHTML(value) { if (!value) children.length = 0; },
     querySelectorAll: () => children,
@@ -231,9 +240,21 @@ function submitFixture() {
   const queries = [];
   const messages = [];
   const errors = [];
+  const removed = [];
   const fixture = {
     activeSubmit: null,
+    submitQueue: [],
+    queueHeld: false,
+    queueEdit: null,
+    steering: false,
+    submitQueuePanel: makeElement(),
+    submitQueueStatus: makeElement(),
+    submitQueueList: makeElement(),
     activeBatch: null,
+    readContinuations: new Map(),
+    readContinuationGeneration: 0,
+    clearReadContinuation() {},
+    isLimitOutcome: () => false,
     currentAgentLoop: null,
     runActive: false,
     promptRevision: 0,
@@ -268,9 +289,17 @@ function submitFixture() {
     applyUserInstructionsToScheduled: false,
     threadTurns: [],
     preparedStandby: false,
-    historyThreadId: null,
+    chatHistory: {},
     mcpRuns: { cancel: () => ({ status: 'not_running' }) },
-    chrome: { tabs: { get: async (id) => ({ id }), create: async () => ({ id: 3 }) }, storage: { local: { get: async () => ({}) } } },
+    chrome: {
+      tabs: {
+        get: async (id) => ({ id }),
+        create: async () => ({ id: 3 }),
+        remove: async (id) => { removed.push(id); },
+      },
+      storage: { local: { get: async () => ({}) } },
+    },
+    containsSecretReference,
     submitGate: createSubmitGate(),
     evaluateSubmitPrerequisites,
     selectedAgent: () => ({ backend: 'agy', supportsImages: true }),
@@ -279,6 +308,7 @@ function submitFixture() {
     newConversationId: () => 'next-chat',
     t: (key) => key,
     positiveTokenBudget: () => undefined,
+    resolveConfirmRiskyActions,
     normalizeRiskyHostRules: () => [],
     normalizeExecScope: (scope) => scope ?? 'default',
     imageAttachmentsAllowed: () => true,
@@ -287,6 +317,7 @@ function submitFixture() {
     createAssistantTurn: () => ({ card: { classList: { remove() {} } } }),
     AgentLoop: class {
       observedHosts = [];
+      takeReadContinuation() {}
       start(options) {
         queries.push(options);
         return { ok: true, text: 'done' };
@@ -299,8 +330,10 @@ function submitFixture() {
       errors.push(outcome);
     },
     clearPendingImages: () => { fixture.pendingImages = []; },
+    renderSubmitControls: () => fixture.renderSubmitQueue(),
     clearComposerRetry() {},
     clearMessageArea() {},
+    attachmentHint: { textContent: '' },
     setAttachmentHint() {},
     setTurnStatus() {},
     setRunningUI() {},
@@ -312,18 +345,293 @@ function submitFixture() {
     refreshSecretVault: async () => {},
     saveTurnToHistory: async () => ({}),
     notifyInteractiveRun() {},
+    notifyScheduledRunFinished() {},
+    DEFAULT_EXEC_SCOPE: 'default',
+    document: { visibilityState: 'visible', createElement: () => makeElement() },
     finishRunGif: async () => {},
     refreshActiveTab: async () => {},
   };
   const names = [
     'handleUserSubmit', 'prepareAgentSubmit', 'validateSubmitPrerequisites', 'prepareSubmitUI',
     'executeAgentTurn', 'redactReply', 'submitStopped', 'ensureSubmitNotStopped', 'releaseSubmit',
-    'stopCurrentExecution', 'startNewChat',
-    'isCurrentBridgeSettings',
+    'stopCurrentExecution', 'startNewChat', 'runBatchShortcut',
+    'isCurrentBridgeSettings', 'submitBusy', 'canSteer', 'removeQueuedSubmit', 'renderSubmitQueue',
+    'runQueuedSubmit', 'composerDraft', 'enqueueSubmit', 'clearQueuedComposerDraft', 'steerCurrentExecution',
   ];
+  loadPanelFunctions(fixture, names);
+  return { fixture, queries, messages, errors, removed };
+}
+
+function controlledSubmit() {
+  const state = submitFixture();
+  const { fixture, queries } = state;
+  const entered = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const notes = [];
+  fixture.chrome.tabs.query = async () => [{ id: 2 }];
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    isRunning = true;
+    isPaused = false;
+    async steer(note) {
+      notes.push(note);
+      return 'accepted';
+    }
+    async start(options) {
+      queries.push(options);
+      if (queries.length === 1) {
+        entered.resolve();
+        const result = await response.promise;
+        this.isRunning = false;
+        return result;
+      }
+      this.isRunning = false;
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.stopAgentExecution = (loop) => {
+    loop.isRunning = false;
+    response.resolve({ ok: false, outcome: 'stopped', text: 'stopped' });
+  };
+  return { ...state, entered: entered.promise, response, notes };
+}
+
+test('Queue accepts distinct drafts during preparation and drains FIFO without consuming a newer draft', async () => {
+  const { fixture, queries, messages, entered, response } = controlledSubmit();
+  const tab = Promise.withResolvers();
+  fixture.chrome.tabs.get = () => tab.promise;
+  const first = fixture.handleUserSubmit();
+  assert.equal(await fixture.handleUserSubmit(), false);
+  fixture.promptInput.value = 'second';
+  fixture.pendingImages = [{ mimeType: 'image/png', data: 'queued-image' }];
+  assert.equal(await fixture.handleUserSubmit(), true);
+  assert.equal(fixture.promptInput.value, '');
+  tab.resolve({ id: 2 });
+  await entered;
+
+  fixture.promptInput.value = 'third';
+  assert.equal(await fixture.handleUserSubmit(), true);
+  fixture.promptInput.value = 'unsent draft';
+  assert.deepEqual(messages, ['first goal']);
+  response.resolve({ ok: true, text: 'done' });
+  await first;
+  await new Promise(setImmediate);
+
+  assert.deepEqual(messages, ['first goal', 'second', 'third']);
+  assert.equal(queries[1].attachments[0].data, 'queued-image');
+  assert.equal(queries[2].conversationId, queries[0].conversationId);
+  assert.equal(fixture.promptInput.value, 'unsent draft');
+  assert.equal(fixture.submitQueue.length, 0);
+});
+
+test('Queue renders and runs a text-only draft without optional fields', async () => {
+  const { fixture, queries } = submitFixture();
+  fixture.enqueueSubmit({ prompt: 'queued goal' });
+  assert.deepEqual(structuredClone(fixture.submitQueue[0].draft), {
+    prompt: 'queued goal', revision: 0, images: [], retry: null, shortcut: null, hosts: '',
+  });
+  await fixture.runQueuedSubmit(true);
+  assert.equal(queries[0].goal, 'queued goal');
+  assert.equal(fixture.promptInput.value, 'first goal');
+});
+
+for (const outcome of ['stopped', 'error']) {
+  test(`Queue holds follow-ups after ${outcome} until explicitly started`, async () => {
+    const { fixture, queries, entered, response } = controlledSubmit();
+    const first = fixture.handleUserSubmit();
+    await entered;
+    fixture.promptInput.value = 'follow-up';
+    await fixture.handleUserSubmit();
+    if (outcome === 'stopped') fixture.stopCurrentExecution();
+    else response.resolve({ ok: false, outcome, text: 'failed' });
+    await first;
+    await new Promise(setImmediate);
+
+    assert.equal(queries.length, 1);
+    assert.match(fixture.submitQueueStatus.textContent, /queue.held/);
+    await fixture.submitQueueList.firstElementChild.querySelectorAll().at(-1).onclick();
+    await new Promise(setImmediate);
+    assert.equal(queries[1].goal, 'follow-up');
+    assert.equal(fixture.submitQueue.length, 0);
+  });
+}
+
+test('starting a new chat cancels preparation and discards its queue', async () => {
+  const { fixture, queries } = controlledSubmit();
+  const tab = Promise.withResolvers();
+  fixture.chrome.tabs.get = () => tab.promise;
+  const first = fixture.handleUserSubmit();
+  fixture.promptInput.value = 'old follow-up';
+  await fixture.handleUserSubmit();
+  fixture.startNewChat();
+  tab.resolve({ id: 2 });
+  await first;
+  assert.equal(fixture.submitQueue.length, 0);
+  assert.deepEqual(queries, []);
+  fixture.AgentLoop = class {
+    observedHosts = [];
+    start(options) {
+      queries.push(options);
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.promptInput.value = 'new goal';
+  await fixture.handleUserSubmit();
+  assert.deepEqual(queries.map(({ goal, conversationId }) => [goal, conversationId]), [['new goal', 'next-chat']]);
+});
+
+test('Steer sends text without a new turn, keeps attachments intact and is unavailable while paused', async () => {
+  const { fixture, notes, messages, entered, response } = controlledSubmit();
+  const first = fixture.handleUserSubmit();
+  await entered;
+  fixture.promptInput.value = '  ';
+  assert.equal(await fixture.handleUserSubmit(), false);
+  assert.equal(await fixture.steerCurrentExecution(), false);
+
+  fixture.promptInput.value = 'live note';
+  fixture.pendingImages = [{ mimeType: 'image/png', data: 'next-image' }];
+  assert.equal(await fixture.steerCurrentExecution(), false);
+  assert.equal(fixture.pendingImages.length, 1);
+  fixture.pendingImages = [];
+  fixture.currentAgentLoop.isPaused = true;
+  assert.equal(await fixture.steerCurrentExecution(), false);
+  assert.equal(fixture.promptInput.value, 'live note');
+  fixture.currentAgentLoop.isPaused = false;
+  assert.equal(await fixture.steerCurrentExecution(), true);
+  assert.equal(fixture.promptInput.value, '');
+
+  fixture.promptInput.value = 'queued note';
+  await fixture.handleUserSubmit();
+  const steer = fixture.submitQueueList.firstElementChild.querySelectorAll().find((node) => node.textContent === 'queue.steer');
+  await steer.onclick();
+  response.resolve({ ok: true, text: 'done' });
+  await first;
+  assert.deepEqual(notes, ['live note', 'queued note']);
+  assert.deepEqual(messages, ['first goal']);
+  assert.equal(fixture.submitQueue.length, 0);
+});
+
+function loadPanelFunctions(fixture, names) {
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]);
   runInNewContext(functions.join('\n'), fixture);
-  return { fixture, queries, messages, errors };
+}
+
+for (const [kind, replayPath, resultSchema] of [
+  ['replay path', { steps: [] }, null],
+  ['result schema', null, { type: 'object', properties: { count: { type: 'number' } } }],
+]) {
+  test(`reusing the same history goal drops the shortcut ${kind} until the shortcut is selected again`, async () => {
+    const { fixture, queries } = submitFixture();
+    const goal = fixture.promptInput.value;
+    fixture.chrome.tabs.query = async () => [{ id: 1 }];
+    fixture.promptInput.setRangeText = (text) => { fixture.promptInput.value = text; };
+    fixture.collectReplayInputs = () => ({});
+    loadPanelFunctions(fixture, ['insertSlashPrompt']);
+    const reuseGoal = runInNewContext(source.match(/^  onReuseGoal: (\(goal\) => \{[\s\S]*?^  \}),$/m)[1], fixture);
+    const selectShortcut = () => fixture.insertSlashPrompt(
+      goal, { start: 0, end: fixture.promptInput.value.length }, { replayPath, resultSchema },
+    );
+
+    selectShortcut();
+    reuseGoal(goal);
+    assert.equal(await fixture.handleUserSubmit(), true);
+    assert.equal(queries[0].goal, goal);
+    assert.equal(queries[0].replayPath, undefined);
+    assert.equal(queries[0].resultSchema, null);
+
+    selectShortcut();
+    assert.equal(await fixture.handleUserSubmit(), true);
+    assert.equal(queries[1].goal, goal);
+    assert.deepEqual(queries[1].replayPath, replayPath ?? undefined);
+    assert.deepEqual(queries[1].resultSchema, resultSchema);
+  });
+}
+
+function tabPickerFixture() {
+  const { fixture, queries } = submitFixture();
+  Object.assign(fixture, {
+    selectedTargetTabId: null,
+    tabRefreshGeneration: 0,
+    tabPickerGeneration: 0,
+    tabPicker: makeElement(),
+    tabPickerList: makeElement(),
+    tabPickerStatus: makeElement(),
+    btnResetTargetTab: makeElement(),
+    tabContextPill: makeElement(),
+    contextHost: makeElement(),
+    contextIcon: makeElement(),
+    headerTabId,
+    URL,
+    icon: () => '',
+    maybePrepareSession() {},
+  });
+  fixture.document.createElement = () => makeElement();
+  loadPanelFunctions(fixture, ['showTabIcon', 'tabDomain', 'closeTabPicker', 'openTabPicker', 'refreshActiveTab']);
+  const refresh = fixture.refreshActiveTab;
+  const refreshes = [];
+  fixture.refreshActiveTab = () => {
+    const pending = refresh();
+    refreshes.push(pending);
+    return pending;
+  };
+  return { fixture, queries, refreshes };
+}
+
+for (const staleFails of [false, true]) {
+  test(`latest tab choice stays on the chip and in the submission when the earlier lookup ${staleFails ? 'fails' : 'finishes'} late`, async () => {
+    const { fixture, queries, refreshes } = tabPickerFixture();
+    const active = { id: 1, url: 'https://active.example' };
+    const a = { id: 2, title: 'A', url: 'https://a.example' };
+    const b = { id: 3, title: 'B', url: 'https://b.example' };
+    const aStarted = Promise.withResolvers();
+    const aLookup = Promise.withResolvers();
+    fixture.chrome.tabs.query = async ({ active: activeOnly }) => activeOnly ? [active] : [a, b];
+    fixture.chrome.tabs.get = async (id) => {
+      if (id === b.id) return b;
+      assert.equal(id, a.id);
+      aStarted.resolve();
+      return aLookup.promise;
+    };
+
+    await fixture.openTabPicker();
+    fixture.tabPickerList.querySelectorAll()[0].onclick();
+    await aStarted.promise;
+    await fixture.openTabPicker();
+    fixture.tabPickerList.querySelectorAll()[1].onclick();
+    await refreshes[1];
+    if (staleFails) aLookup.reject(new Error('Tab closed'));
+    else aLookup.resolve(a);
+    await refreshes[0];
+
+    assert.match(fixture.contextHost.textContent, /b\.example$/);
+    assert.match(fixture.tabContextPill.title, / · B$/);
+    assert.equal(await fixture.handleUserSubmit(), true);
+    assert.equal(queries[0].targetTabId, b.id);
+  });
+
+  test(`a closed continue picker cannot overwrite the normal picker when its query ${staleFails ? 'fails' : 'finishes'} late`, async () => {
+    const { fixture, refreshes } = tabPickerFixture();
+    const continueQuery = Promise.withResolvers();
+    const continueSelect = test.mock.fn();
+    const normalTab = { id: 3, url: 'https://b.example' };
+    fixture.chrome.tabs.query = () => continueQuery.promise;
+    fixture.chrome.tabs.get = async () => normalTab;
+
+    const pending = fixture.openTabPicker({ onSelect: continueSelect, targetTabId: 2 });
+    fixture.closeTabPicker();
+    fixture.chrome.tabs.query = async () => [normalTab];
+    await fixture.openTabPicker();
+    if (staleFails) continueQuery.reject(new Error('Query failed'));
+    else continueQuery.resolve([{ id: 2, url: 'https://a.example' }]);
+    await pending;
+
+    const buttons = fixture.tabPickerList.querySelectorAll();
+    assert.deepEqual(buttons.map((button) => button.dataset.tabId), [normalTab.id]);
+    assert.equal(fixture.tabPickerStatus.textContent, 'tabPicker.hint');
+    buttons[0].onclick();
+    await refreshes[0];
+    assert.equal(continueSelect.mock.callCount(), 0);
+    assert.match(fixture.contextHost.textContent, /b\.example$/);
+  });
 }
 
 test('new chat cancels a submit waiting for CLI readiness without clearing the new draft', async () => {
@@ -343,7 +651,7 @@ test('new chat cancels a submit waiting for CLI readiness without clearing the n
 });
 
 test('new chat cancels a submit waiting for onStarted before executing it', async () => {
-  const { fixture, queries, messages } = submitFixture();
+  const { fixture, queries, messages, removed } = submitFixture();
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   const pending = fixture.handleUserSubmit('scheduled goal', {
@@ -360,10 +668,38 @@ test('new chat cancels a submit waiting for onStarted before executing it', asyn
 
   assert.equal(await pending, false);
   assert.equal(fixture.runActive, false);
+  assert.deepEqual(removed, [3]);
   assert.equal(fixture.promptInput.value, 'next draft');
   assert.deepEqual(messages, []);
   assert.deepEqual(queries, []);
 });
+
+for (const [name, cancel, expectedRefusals] of [
+  ['batch row storage failure returns false without reporting a stop', false, []],
+  ['stopping during batch row preparation returns false and reports a stop', true, ['stopped']],
+]) {
+  test(name, async (t) => {
+    const { fixture, queries, messages } = submitFixture();
+    fixture.activeBatch = { cancelled: false };
+    const refusals = [];
+    const beforeBatchRowStart = t.mock.fn(async () => {
+      if (cancel) fixture.stopCurrentExecution();
+      return false;
+    });
+
+    const started = await fixture.handleUserSubmit('batch row goal', {
+      batchMeta: { rowIndex: 1, totalRows: 1 },
+      beforeBatchRowStart,
+      onRefused: (reason) => refusals.push(reason),
+    });
+
+    assert.equal(beforeBatchRowStart.mock.callCount(), 1);
+    assert.equal(started, false);
+    assert.deepEqual(refusals, expectedRefusals);
+    assert.deepEqual(messages, []);
+    assert.deepEqual(queries, []);
+  });
+}
 
 test('delayed submit keeps the original goal, attachment, tab and conversation without consuming the next draft', async () => {
   const { fixture, queries } = submitFixture();
@@ -405,6 +741,98 @@ test('normal side panel submits to the active tab at send time even when the hea
   assert.equal(queries[0].targetTabId, 2);
 });
 
+function batchFixture() {
+  const { fixture, queries } = submitFixture();
+  let batch;
+  Object.assign(fixture, {
+    boundTabId: 1,
+    applyBridgeSettings() {},
+    createBatchTabTracker,
+    formatBatchRefusalReason,
+    resolveRowOutcome,
+    runBatchSequentially,
+    summarizeBatchOutcome,
+    runHistoryStore: {
+      withActiveBatch: async (_id, execute) => execute(),
+      recordBatch: async (record) => {
+        batch = structuredClone(record);
+        return { id: 'batch-thread' };
+      },
+    },
+  });
+  fixture.chrome.tabs.onRemoved = { addListener() {}, removeListener() {} };
+  const rows = ['a', 'b'].map((input, i) => ({ index: i + 1, input, prompt: input }));
+  return { fixture, queries, run: async () => {
+    await fixture.runBatchShortcut({ command: '/batch' }, rows);
+    return batch;
+  } };
+}
+
+test('batch records a bridge settings change after preflight as not started and skips later rows', async () => {
+  const { fixture, queries, run } = batchFixture();
+  fixture.chrome.storage.local.get = async (keys) => ({
+    bridgePort: keys.includes('execScope') ? 8766 : 8765,
+  });
+  fixture.saveTurnToHistory = async () => assert.fail('an unstarted row must not save a run');
+
+  const batch = await run();
+
+  assert.equal(batch.outcome, 'error');
+  assert.deepEqual(batch.rows.map((row) => row.status), ['not_started', 'cancelled']);
+  assert.equal(batch.rows[0].result, 'refuse.bridgeOffline');
+  assert.equal(batch.rows[0].threadId, null);
+  assert.deepEqual(queries, []);
+});
+
+test('batch continues when a row throws after execution starts', async () => {
+  const { fixture, queries, run } = batchFixture();
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    async start(options) {
+      await options.onExecutionStarted();
+      queries.push(options.goal);
+      if (options.goal === 'a') throw new Error('run failed');
+      return { ok: true, text: 'done', executionStarted: true };
+    }
+  };
+
+  const batch = await run();
+
+  assert.deepEqual(queries, ['a', 'b']);
+  assert.equal(batch.outcome, 'error');
+  assert.deepEqual(batch.rows.map((row) => row.status), ['error', 'done']);
+  assert.equal(batch.rows[0].result, 'run failed');
+});
+
+test('batch saves a started row when the result omits the execution flag', async () => {
+  const { fixture } = submitFixture();
+  const events = [];
+  let savedThread;
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    async start(options) {
+      await options.onExecutionStarted();
+      events.push('result');
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.saveTurnToHistory = async (_turn, { prepareTurn }) => ({
+    thread: { id: 'saved-row' },
+    turnData: await prepareTurn(),
+  });
+
+  assert.equal(await fixture.handleUserSubmit('batch row', {
+    batchMeta: { index: 1 },
+    onExecutionStarted: async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      events.push('started');
+    },
+    onSaved: (thread) => { savedThread = thread; },
+  }), true);
+
+  assert.deepEqual(events, ['started', 'result']);
+  assert.equal(savedThread?.id, 'saved-row');
+});
+
 test('stop after the run card appears prevents the first model query while settings are loading', async () => {
   const { fixture, queries, messages, errors } = submitFixture();
   const settings = Promise.withResolvers();
@@ -424,3 +852,60 @@ test('stop after the run card appears prevents the first model query while setti
   assert.deepEqual(queries, []);
   assert.deepEqual(errors, ['stopped']);
 });
+
+test('stopping while the scheduled tab is being created closes only that tab without querying the model', async () => {
+  const { fixture, queries, removed } = submitFixture();
+  const creating = Promise.withResolvers();
+  const created = Promise.withResolvers();
+  fixture.chrome.tabs.create = () => {
+    creating.resolve();
+    return created.promise;
+  };
+
+  const pending = fixture.handleUserSubmit('scheduled goal', { isScheduled: true });
+  await creating.promise;
+  fixture.stopCurrentExecution();
+  created.resolve({ id: 3 });
+
+  assert.equal(await pending, false);
+  assert.deepEqual(removed, [3]);
+  assert.deepEqual(queries, []);
+});
+
+test('stopping during scheduled run settings lookup closes only the prepared tab without querying the model', async () => {
+  const { fixture, queries, errors, removed } = submitFixture();
+  const reading = Promise.withResolvers();
+  const settings = Promise.withResolvers();
+  fixture.chrome.storage.local.get = async (keys) => {
+    if (!keys.includes('confirmRiskyActions')) return {};
+    reading.resolve();
+    return settings.promise;
+  };
+
+  const pending = fixture.handleUserSubmit('scheduled goal', { isScheduled: true });
+  await reading.promise;
+  fixture.stopCurrentExecution();
+  settings.resolve({});
+
+  await pending;
+  assert.deepEqual(removed, [3]);
+  assert.deepEqual(queries, []);
+  assert.deepEqual(errors, ['stopped']);
+});
+
+for (const outcome of ['error', 'stopped']) {
+  test(`a scheduled run that already started keeps its tab on ${outcome}`, async () => {
+    const { fixture, queries, errors, removed } = submitFixture();
+    fixture.AgentLoop = class extends fixture.AgentLoop {
+      async start(options) {
+        super.start(options);
+        return { ok: false, outcome, text: outcome, executionStarted: true };
+      }
+    };
+
+    assert.equal(await fixture.handleUserSubmit('scheduled goal', { isScheduled: true }), true);
+    assert.equal(queries[0].targetTabId, 3);
+    assert.deepEqual(errors, [outcome]);
+    assert.deepEqual(removed, []);
+  });
+}

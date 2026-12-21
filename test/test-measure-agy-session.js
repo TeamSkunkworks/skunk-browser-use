@@ -2,41 +2,49 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { processTree } from '../scripts/measure-agy-session.js';
 
 const script = fileURLToPath(new URL('../scripts/measure-agy-session.js', import.meta.url));
 
-for (const option of ['--timeout-ms', '--settle-ms']) {
-  for (const value of ['abc', 'NaN', 'Infinity', '-Infinity', '-1', '1e309', '', ' ', '2147483648', '3000000000', '1e308']) {
-    test(`${option} rejects ${value} before starting a session`, () => {
-      const result = spawnSync(process.execPath, [script, option, value], {
-        encoding: 'utf8',
-        timeout: 3000,
-      });
-      assert.ifError(result.error);
-      assert.equal(result.signal, null);
-      assert.equal(result.status, 1);
-      assert.equal(result.stdout, '');
-      assert.match(result.stderr, /invalid option:/);
-      assert.ok(result.stderr.includes(option));
+function runNode(args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, args, { encoding: 'utf8', ...options }, (err, stdout, stderr) => {
+      const timedOut = Boolean(err?.killed);
+      const status = err ? (typeof err.code === 'number' ? err.code : null) : 0;
+      const signal = err?.signal ?? null;
+      const error = err && (timedOut || (typeof err.code !== 'number' && !signal)) ? err : undefined;
+      resolve({ error, status, signal, stdout, stderr });
     });
-  }
-  for (const value of ['0', '0.5', '2147483647']) {
-    test(`${option} accepts ${value} and continues parsing`, () => {
-      const result = spawnSync(process.execPath, [script, option, value, '--invalid', 'value'], {
-        encoding: 'utf8',
-        timeout: 3000,
-      });
-      assert.ifError(result.error);
-      assert.equal(result.status, 1);
-      assert.equal(result.stdout, '');
-      assert.match(result.stderr, /unknown option: --invalid/);
-    });
-  }
+  });
 }
+
+describe('measure-agy-session CLI options', { concurrency: 3 }, () => {
+  for (const option of ['--timeout-ms', '--settle-ms']) {
+    for (const value of ['abc', 'NaN', 'Infinity', '-Infinity', '-1', '1e309', '', ' ', '2147483648', '3000000000', '1e308']) {
+      test(`${option} rejects ${value} before starting a session`, async () => {
+        const result = await runNode([script, option, value], { timeout: 5000 });
+        assert.ifError(result.error);
+        assert.equal(result.signal, null);
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, '');
+        assert.match(result.stderr, /invalid option:/);
+        assert.ok(result.stderr.includes(option));
+      });
+    }
+    for (const value of ['0', '0.5', '2147483647']) {
+      test(`${option} accepts ${value} and continues parsing`, async () => {
+        const result = await runNode([script, option, value, '--invalid', 'value'], { timeout: 5000 });
+        assert.ifError(result.error);
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, '');
+        assert.match(result.stderr, /unknown option: --invalid/);
+      });
+    }
+  }
+});
 
 test('processTree returns null when powershell fails or stdout is not JSON', () => {
   const options = { platform: 'win32' };
@@ -103,8 +111,7 @@ function runMeasure(agyPath, { settleMs, exitMs, timeoutMs = 5000 }) {
   const env = { ...process.env, AGY_PATH: agyPath };
   if (exitMs == null) delete env.MOCK_AGY_EXIT_MS;
   else env.MOCK_AGY_EXIT_MS = String(exitMs);
-  return spawnSync(process.execPath, [script, '--settle-ms', String(settleMs), '--timeout-ms', String(timeoutMs)], {
-    encoding: 'utf8',
+  return runNode([script, '--settle-ms', String(settleMs), '--timeout-ms', String(timeoutMs)], {
     timeout: 20000,
     env,
   });
@@ -117,36 +124,38 @@ function reportOf(result) {
   return JSON.parse(result.stdout);
 }
 
-test('prints measured values when agy exits during settle', { timeout: 20000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-agy-'));
-  try {
-    const report = reportOf(runMeasure(writeMockAgy(dir), { settleMs: 1000, exitMs: 200 }));
-    assert.equal(report.label, 'run');
-    assert.equal(report.agyVersion, 'mock-agy 0.0.0');
-    assert.equal(typeof report.initMs, 'number');
-    assert.ok(report.initMs >= 0);
-    assert.equal(report.tools, 2);
-    assert.equal(report.processes, null);
-    assert.equal(report.settleMs, 1000);
-    assert.equal(report.note, 'agy가 대기 중 종료됨');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('prints a process tree without an exit note when agy stays up', { timeout: 20000 }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-agy-'));
-  try {
-    const report = reportOf(runMeasure(writeMockAgy(dir), { settleMs: 0 }));
-    assert.equal(report.tools, 2);
-    assert.equal(report.note, undefined);
-    if (process.platform === 'win32') {
-      assert.equal(typeof report.processes?.count, 'number');
-      assert.ok(report.processes.count >= 1);
-    } else {
+describe('measure-agy-session mock agy runs', { concurrency: 2 }, () => {
+  test('prints measured values when agy exits during settle', { timeout: 20000 }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-agy-'));
+    try {
+      const report = reportOf(await runMeasure(writeMockAgy(dir), { settleMs: 1000, exitMs: 200 }));
+      assert.equal(report.label, 'run');
+      assert.equal(report.agyVersion, 'mock-agy 0.0.0');
+      assert.equal(typeof report.initMs, 'number');
+      assert.ok(report.initMs >= 0);
+      assert.equal(report.tools, 2);
       assert.equal(report.processes, null);
+      assert.equal(report.settleMs, 1000);
+      assert.equal(report.note, 'agy가 대기 중 종료됨');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  });
+
+  test('prints a process tree without an exit note when agy stays up', { timeout: 20000 }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-agy-'));
+    try {
+      const report = reportOf(await runMeasure(writeMockAgy(dir), { settleMs: 0 }));
+      assert.equal(report.tools, 2);
+      assert.equal(report.note, undefined);
+      if (process.platform === 'win32') {
+        assert.equal(typeof report.processes?.count, 'number');
+        assert.ok(report.processes.count >= 1);
+      } else {
+        assert.equal(report.processes, null);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

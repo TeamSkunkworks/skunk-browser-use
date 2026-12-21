@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgentLoop, describeRunResult } from '../extension/agent/agent-loop.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { setLocale } from '../extension/i18n.js';
-import { formatHistoryThread } from '../extension/mcp-panel.js';
-import { buildTurnRecord } from '../extension/run-history.js';
-import { saveScheduledRunResult } from '../extension/scheduled-runner.js';
+import { AgentLoop, describeRunResult } from '../extension/agent/loop/agent-loop.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { setLocale } from '../extension/shared/i18n.js';
+import { formatHistoryThread } from '../extension/mcp/mcp-panel.js';
+import { buildTurnRecord } from '../extension/history/run-history.js';
+import { saveScheduledRunResult } from '../extension/schedule/scheduled-runner.js';
 
 const SCHEMA = { fields: { title: { type: 'string', required: true } } };
 const fakeCdp = {

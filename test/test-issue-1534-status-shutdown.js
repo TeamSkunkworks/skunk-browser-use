@@ -1,16 +1,42 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
-import test from 'node:test';
+import test, { after, before, describe } from 'node:test';
 
-import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/agent-backends.js';
-import { createAgentProcessScope } from '../bridge/agent-process.js';
-import { cliGroupCleanup } from '../bridge/cli-process-group.js';
+import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/backends/agent-backends.js';
+import { createAgentProcessScope } from '../bridge/backends/agent-process.js';
+import { cliGroupCleanup } from '../bridge/backends/cli-process-group.js';
+import { acquireWindowsPsLock } from './test-helpers.js';
+
+let releaseWindowsPsLock = () => {};
+before(async () => {
+  releaseWindowsPsLock = await acquireWindowsPsLock();
+});
+after(() => {
+  releaseWindowsPsLock();
+});
+
+function runNodeScript(script, options = {}) {
+  return new Promise((resolve) => {
+    const env = {
+      ...process.env,
+      AGY_BRIDGE_TOKEN: process.env.AGY_BRIDGE_TOKEN || `agy-test-token-${process.pid}`,
+      ...options.env,
+    };
+    execFile(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', ...options, env }, (err, stdout, stderr) => {
+      const timedOut = Boolean(err?.killed);
+      const status = err ? (typeof err.code === 'number' ? err.code : null) : 0;
+      const signal = err?.signal ?? null;
+      const error = err && (timedOut || (typeof err.code !== 'number' && !signal)) ? err : undefined;
+      resolve({ error, status, signal, stdout, stderr });
+    });
+  });
+}
 
 function isPidAlive(pid) {
   try {
@@ -94,44 +120,6 @@ test('closeAgentStatusChecks cancels in-flight status diagnostics and blocks new
   });
 });
 
-test('shutdownBridge exits with non-zero code when diagnostic cleanup fails', async () => {
-  const script = `
-    import { EventEmitter } from 'node:events';
-    import { PassThrough } from 'node:stream';
-    import { getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
-    import { claudeBackend } from ${JSON.stringify(new URL('../bridge/claude-backend.js', import.meta.url).href)};
-    import { cliGroupCleanup } from ${JSON.stringify(new URL('../bridge/cli-process-group.js', import.meta.url).href)};
-    import { shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
-
-    cliGroupCleanup.stop = () => Promise.reject(new Error('diagnostic cleanup failed'));
-    claudeBackend.checkStatus = async ({ run }) => {
-      const cli = {
-        env: {},
-        spawn() {
-          const proc = new EventEmitter();
-          proc.stdin = new PassThrough();
-          proc.stdout = new PassThrough();
-          proc.stderr = new PassThrough();
-          proc.kill = () => true;
-          queueMicrotask(() => proc.emit('close', 0, null));
-          return proc;
-        },
-      };
-      await run(['--version'], { cli });
-      return { installed: true, loggedIn: true };
-    };
-    await getAgentStatus('claude', { force: true });
-    shutdownBridge();
-  `;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  assert.ifError(child.error);
-  assert.equal(child.status, 1, child.stderr);
-  assert.match(child.stderr, /diagnostic cleanup failed/);
-});
-
 test('createAgentProcessScope.waitForExits rejects without looping when cleanup fails', async () => {
   const originalStop = cliGroupCleanup.stop;
   const cleanupFailure = new Error('group cleanup failed');
@@ -158,31 +146,286 @@ test('createAgentProcessScope.waitForExits rejects without looping when cleanup 
   }
 });
 
+describe('status shutdown subprocess checks', { concurrency: process.platform === 'win32' ? 1 : 3 }, () => {
+test('shutdownBridge exits with non-zero code when diagnostic cleanup fails', async () => {
+  const script = `
+    import { EventEmitter } from 'node:events';
+    import { PassThrough } from 'node:stream';
+    import { getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
+    import { claudeBackend } from ${JSON.stringify(new URL('../bridge/backends/claude-backend.js', import.meta.url).href)};
+    import { cliGroupCleanup } from ${JSON.stringify(new URL('../bridge/backends/cli-process-group.js', import.meta.url).href)};
+    import { shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
+
+    cliGroupCleanup.stop = () => Promise.reject(new Error('diagnostic cleanup failed'));
+    claudeBackend.checkStatus = async ({ run }) => {
+      const cli = {
+        env: {},
+        spawn() {
+          const proc = new EventEmitter();
+          proc.stdin = new PassThrough();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => proc.emit('close', 0, null));
+          return proc;
+        },
+      };
+      await run(['--version'], { cli });
+      return { installed: true, loggedIn: true };
+    };
+    await getAgentStatus('claude', { force: true });
+    shutdownBridge();
+  `;
+  const child = await runNodeScript(script, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /diagnostic cleanup failed/);
+});
+
 test('shutdownBridge waits for all sessions and exits non-zero when session close fails', async () => {
   const script = `
     import { sessions, shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
 
-    let secondClosed = false;
     sessions.set({}, {
       close: () => Promise.reject(new Error('session cleanup failed')),
     });
     sessions.set({}, {
       close: async () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
-        secondClosed = true;
         console.log('SECOND_SESSION_CLOSED');
       },
     });
     shutdownBridge();
   `;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+  const child = await runNodeScript(script, { timeout: 5000 });
   assert.ifError(child.error);
   assert.equal(child.status, 1, child.stderr);
   assert.match(child.stdout, /SECOND_SESSION_CLOSED/);
   assert.match(child.stderr, /session cleanup failed/);
+});
+
+test('shutdownBridge drains delayed support log writes before exiting', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-shutdown-'));
+  const file = path.join(dir, 'dev.jsonl');
+  try {
+    const child = await runNodeScript(`
+      import fs from 'node:fs';
+      import { shutdownBridge, startBridge } from './bridge/server.js';
+      import { devLog } from './bridge/core/dev-log.js';
+
+      const file = ${JSON.stringify(file)};
+      const append = fs.promises.appendFile;
+      const started = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      fs.promises.appendFile = async (...args) => {
+        started.resolve();
+        await release.promise;
+        return append(...args);
+      };
+      const { server } = await startBridge(0);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+      for (const step of [1, 2]) devLog({ kind: 'action', step, toConsole: false }, '', undefined, env);
+      await started.promise;
+      server.once('close', () => setImmediate(release.resolve));
+      void shutdownBridge();
+    `, { timeout: 5000 });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    const steps = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line).step);
+    assert.deepEqual(steps, [1, 2]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('shutdownBridge closes idle HTTP keep-alive connections before the deadline', async () => {
+  const child = await runNodeScript(`
+    import { once } from 'node:events';
+    import { Agent, get } from 'node:http';
+    import { Server } from 'node:net';
+    import { shutdownBridge, startBridge } from './bridge/server.js';
+
+    const { server, port } = await startBridge(0);
+    server.keepAliveTimeout = 60000;
+    server.close = Server.prototype.close;
+    const agent = new Agent({ keepAlive: true });
+    const idle = once(agent, 'free');
+    get({ hostname: '127.0.0.1', port, path: '/health', agent }, (res) => res.resume());
+    await idle;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
+const connectShutdownClient = `
+  import assert from 'node:assert/strict';
+  import { once } from 'node:events';
+  import { WebSocket } from 'ws';
+  import { sessions, setSessionFactory, shutdownBridge, startBridge, wss } from './bridge/server.js';
+  import { wsAuth } from './test/test-helpers.js';
+
+  const { server, port, token } = await startBridge(0);
+  const connected = once(wss, 'connection');
+  const client = new WebSocket('ws://127.0.0.1:' + port, wsAuth(token));
+  const closed = once(client, 'close');
+  await once(client, 'open');
+  const [peer] = await connected;
+  const query = (runId) => ({ type: 'query_action', id: runId, runId, backend: 'agy', scope: 'full', step: 1 });
+  const send = (message) => client.send(JSON.stringify(message));
+  const receive = (message) => peer.emit('message', Buffer.from(JSON.stringify(message)));
+`;
+
+test('shutdown blocks model starts while a previous session is closing and rejects a late MCP body', async () => {
+  const child = await runNodeScript(`${connectShutdownClient}
+    const { request } = await import('node:http');
+    let releaseClose;
+    const closing = new Promise((resolve) => { releaseClose = resolve; });
+    let markClosing;
+    const beganClosing = new Promise((resolve) => { markClosing = resolve; });
+    sessions.set(peer, {
+      runId: 'old',
+      close: async () => {
+        markClosing();
+        await closing;
+        console.log('PREVIOUS_SESSION_CLOSED');
+      },
+    });
+
+    let newSessions = 0;
+    setSessionFactory(() => {
+      newSessions++;
+      throw new Error('Unexpected session start');
+    });
+    send(query('replacement'));
+    await beganClosing;
+
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const parsed = once(server, 'request');
+    const http = request({
+      hostname: '127.0.0.1', port, path: '/mcp', method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Length': Buffer.byteLength(body) },
+    });
+    const response = once(http, 'response');
+    http.write(body.slice(0, 1));
+    await parsed;
+    process.on('exit', () => assert.equal(newSessions, 0));
+
+    void shutdownBridge();
+    receive(query('late'));
+    http.end(body.slice(1));
+    const [res] = await response;
+    res.resume();
+    assert.equal(res.statusCode, 503);
+    assert.equal((await closed)[0], 1001);
+    releaseClose();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /PREVIOUS_SESSION_CLOSED/);
+});
+
+test('shutdown exits with code 1 when a running local shell cannot be cleaned up', async () => {
+  const child = await runNodeScript(`${connectShutdownClient}
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { PassThrough } from 'node:stream';
+
+    setSessionFactory(() => ({
+      start: async () => {},
+      ask: async () => ({ action: { action: 'navigate' } }),
+      close: async () => {},
+    }));
+    const reply = once(client, 'message');
+    send(query('local'));
+    assert.equal(JSON.parse((await reply)[0]).success, true);
+
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    let markSpawned;
+    const spawned = new Promise((resolve) => { markSpawned = resolve; });
+    const pid = 4242;
+    childProcess.spawn = () => {
+      const shell = new PassThrough();
+      shell.pid = pid;
+      shell.stdout = new PassThrough();
+      shell.stderr = new PassThrough();
+      markSpawned();
+      return shell;
+    };
+    syncBuiltinESMExports();
+    const kill = process.kill;
+    process.kill = (target, signal) => {
+      if (target === -pid) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      return kill(target, signal);
+    };
+    send({
+      type: 'local_action', id: 'active', runId: 'local', scope: 'full',
+      action: { action: 'shell', command: 'sleep 30' },
+    });
+    await spawned;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /Local shell cleanup was not confirmed/);
+});
+
+test('shutdown waits for a running local shell and never starts queued or late shells', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1799-'));
+  const running = path.join(dir, 'running');
+  const unexpected = path.join(dir, 'unexpected');
+  const worker = path.join(dir, 'worker.cjs');
+  fs.writeFileSync(worker, `
+    require('node:fs').writeFileSync(process.argv[2], String(process.pid));
+    if (process.argv[3]) setInterval(() => {}, 1000);
+  `);
+  try {
+    const child = await runNodeScript(`${connectShutdownClient}
+      import fs from 'node:fs';
+      setSessionFactory(() => ({
+        start: async () => {},
+        ask: async () => ({ action: { action: 'navigate' } }),
+        close: async () => {},
+      }));
+      const reply = once(client, 'message');
+      send(query('local'));
+      assert.equal(JSON.parse((await reply)[0]).success, true);
+
+      const shell = (id, marker, keepRunning = false) => ({
+        type: 'local_action', id, runId: 'local', scope: 'full',
+        action: { action: 'shell', command: process.platform === 'win32'
+          ? '& ' + [process.execPath, ${JSON.stringify(worker)}, marker].map((arg) => "'" + arg.replaceAll("'", "''") + "'").join(' ') + (keepRunning ? ' wait' : '')
+          : 'exec ' + [process.execPath, ${JSON.stringify(worker)}, marker].map((arg) => "'" + arg.replaceAll("'", "'\\\\''") + "'").join(' ') + (keepRunning ? ' wait' : '') },
+      });
+      const marker = ${JSON.stringify(running)};
+      const blocked = ${JSON.stringify(unexpected)};
+      send(shell('active', marker, true));
+      while (!fs.existsSync(marker) || !fs.readFileSync(marker, 'utf8')) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      process.on('exit', () => {
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+        assert.equal(fs.existsSync(blocked), false);
+      });
+      receive(shell('queued', blocked));
+      void shutdownBridge();
+      receive(shell('late', blocked));
+      assert.equal((await closed)[0], 1001);
+      console.log('LOCAL_CLIENT_CLOSED');
+    `, { timeout: 12000 });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(child.stdout, /LOCAL_CLIENT_CLOSED/);
+  } finally {
+    if (fs.existsSync(running)) {
+      const pid = Number(fs.readFileSync(running, 'utf8'));
+      if (pid > 0) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('closeAgentStatusChecks waits for in-flight grok transport cleanup', { skip: process.platform === 'win32' }, async () => {
@@ -209,7 +452,7 @@ test('closeAgentStatusChecks waits for in-flight grok transport cleanup', { skip
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -240,10 +483,9 @@ test('closeAgentStatusChecks waits for in-flight grok transport cleanup', { skip
       assert.equal(isPidAlive(pids.parentPid), false);
       assert.equal(isPidAlive(pids.childPid), false);
     `;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
+    const child = await runNodeScript(script, {
       timeout: 10000,
-      env: { ...process.env, GROK_PATH: cliPath },
+      env: { GROK_PATH: cliPath },
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
@@ -288,7 +530,7 @@ test('closeAgentStatusChecks waits for process group cleanup of later sequential
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -306,10 +548,9 @@ test('closeAgentStatusChecks waits for process group cleanup of later sequential
       await closeAgentStatusChecks();
       assert.equal(isPidAlive(childPid), false);
     `;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
+    const child = await runNodeScript(script, {
       timeout: 10000,
-      env: { ...process.env, CLAUDE_PATH: cliPath, PATH: `${dir}${path.delimiter}${process.env.PATH || ''}` },
+      env: { CLAUDE_PATH: cliPath, PATH: `${dir}${path.delimiter}${process.env.PATH || ''}` },
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
@@ -334,7 +575,7 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -364,10 +605,9 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
       await closeAgentStatusChecks();
       assert.equal(isPidAlive(childPid), false);
     `;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
-      timeout: 10000,
-      env: { ...process.env, AGY_PATH: process.execPath, NODE_OPTIONS: '' },
+    const child = await runNodeScript(script, {
+      timeout: 15000,
+      env: { AGY_PATH: process.execPath, NODE_OPTIONS: '' },
     });
     assert.equal(child.error, undefined, `${child.stdout}\n${child.stderr}`);
     assert.equal(child.status, 0, child.stderr);
@@ -406,7 +646,7 @@ test('closeAgentStatusChecks cancels in-flight agy status diagnostic and waits f
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -437,10 +677,9 @@ test('closeAgentStatusChecks cancels in-flight agy status diagnostic and waits f
       assert.equal(isPidAlive(pids.parentPid), false);
       assert.equal(isPidAlive(pids.childPid), false);
     `;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
-      timeout: 10000,
-      env: { ...process.env, AGY_PATH: cliPath },
+    const child = await runNodeScript(script, {
+      timeout: 15000,
+      env: { AGY_PATH: cliPath },
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
@@ -452,9 +691,9 @@ test('closeAgentStatusChecks cancels in-flight agy status diagnostic and waits f
 test('closeAgentStatusChecks preserves pre-shutdown cleanup failure and enforces shutdown deadline', async () => {
   const preShutdownScript = `
     import assert from 'node:assert/strict';
-    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
-    import { grokBackend } from ${JSON.stringify(new URL('../bridge/grok-backend.js', import.meta.url).href)};
-    import { cleanupError } from ${JSON.stringify(new URL('../bridge/cli-process-group.js', import.meta.url).href)};
+    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
+    import { grokBackend } from ${JSON.stringify(new URL('../bridge/backends/grok-backend.js', import.meta.url).href)};
+    import { cleanupError } from ${JSON.stringify(new URL('../bridge/backends/cli-process-group.js', import.meta.url).href)};
 
     grokBackend.checkStatus = async () => {
       throw cleanupError(new Error('grok cleanup failed before shutdown'));
@@ -463,26 +702,21 @@ test('closeAgentStatusChecks preserves pre-shutdown cleanup failure and enforces
     assert.equal(status.loggedIn, false);
     await assert.rejects(() => closeAgentStatusChecks(), { code: 'cliCleanupFailed' });
   `;
-  const preShutdownChild = spawnSync(process.execPath, ['--input-type=module', '-e', preShutdownScript], {
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  assert.ifError(preShutdownChild.error);
-  assert.equal(preShutdownChild.status, 0, preShutdownChild.stderr);
-
   const deadlineScript = `
     import assert from 'node:assert/strict';
-    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
-    import { grokBackend } from ${JSON.stringify(new URL('../bridge/grok-backend.js', import.meta.url).href)};
+    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
+    import { grokBackend } from ${JSON.stringify(new URL('../bridge/backends/grok-backend.js', import.meta.url).href)};
 
     grokBackend.checkStatus = () => new Promise(() => {});
     void getAgentStatus('grok', { force: true });
     await assert.rejects(() => closeAgentStatusChecks({ timeoutMs: 80 }), { code: 'cliCleanupFailed' });
   `;
-  const deadlineChild = spawnSync(process.execPath, ['--input-type=module', '-e', deadlineScript], {
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+  const [preShutdownChild, deadlineChild] = await Promise.all([
+    runNodeScript(preShutdownScript, { timeout: 5000 }),
+    runNodeScript(deadlineScript, { timeout: 5000 }),
+  ]);
+  assert.ifError(preShutdownChild.error);
+  assert.equal(preShutdownChild.status, 0, preShutdownChild.stderr);
   assert.ifError(deadlineChild.error);
   assert.equal(deadlineChild.status, 0, deadlineChild.stderr);
 });
@@ -505,7 +739,7 @@ test('closeAgentStatusChecks kills orphaned Claude status children on Windows', 
       import { spawn } from 'node:child_process';
       import fs from 'node:fs';
       import os from 'node:os';
-      import { createAgentProcessScope } from ${JSON.stringify(new URL('../bridge/agent-process.js', import.meta.url).href)};
+      import { createAgentProcessScope } from ${JSON.stringify(new URL('../bridge/backends/agent-process.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -527,10 +761,9 @@ test('closeAgentStatusChecks kills orphaned Claude status children on Windows', 
       await scope.close();
       assert.equal(isPidAlive(childPid), false);
     `;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
+    const child = await runNodeScript(script, {
       timeout: 15000,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: { NODE_OPTIONS: '' },
     });
     assert.equal(child.error, undefined, `${child.stdout}\n${child.stderr}`);
     assert.equal(child.status, 0, child.stderr);
@@ -557,8 +790,8 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
     'setInterval(() => {}, 1000);',
   ].join('\n'));
 
-  const agyClientUrl = new URL('../bridge/agy-client.js', import.meta.url).href;
-  const agentProcessUrl = new URL('../bridge/agent-process.js', import.meta.url).href;
+  const agyClientUrl = new URL('../bridge/backends/agy-client.js', import.meta.url).href;
+  const agentProcessUrl = new URL('../bridge/backends/agent-process.js', import.meta.url).href;
 
   try {
     const falseResultScript = `
@@ -600,10 +833,9 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
       await assert.rejects(() => scope.close(), { code: 'cliCleanupFailed' });
       await runRejection;
     `;
-    const falseResultChild = spawnSync(process.execPath, ['--input-type=module', '-e', falseResultScript], {
-      encoding: 'utf8',
+    const falseResultChild = await runNodeScript(falseResultScript, {
       timeout: 10000,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: { NODE_OPTIONS: '' },
     });
     assert.equal(falseResultChild.error, undefined, `${falseResultChild.stdout}\n${falseResultChild.stderr}`);
     assert.equal(falseResultChild.status, 0, falseResultChild.stderr);
@@ -669,10 +901,9 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
       await runRejection;
       assert.equal(isPidAlive(childPid), false);
     `;
-    const parentOnlyChild = spawnSync(process.execPath, ['--input-type=module', '-e', parentOnlyScript], {
-      encoding: 'utf8',
+    const parentOnlyChild = await runNodeScript(parentOnlyScript, {
       timeout: 15000,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: { NODE_OPTIONS: '' },
     });
     assert.equal(parentOnlyChild.error, undefined, `${parentOnlyChild.stdout}\n${parentOnlyChild.stderr}`);
     assert.equal(parentOnlyChild.status, 0, parentOnlyChild.stderr);
@@ -685,4 +916,5 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
 });

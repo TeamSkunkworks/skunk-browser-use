@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CliSession } from '../bridge/agent-backends.js';
-import { addUsage } from '../bridge/agy-session.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { addUsage } from '../bridge/backends/agy-session.js';
 import { applyBridgeMetrics, createStepMetric, metricsTableRows, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
-import { formatRunResult } from '../extension/mcp-panel.js';
+import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 import { isolateTempDir } from './test-helpers.js';
 
 const firstAttempt = {
