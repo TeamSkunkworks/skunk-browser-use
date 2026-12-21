@@ -955,7 +955,9 @@ export class AgentLoop {
 
   runMetrics() {
     const durationMs = this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0);
-    return summarizeRunMetrics(this.stepMetrics, durationMs);
+    const totals = summarizeRunMetrics(this.stepMetrics, durationMs);
+    totals.retries += this.retries ?? 0;
+    return totals;
   }
 
   syncFinalMetrics() {
@@ -1044,6 +1046,7 @@ export class AgentLoop {
     if (!response?.attachmentsMissing || forceAttachments || !usesAttachments) {
       return response;
     }
+    this.retries = (this.retries ?? 0) + 1;
     return this.queryBridgeAction(params, options, { forceAttachments: true });
   }
 
@@ -1214,6 +1217,7 @@ export class AgentLoop {
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.modelFrames = 0;
+    this.retries = 0;
     this.stepMetrics = [];
     this.stepMetric = null;
     this.restoredStepMetric = null;
@@ -1408,6 +1412,7 @@ export class AgentLoop {
             this.assertRunTimeRemaining();
             if (this.isStopped || first?.isCommandTimeout || first?.isDeadlineExceeded || pageControlFailureReason(observationUrl, first) !== PAGE_UNREADABLE) throw first;
             console.debug('snapshot failed, retrying once:', first?.message || first);
+            this.retries = (this.retries ?? 0) + 1;
             snapshot = await this.observePage();
           }
           this.observeFailures = { key: '', count: 0 };
@@ -2569,7 +2574,9 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
-    const query = this.trackQueryAbort(queryAbortController.signal);
+    const query = this.trackQueryAbort(queryAbortController.signal, () => {
+      this.retries = (this.retries ?? 0) + 1;
+    });
     const queryPromise = this.queryBridgeAction(
       this.secretVault.redact({
         ...this.actionQueryContext(snapshot),

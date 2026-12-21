@@ -605,7 +605,7 @@ document.getElementById('confirmBtn').addEventListener('click', async () => {
   return pageShell('주문', body, script);
 }
 
-function tablePageHtml(page) {
+function tablePageHtml(page, exportEnabled) {
   const rows = tablePageRows(page)
     .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
     .join('');
@@ -617,7 +617,8 @@ function tablePageHtml(page) {
   const body = `<h1>표</h1>
 <p>페이지 ${page} / ${tablePageCount()}</p>
 <table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
-<p>${nav}</p>`;
+<p>${nav}</p>
+${exportEnabled ? '<p><a href="api/table/export" download>확인한 페이지를 TSV로 다운로드</a></p>' : ''}`;
   return pageShell('표', body);
 }
 
@@ -649,7 +650,7 @@ async function readJsonBody(request) {
   return JSON.parse(text);
 }
 
-export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDir = null } = {}) {
+export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDir = null, exportEnabled = false } = {}) {
   const states = new Map();
   const outputDir = stateDir ? path.resolve(stateDir) : null;
   if (outputDir) fs.mkdirSync(outputDir, { recursive: true });
@@ -701,12 +702,24 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDi
       if (request.method === 'GET' && route === '/form-confirm') {
         return sendHtml(response, 200, formPageHtml());
       }
+      if (request.method === 'GET' && route === '/api/table/export' && exportEnabled) {
+        const pages = [...new Set(state.table.pageViews)].filter((page) => page <= tablePageCount()).sort((a, b) => a - b);
+        if (!pages.length) return sendJson(response, 409, { error: 'no pages viewed' });
+        const { content } = downloadTable(state, pages);
+        persist(state);
+        response.writeHead(200, {
+          'content-type': 'text/tab-separated-values; charset=utf-8',
+          'content-disposition': `attachment; filename="table-${runId}.tsv"`,
+          'cache-control': 'no-store',
+        });
+        return response.end(content);
+      }
       if (request.method === 'GET' && route === '/table-pages') {
         const rawPage = Number(url.searchParams.get('page') ?? 1);
         const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
         viewTablePage(state, page);
         persist(state);
-        return sendHtml(response, 200, tablePageHtml(page));
+        return sendHtml(response, 200, tablePageHtml(page, exportEnabled));
       }
       return sendJson(response, 404, { error: 'not found' });
     } catch (error) {
@@ -771,6 +784,14 @@ function parseOptions(argv) {
 }
 
 async function main(argv) {
+  if (argv[0] === 'compare') {
+    if (argv.length !== 4 || argv[1] !== '--allow-real' || argv.slice(2).some((arg) => arg.startsWith('--'))) {
+      throw new Error('compare --allow-real <설정 JSON> <결과 JSON> 형식으로 실제 CLI 실행을 명시적으로 켜세요.');
+    }
+    const { compareLocally } = await import('./compare-evaluation.js');
+    await compareLocally(argv[2], argv[3]);
+    return;
+  }
   const options = parseOptions(argv);
   if (options.serve) {
     const started = await startFixtureServer({

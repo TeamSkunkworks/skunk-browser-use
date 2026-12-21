@@ -105,7 +105,7 @@ export function createSidepanelMcp({
       },
       onComplete: (reply) => {
         mcpRuns.complete(run, reply.ok);
-        outcome = { ok: true, result: formatRunResult(reply) };
+        outcome = { ok: true, result: { ...formatRunResult(reply), runId: run.runId } };
       },
     });
     return outcome || { ok: false, error: started ? t('run.failed') : t('run.startFailed') };

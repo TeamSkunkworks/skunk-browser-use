@@ -368,17 +368,38 @@ npm run eval:tasks        # 로컬 평가 과제 실행
 `eval:tasks`는 브라우저 최종 상태로 작업 완수율을
 비교하며, 실제 CLI로 평가할 때만 모델 호출이 필요합니다.
 
-실제 CLI를 평가하려면 먼저 `npm run eval:tasks -- --serve --state-dir eval-evidence`로 로컬 서버를 띄웁니다.
-모델을 **실행할 때마다** 아래 요청으로 새 `runId`와 `runPath`를 받으세요. 같은 과제를 비교할 때도 이전 URL을 다시 열지 않습니다.
+#### 실제 CLI로 대조군과 실험군 비교하기
 
-```bash
-curl -X POST http://127.0.0.1:8791/__eval/runs
+기본 `npm run eval:tasks`는 모의 실행만 합니다. 아래 비교 명령만 실제 모델을 호출하며, CI에서는 실행을 거절합니다.
+
+1. 대조군·실험군 빌드에서 브리지를 각각 다른 `AGY_BRIDGE_PORT`로 실행합니다. 두 브리지는 같은 공유 토큰을 사용해야 합니다.
+2. Chrome도 평가 전용 프로필을 두 개 만들어 각각 다른 `--user-data-dir`와 `--remote-debugging-port`로 띄웁니다. 각 프로필에 해당 빌드의 확장 프로그램을 로드하고 브리지에 연결하세요. 과제에 쓸 탭 하나만 남기고 그 탭에서 사이드 패널을 열어 둡니다. 두 패널에서 백엔드·모델·effort와 확인 설정을 같은 값으로 맞추고, 비교 중에는 다른 작업을 실행하지 마세요.
+3. 아래 예시를 `compare-settings.json`으로 저장하고 포트와 모델을 실제 설정에 맞춥니다. `maxSteps`와 `maxTokens`는 두 그룹의 모든 과제에 똑같이 적용합니다.
+
+```json
+{
+  "backend": "agy",
+  "model": "default",
+  "effort": "low",
+  "repetitions": 2,
+  "maxSteps": 30,
+  "maxTokens": 100000,
+  "control": { "bridgePort": 8765, "chromePort": 9222 },
+  "experiment": { "bridgePort": 8766, "chromePort": 9223 }
+}
 ```
 
-1. `http://127.0.0.1:8791` 뒤에 응답의 `runPath`를 붙여 열고, 과제 링크를 선택한 다음 모델을 실행합니다.
-2. 실행이 끝나면 `eval-evidence/<runId>/state.json`의 JSON 객체를 증거의 `state`에 넣습니다. 상태는 같은 `runPath` 아래의 `__eval/state`에서도 읽을 수 있습니다.
-3. 표 과제는 해당 실행이 새로 저장한 파일만 `eval-evidence/<runId>/table.tsv` (또는 `table.csv`)에 두고, 증거에 `"downloadFile": "<runId>/table.tsv"`를 추가합니다. 파일을 저장하지 않았다면 `downloadFile`을 생략합니다.
-4. `eval-evidence/evidence.json`을 만들고 `runs` 배열에 실행마다 `taskId`, 응답에서 받은 `runId`, `state`, `claimedDone`을 기록합니다. 모델이 완료를 주장했으면 `claimedDone`에 `true`를 넣습니다. `npm run eval:tasks -- --provider real --evidence eval-evidence/evidence.json`으로 집계합니다.
+```bash
+npm run eval:tasks -- compare --allow-real compare-settings.json compare-results.json
+```
+
+명령은 각 실행에 새 과제 URL을 만들고 두 그룹에 같은 과제를 하나씩 요청합니다. 표 과제에서는 방문한 페이지를 TSV로 내보낼 수 있습니다. 서버가 내보내기를 기록했더라도 브라우저에서 그 실행의 파일을 실제로 받지 못하면 다운로드 성공으로 채점하지 않습니다.
+
+결과 파일에는 실행 ID, 서버 상태, 받은 파일 내용, 패널 실행 ID, 모델·effort·브리지 빌드, 토큰, 경과 시간, 질의 시간, 재시도를 함께 저장합니다. 재시도에는 브리지의 추가 CLI 시도와 패널이 직접 다시 요청한 횟수가 들어갑니다. 토큰을 보고하지 않으면 `null`로 남기고, 일부만 보고했다면 `partial`로 구분합니다. 완료를 주장했는지는 패널의 종료 상태로, 실제 완수 여부는 서버 기록과 다운로드로 판단합니다.
+
+`Ctrl+C`를 누르면 진행 중인 실행에 중지를 요청하고 새 실행은 시작하지 않습니다. 결과 파일은 매 실행 뒤 갱신합니다. `cohorts`에는 취소와 오류를 포함해 시도한 실행을 모두 남기고, `comparisons`에는 두 그룹에서 모두 결과를 받은 과제 쌍만 넣습니다. 완수율과 잘못된 완료율의 분모는 각 집계에 포함한 전체 실행 수입니다.
+
+이미 만든 수동 증거는 `npm run eval:tasks -- --provider real --evidence <파일>`로 계속 채점할 수 있습니다. 이 명령은 모델을 호출하지 않습니다.
 
 ### 테스트
 
