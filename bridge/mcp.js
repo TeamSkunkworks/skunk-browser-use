@@ -43,8 +43,24 @@ function loadToken() {
   return '';
 }
 
-function writeMessage(message) {
-  fs.writeSync(1, `${JSON.stringify(message)}\n`);
+function createMessageWriter() {
+  let output = Promise.resolve();
+  return (message) => {
+    output = output.then(async () => {
+      const frame = Buffer.from(`${JSON.stringify(message)}\n`);
+      for (let offset = 0; offset < frame.length;) {
+        const written = await new Promise((resolve, reject) => {
+          fs.write(1, frame, offset, frame.length - offset, null, (err, bytes) => {
+            if (err && err.code !== 'EAGAIN' && err.code !== 'EINTR') reject(err);
+            else resolve(err ? 0 : bytes);
+          });
+        });
+        if (written) offset += written;
+        else await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+    });
+    return output;
+  };
 }
 
 function expectsResponse(message) {
@@ -104,7 +120,7 @@ function parseDeclaredLength(text, truncated = false) {
     }
     index += 1;
   }
-  if (truncated && index >= text.length) return { trusted: false, length: null };
+  if (truncated || index !== text.length) return { trusted: false, length: null };
   if (significantDigits > 16) return { trusted: false, length: null };
   const length = significant ? Number(significant) : 0;
   return Number.isSafeInteger(length) ? { trusted: true, length } : { trusted: false, length: null };
@@ -370,6 +386,7 @@ export function postRpc(token, message, onNotification = () => {}, {
         port,
         path: '/mcp',
         method: 'POST',
+        signal: stdioScope ? undefined : signal,
         headers: {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(body),
@@ -380,8 +397,10 @@ export function postRpc(token, message, onNotification = () => {}, {
         },
       }, (res) => {
         if (String(res.headers['content-type'] || '').split(';')[0].trim() === 'text/event-stream') {
-          if (signal?.aborted) cancel();
-          else signal?.addEventListener('abort', cancel, { once: true });
+          if (stdioScope && signal) {
+            if (signal.aborted) cancel();
+            else signal.addEventListener('abort', cancel, { once: true });
+          }
           res.setEncoding('utf8');
           let buffer = '';
           let response = null;
@@ -454,7 +473,7 @@ export async function runMcpStdio({
   input = process.stdin,
   token = loadToken(),
   post = (message, onNotification, options) => postRpc(token, message, onNotification, options),
-  write = writeMessage,
+  write = createMessageWriter(),
 } = {}) {
   let chunks = [];
   let pendingBytes = 0;
@@ -467,66 +486,77 @@ export async function runMcpStdio({
   let chain = Promise.resolve();
   const inflight = new Set();
   const activeRequests = new Map();
+  const logError = (err) => {
+    const detail = `${err?.message || err}`;
+    const secret = typeof token === 'string' && token.length >= 8 ? token : '';
+    process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
+  };
+  const emit = (message) => {
+    try {
+      const result = write(message);
+      if (result?.then) {
+        const task = Promise.resolve(result).catch(logError).finally(() => inflight.delete(task));
+        inflight.add(task);
+      }
+    } catch (err) {
+      logError(err);
+    }
+  };
   const handleText = (text) => {
     let message;
     try {
       message = JSON.parse(text);
     } catch {
-      write(rpcError(null, -32700, 'Parse error'));
+      emit(rpcError(null, -32700, 'Parse error'));
       return;
     }
     if (!isRpcRequest(message)) {
-      write(rpcError(null, -32600, 'Invalid Request'));
+      emit(rpcError(null, -32600, 'Invalid Request'));
       return;
     }
     if (message.method === 'notifications/cancelled' && !expectsResponse(message)) {
-      activeRequests.get(message.params?.requestId)?.abort();
+      const id = message.params?.requestId;
+      const active = activeRequests.get(id);
+      if (active) {
+        activeRequests.delete(id);
+        active.abort();
+      }
       return;
     }
     if (expectsResponse(message) && activeRequests.has(message.id)) {
-      write(rpcError(null, -32600, 'Request ID already in use'));
+      emit(rpcError(null, -32600, 'Request ID already in use'));
       return;
     }
     const active = expectsResponse(message) ? new AbortController() : null;
     const execution = message.method === 'tools/call'
       && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut');
     if (active) activeRequests.set(message.id, active);
-    let answered = false;
     const task = Promise.resolve().then(async () => {
-      if (execution && active?.signal.aborted) return;
+      if (active?.signal.aborted) return;
       const response = await post(message, (notification) => {
         const token = message.params?._meta?.progressToken;
         if (active && token !== undefined && !active.signal.aborted
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
-          && notification.params?.progressToken === token) write(notification);
+          && notification.params?.progressToken === token) emit(notification);
       }, {
         protocolVersion: message.method === 'initialize' ? undefined : protocolVersion,
-        ...(execution && active ? { signal: active.signal, stdioScope: randomBytes(16).toString('hex') } : {}),
+        signal: active?.signal,
+        ...(execution && active ? { stdioScope: randomBytes(16).toString('hex') } : {}),
       });
+      if (active?.signal.aborted) return;
       if (message.method === 'initialize' && expectsResponse(message)
         && typeof response?.result?.protocolVersion === 'string') {
         protocolVersion = response.result.protocolVersion;
       }
-      if (active?.signal.aborted) return;
       if (expectsResponse(message)) {
-        answered = true;
-        write(response || rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.'));
+        emit(response || rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.'));
       }
     }).catch((err) => {
-      if (!answered && active && !active.signal.aborted) {
-        answered = true;
+      if (active && !active.signal.aborted) {
         const invalidHeader = err?.code === 'ERR_INVALID_CHAR' || err?.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
-        try {
-          write(rpcError(message.id, -32000, invalidHeader ? INVALID_HEADER_MESSAGE : '브리지 요청을 처리하지 못했습니다.'));
-        } catch {
-        }
+        emit(rpcError(message.id, -32000, invalidHeader ? INVALID_HEADER_MESSAGE : '브리지 요청을 처리하지 못했습니다.'));
       }
-      const detail = `${err?.message || err}`;
-      const secret = typeof token === 'string' && token.length >= 8 ? token : '';
-      try {
-        process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
-      } catch {
-      }
+      logError(err);
     });
     inflight.add(task);
     task.finally(() => {
@@ -534,7 +564,7 @@ export async function runMcpStdio({
       if (active && activeRequests.get(message.id) === active) activeRequests.delete(message.id);
     });
   };
-  const onChunk = async (chunk) => {
+  const onChunk = (chunk) => {
     let slice = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     while (slice.length > 0) {
       if (skipHeader) {
@@ -569,7 +599,7 @@ export async function runMcpStdio({
               const lineBytes = Buffer.byteLength(finished.text);
               const jsonStart = finished.text[0] === '{' || finished.text[0] === '[';
               if (jsonStart && lineBytes <= STDIO_BODY_LIMIT) handleText(finished.text);
-              else if (jsonStart) write(rpcError(null, -32600, 'Request too large'));
+              else if (jsonStart) emit(rpcError(null, -32600, 'Request too large'));
               else if (lineBytes <= STDIO_HEADER_LIMIT) handleText(finished.text);
             }
             break;
@@ -602,8 +632,6 @@ export async function runMcpStdio({
       }
       const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, pendingBytes);
       const taken = takeStdioMessages(combined);
-      for (const errMsg of taken.errors) write(rpcError(null, -32600, errMsg));
-      for (const text of taken.messages) handleText(text);
       skipBytes = taken.skipBytes;
       skipUntilNewline = taken.skipUntilNewline;
       skipHeader = taken.skipHeader;
@@ -616,11 +644,13 @@ export async function runMcpStdio({
         chunks = [];
         pendingBytes = 0;
       }
+      for (const errMsg of taken.errors) emit(rpcError(null, -32600, errMsg));
+      for (const text of taken.messages) handleText(text);
       return;
     }
   };
   const enqueue = (chunk) => {
-    chain = chain.then(() => onChunk(chunk)).catch((err) => process.stderr.write(`${err.message}\n`));
+    chain = chain.then(() => onChunk(chunk)).catch(logError);
     return chain;
   };
   const drain = async () => {

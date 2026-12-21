@@ -157,8 +157,10 @@ export function validateToolArguments(name, args) {
     if (!allowed.has(key)) return { ok: false, error: `허용되지 않은 인자입니다: ${key}` };
   }
   if (name === 'run_shortcut') {
-    const command = stringArg(args.command, COMMAND_MAX);
-    if (!command) return { ok: false, error: 'command가 필요합니다.' };
+    if (typeof args.command !== 'string' || args.command.length > COMMAND_MAX || !args.command.trim()) {
+      return { ok: false, error: `command는 1에서 ${COMMAND_MAX}자 사이의 문자열이어야 합니다.` };
+    }
+    const command = args.command.trim();
     return { ok: true, args: { command } };
   }
   if (name === 'run_goal') {
@@ -235,7 +237,12 @@ export function isRpcMessageObject(message) {
 }
 
 export function isRpcRequest(message) {
-  return isRpcMessageObject(message) && message.jsonrpc === '2.0' && typeof message.method === 'string';
+  if (!isRpcMessageObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return false;
+  if (Object.hasOwn(message, 'id') && typeof message.id !== 'string' && !Number.isFinite(message.id)) return false;
+  if (!Object.hasOwn(message, 'params')) return true;
+  if (!isRpcMessageObject(message.params)) return false;
+  const prototype = Object.getPrototypeOf(message.params);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function shortcutPromptName(command) {
