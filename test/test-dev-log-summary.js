@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { summarize, statistics, formatSummary, logFiles, logLines } from '../scripts/summarize-dev-log.js';
+import { summarize, statistics, formatSummary, summarizeRunUsage, formatRunUsage, logFiles, logLines } from '../scripts/summarize-dev-log.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
 
@@ -133,10 +133,11 @@ test('counts rejected retries toward the inferred turn limit', async () => {
 });
 
 test('reports the inclusive 20 second median gap and filtered measurement period', async () => {
+  const config = { backend: 'agy', model: 'gemini', effort: 'low', versions: { bridge: 'build-a' } };
   for (const [delay, expected] of [[21, '이상'], [20, '미만']]) {
     const result = await summarize([
-      event(2, 'stdin.preamble', 0), event(2, 'stdin.observation', 0), action(2, delay),
-      event(3, 'stdin.observation', 30), action(3, 31), action(4, 59, 'done'),
+      event(2, 'stdin.preamble', 0), event(2, 'stdin.observation', 0), action(2, delay, 'click', config),
+      event(3, 'stdin.observation', 30), action(3, 31, 'click', config), action(4, 59, 'done'),
     ]);
     assert.equal(result.medianGapMs, (delay - 1) * 1000);
     assert.deepEqual(result.period, { start: new Date(Date.UTC(2026, 9, 18, 0, 0, delay)).toISOString(), end: '2026-10-18T00:00:31.000Z' });
@@ -145,12 +146,75 @@ test('reports the inclusive 20 second median gap and filtered measurement period
 });
 
 test('reports insufficient comparison samples and empty periods', async () => {
-  const result = await summarize([event(1, 'stdin.observation', 0), action(1, 1)]);
+  const config = { backend: 'agy', model: 'gemini', effort: 'low', versions: { bridge: 'build-a' } };
+  const result = await summarize([event(1, 'stdin.observation', 0), action(1, 1, 'click', config)]);
   assert.equal(result.medianGapMs, null);
   assert.ok(formatSummary(result).includes('표본 부족'));
   const empty = await summarize([]);
   assert.equal(empty.period, null);
   assert.ok(formatSummary(empty).includes('UTC): N/A'));
+});
+
+test('separates latency verdicts and token reporting for the same model across effort and bridge builds', async () => {
+  const lines = [];
+  const base = { backend: 'agy', model: 'gemini' };
+  for (const [effort, build, delay, tokens] of [
+    ['low', 'build-a', 25, 11],
+    ['high', 'build-a', 5, 22],
+    ['low', 'build-b', 9, undefined],
+    ['low', undefined, 29, 44],
+  ]) {
+    const step = lines.length + 2;
+    for (const [offset, duration] of [[0, delay], [1, 1]]) {
+      const number = step + offset;
+      const requestId = `q-${number}`;
+      const start = number * 60;
+      const config = { ...base, effort, versions: { bridge: build }, requestId, usageUnit: 'per-turn' };
+      const usage = tokens !== undefined && offset === 0 ? { totalTokens: tokens } : undefined;
+      lines.push(
+        event(number, 'query.start', start, { requestId, data: { phase: 'action' } }),
+        ...(offset === 0 ? [event(number, 'stdin.preamble', start, { requestId })] : []),
+        event(number, 'stdin.observation', start, { requestId }),
+        event(number, 'query.attempt', start + duration, { ...config, usage, data: { revives: 0, success: true } }),
+        action(number, start + duration, 'click', { ...config, usage }),
+        event(number, 'query.result', start + duration, { requestId, data: { success: true } }),
+      );
+    }
+  }
+  const summary = await summarize(lines);
+  const output = formatSummary(summary);
+  assert.equal(summary.medianGapMs, null);
+  assert.deepEqual(output.split('\n').filter((line) => line.includes('20초 기준')).sort(), [
+    '[agy / gemini / high / build-a] 재앵커링−재사용 중앙값 차이: 4000.0ms, 20초 기준 미만 (requestId·action 단계 확인).',
+    '[agy / gemini / low / build-a] 재앵커링−재사용 중앙값 차이: 24000.0ms, 20초 기준 이상 (requestId·action 단계 확인).',
+    '[agy / gemini / low / build-b] 재앵커링−재사용 중앙값 차이: 8000.0ms, 20초 기준 미만 (requestId·action 단계 확인).',
+  ]);
+  assert.match(output, /\[agy \/ gemini \/ low \/ N\/A\] 재측정 판단 제외: 설정 미확인/);
+  assert.match(output, /^agy\tgemini\treanchor\t1\t.*1 \/ 11 \/ 11 \/ 11\t.*\tlow\tbuild-a\t100\.0% \(1\/1\)$/m);
+  assert.match(output, /^agy\tgemini\treanchor\t1\t.*\tlow\tbuild-b\t0\.0% \(0\/1\)$/m);
+
+  const runOutput = formatRunUsage(await summarizeRunUsage(lines));
+  assert.deepEqual(runOutput.split('\n').filter((line) => line.startsWith('"run" | agy | gemini |')).map((line) => line.split(' | ').slice(3)), [
+    ['2', ...Array(6).fill('N/A'), '11 (1/2)', 'low', 'build-a', '50.0% (1/2)'],
+    ['2', ...Array(6).fill('N/A'), '22 (1/2)', 'high', 'build-a', '50.0% (1/2)'],
+    ['2', ...Array(7).fill('N/A'), 'low', 'build-b', '0.0% (0/2)'],
+    ['2', ...Array(6).fill('N/A'), '44 (1/2)', 'low', 'N/A', '50.0% (1/2)'],
+  ]);
+});
+
+test('does not difference cumulative token counters across bridge builds', async () => {
+  const lines = [event(1, 'stdin.preamble', 0)];
+  for (const [step, build, totalTokens] of [[1, 'a', 100], [2, 'b', 150], [3, 'b', 190]]) {
+    lines.push(event(step, 'stdin.observation', step * 2), action(step, step * 2 + 1, 'click', {
+      backend: 'agy', model: 'gemini', effort: 'low', versions: { bridge: build },
+      usageUnit: 'cumulative', usage: { totalTokens },
+    }));
+  }
+  const summary = await summarize(lines, { cumulativeUsage: true });
+  const reuse = summary.backendGroups.find((group) => group.type === 'reuse');
+  assert.equal(reuse.steps, 2);
+  assert.equal(reuse.totalTokens.n, 1);
+  assert.equal(reuse.totalTokens.median, 40);
 });
 
 test('converts cumulative process usage to per-turn values only when requested', async () => {
@@ -553,7 +617,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건, 연결 상실 0건/);
   assert.match(output, /^"run" \| 예 \| 미확인 \| N\/A \| N\/A \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\) \| N\/A \| [a-f0-9]{12}$/m);
   assert.match(output, /위 전체 합계에 이미 포함된 값입니다/);
   assert.match(output, /^"run" \| claude \| sonnet \| 1 \| 40 \(1\/1\) \| 40 \(1\/1\)/m);
   assert.match(output, /^"other" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
@@ -608,7 +672,7 @@ for (const [name, middle, tail, expectedMalformed] of [
     ].join('\n'));
     const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
     assert.match(output, /브리지 done 수락률: 100\.0% \(1\/1\)/);
-    assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\)$/m);
+    assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\) \| N\/A \| N\/A \| 100\.0% \(1\/1\)$/m);
     assert.doesNotMatch(output, /PRIVATE_CONTENT/);
     if (expectedMalformed) {
       assert.match(output, new RegExp(`경고: 잘못된 JSON 줄 ${expectedMalformed}개를 건너뛰었습니다\\..*불완전한 결과입니다`));
@@ -640,7 +704,7 @@ test('run usage counts malformed lines across the whole log when --since is set'
   ].join('\n'));
   const output = execFileSync(process.execPath, [script, file, '--run-usage', '--since', '2026-01-01T12:00:00.000Z'], { encoding: 'utf8' });
   assert.match(output, /경고: 잘못된 JSON 줄 2개를 건너뛰었습니다\. 손상된 줄은 시각을 알 수 없어 --since 이전 기록도 건수에 포함될 수 있으며, 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다\./);
-  assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\)$/m);
+  assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\) \| N\/A \| N\/A \| 100\.0% \(1\/1\)$/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 
@@ -693,8 +757,9 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
   ].join('\n') + '\n');
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 6 \| 132 \(4\/6\)/m);
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 1 \| 0 \| 20 \(1\/1\) \| 15 \(1\/1\) \| N\/A \| N\/A \| 2 \(1\/1\) \| 1 \(1\/1\) \| 20 \(1\/1\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 132 \(4\/5\) \| .* \| N\/A \| [a-f0-9]{12} \| 80\.0% \(4\/5\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 1 \| (?:N\/A \| ){9}0\.0% \(0\/1\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 1 \| 0 \| 20 \(1\/1\) \| 15 \(1\/1\) \| N\/A \| N\/A \| 2 \(1\/1\) \| 1 \(1\/1\) \| 20 \(1\/1\) \| N\/A \| [a-f0-9]{12}$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| action_not_allowed \| 1 \| 1 \| 1 \| N\/A/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| action_not_allowed \| 1 \| 0 \| 0 \| 7 \(1\/1\) \| 7 \(1\/1\)/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| unclassified \| 1 \| 0 \| 0 \| 5 \(1\/1\)/m);
@@ -746,13 +811,13 @@ test('run usage reconciles late agy reports with the original paused attempts ac
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /^"run" \| 예 \| 완료\(done\) \| 2 \| 2026-01-01T12:00:08.000Z \| 50.0% \(1\/2\) \| 3 \| 0 \| 0$/m);
-  assert.match(output, /^"run" \| agy \| gemini \| 3 \| (?:N\/A \| ){6}80 \(3\/3\)$/m);
-  assert.match(output, /^"run" \| agy \| gemini \| action \| timeout \| 2 \| 0 \| 0 \| (?:N\/A \| ){6}50 \(2\/2\)$/m);
+  assert.match(output, /^"run" \| agy \| gemini \| 3 \| (?:N\/A \| ){6}80 \(3\/3\) \| N\/A \| N\/A \| 100\.0% \(3\/3\)$/m);
+  assert.match(output, /^"run" \| agy \| gemini \| action \| timeout \| 2 \| 0 \| 0 \| (?:N\/A \| ){6}50 \(2\/2\) \| N\/A \| N\/A$/m);
   assert.match(output, /원래 시도를 찾지 못한 후행 사용량 기록 3건/);
   assert.doesNotMatch(output, /^"other" \|/m);
 
   const recent = execFileSync(process.execPath, [script, file, '--run-usage', '--since', '2026-01-01T12:00:06Z'], { encoding: 'utf8' });
-  assert.match(recent, /^"run" \| agy \| gemini \| 1 \| (?:N\/A \| ){6}30 \(1\/1\)$/m);
+  assert.match(recent, /^"run" \| agy \| gemini \| 1 \| (?:N\/A \| ){6}30 \(1\/1\) \| N\/A \| N\/A \| 100\.0% \(1\/1\)$/m);
 });
 
 test('measures the first action after a 60 second plan approval wait as a reused session', async () => {
@@ -910,7 +975,7 @@ test('labels legacy and phase-unknown samples as estimates without mixing their 
     event(1, 'stdin.observation', 40, { requestId: 'precise' }),
     action(1, 41, 'click', { requestId: 'precise', backend: 'agy', model: 'model' }),
     event(2, 'stdin.observation', 42, { requestId: 'unknown-phase' }),
-    action(2, 50, 'click', { requestId: 'unknown-phase' }),
+    action(2, 50, 'click', { requestId: 'unknown-phase', backend: 'agy', model: 'model' }),
     event(3, 'stdin.observation', 51),
     action(3, 52, 'click', { requestId: 'missing-observation' }),
   ]);
@@ -1209,8 +1274,8 @@ test('run usage excludes cumulative and unknown-unit attempts and warns about th
   fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| 3 \| 40 \(1\/3\) \| .* \| 45 \(1\/3\)$/m);
-  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 0 \| 1 \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A$/m);
+  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| 3 \| 40 \(1\/3\) \| .* \| 45 \(1\/3\) \| N\/A \| N\/A \| 33\.3% \(1\/3\)$/m);
+  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 0 \| 1 \| (?:N\/A \| ){8}N\/A$/m);
   assert.match(output, /경고: per-turn 단위가 아닌 시도\(누적 또는 단위 미확인\)가 포함된 실행이 있어 해당 시도의 토큰은 합계에서 제외했습니다\./);
 });
 
