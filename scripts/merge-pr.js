@@ -286,11 +286,23 @@ function codePathPatterns(ciYaml) {
 }
 
 function jobCondition(lines) {
-  for (const line of lines) {
-    const match = line.match(/^    if:\s*(.*)$/);
-    if (match) return scalar(match[1]);
+  const index = lines.findIndex((line) => /^    if:/.test(line));
+  if (index === -1) return null;
+  const value = lines[index].slice('    if:'.length);
+  if (!/^>-(?:\s+#|$)/.test(value.trim())) return scalar(value);
+
+  const body = [];
+  for (let i = index + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) {
+      body.push('');
+      continue;
+    }
+    if (!line.startsWith('     ')) break;
+    if (!/^ {6}\S/.test(line)) throw new Error('여러 줄로 적은 작업 조건식을 읽지 못했습니다.');
+    body.push(line.slice(6).trimEnd());
   }
-  return null;
+  return body.join(' ').trimEnd();
 }
 
 function workflowName(yaml) {
@@ -415,9 +427,20 @@ export function workflowContract(ciYaml) {
     }
     const condition = jobCondition(job.lines);
     const entries = names.map((name) => ({ name, workflow: ciName, workflowPath: CI_WORKFLOW }));
-    if (condition === null) {
+    if (job.id === 'coverage-comment') {
+      const expected = [
+        '!cancelled() &&',
+        "needs.test.outputs.coverage-line != '' &&",
+        'github.event.pull_request.head.repo.full_name == github.repository &&',
+        "github.event.pull_request.user.login != 'dependabot[bot]' &&",
+        "github.actor != 'dependabot[bot]'",
+      ].join(' ');
+      if (condition !== expected) throw new Error(`${job.id} 작업의 조건식을 읽지 못했습니다: ${condition}`);
+      continue;
+    }
+    if (condition === null || (['changes', 'security'].includes(job.id) && condition === "github.event_name == 'pull_request'")) {
       alwaysChecks.push(...entries);
-    } else if (condition === "needs.changes.outputs.code == 'true'") {
+    } else if (condition === "needs.changes.outputs.code == 'true'" || (job.id === 'chromium-125' && condition === "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}")) {
       ciChecks.push(...entries);
     } else if (condition === "needs.changes.outputs.docs == 'true'") {
       docsChecks.push(...entries);

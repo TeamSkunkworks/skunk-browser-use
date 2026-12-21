@@ -450,10 +450,12 @@ npm run test:chromium
 특정 회귀만 실행하려면 `TEST_NAME_FILTER`에 테스트 이름의
 정규식을 지정하세요.
 
+최소 지원 버전인 Chromium 125로 교차 사이트 iframe 회귀(#1293)만 확인하려면 Playwright 1.44.1을 임시 폴더에 설치해 Chromium 125 실행 파일을 구한 뒤 `CHROMIUM_125_EXECUTABLE`과 `CHROMIUM_125_REQUIRED=1`을 지정하고 `node --test test/test-chromium-integration.js`를 실행합니다. `node scripts/check-chromium-125.js`로 실행 파일과 버전을 먼저 확인할 수 있습니다. 실행 파일이 없거나 열린 브라우저가 125가 아니면 실패하고, 최신 Chromium으로 대신 실행하지 않습니다.
+
 ### CI 및 머지 절차
 
-- PR에서는 같은 워크플로의 이전 실행만 새 커밋으로 취소합니다. `CI`와 `Docs`는 동시 실행 그룹이 달라서 한쪽이 다른 쪽을 취소하지 않습니다. `main` 푸시는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
-- `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 돕니다. 그 밖 파일만 바뀌면 이 세 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 네 검사가 모두 돕니다.
+- 같은 PR에 새 커밋을 올리면 이전 `CI` 실행을 취소합니다. `changes`와 `security`는 모든 PR에서 실행합니다. 코드가 바뀌면 `lint`, `test (24)`, `test-windows`, `chromium-125`가 추가되고, 코드 경로 밖의 파일이 바뀌면 `docs`도 실행합니다.
+- `chromium-125`는 매주 월요일 04:23 UTC에 실행하고, GitHub Actions의 `Run workflow`로도 시작할 수 있습니다. Playwright 1.44.1의 Chromium 125를 러너 임시 폴더에 설치해 교차 사이트 iframe 회귀(#1293)만 실행합니다. 실행 파일이 없거나 버전이 125가 아니면 실패하며, 브라우저 버전과 검사 결과는 작업 요약에서 따로 확인할 수 있습니다. 최신 Chromium 통합 검사는 코드가 바뀐 PR에서 그대로 돕니다.
 - 비공개 저장소에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 `main`의 검사기를 임시 파일로 받아 `node`로 직접 실행합니다. `npm run merge`는 `package.json`의 `premerge`와 `merge` 스크립트를 먼저 실행하므로 사용하지 않습니다.
 
 아래 명령은 PR 체크아웃 밖의 디렉터리에서 실행하세요. `REPO`에는 PR의 대상 저장소를 지정하고, 반드시 그 저장소의 신뢰하는 `main`에서 검사기를 받으세요. PR 브랜치·HEAD·로컬 복사본으로 바꾸면 안 됩니다.
@@ -505,7 +507,7 @@ try {
 - HEAD의 `scripts/merge-pr.js`가 base 커밋과 다릅니다. 작업 트리의 검사기로 바로 머지하지 않습니다.
 - `package.json`의 merge 진입점이 base 커밋과 다릅니다. 바뀐 진입점으로 머지하지 않습니다.
 
-필요한 검사는 PR의 base 커밋에 있는 `.github/workflows/ci.yml`에서 읽습니다. `changes`와 `security`는 항상 필수이며, `changes` 작업의 코드 경로 필터에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가, 그 밖 파일만 바뀌면 `docs`가 추가됩니다. 둘 다 바뀌면 여섯 검사가 모두 필수입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml`에서 나왔는지 파일 경로로 확인합니다.
+필요한 검사는 PR의 base 커밋에 있는 `.github/workflows/ci.yml`에서 읽습니다. `changes`와 `security`는 항상 필수이며, `changes` 작업의 코드 경로 필터에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`, `chromium-125`가, 그 밖 파일만 바뀌면 `docs`가 추가됩니다. 둘 다 바뀌면 일곱 검사가 모두 필수입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml`에서 나왔는지 파일 경로로 확인합니다.
 
 검사기는 base와 HEAD의 Git 파일 트리에서 파일 내용과 모드를 비교합니다. PR 변경 목록에 없는 차이도 확인하며, 파일 추가·삭제·이름 변경도 잡습니다. CI는 `.github/**`, `package.json` 전체(의존성·설치 훅 포함), `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, 그리고 워크플로와 npm 명령이 직접 또는 간접으로 사용하는 저장소 파일을 신뢰 입력으로 봅니다. 실행 경로를 놓치지 않도록 변경 파일 중 문서로만 쓰는 일반 `.md` 파일만 제외합니다. `.github/`, `bridge/`, `extension/`, `scripts/`, `test/`, `node_modules/` 아래의 Markdown과 실행 가능 파일·심볼릭 링크는 이 예외에 속하지 않습니다.
 
@@ -528,10 +530,10 @@ try {
 
 머지 명령이 성공해도 GitHub에서 검사한 HEAD가 실제로 머지됐는지 확인한 뒤에만 완료를 알립니다. PR이 merge queue에 있거나 머지 완료를 확인하지 못하면 종료 코드 `1`을 반환합니다. 명령을 다시 실행하기 전에 GitHub에서 PR 상태를 확인하세요.
 
-호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR에서 `changes`, `security`, `lint`, `test (24)`, `test-windows`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 `CI` 워크플로의 main 푸시 실행을 확인합니다.
+호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR에서 `changes`, `security`, `lint`, `test (24)`, `test-windows`, `chromium-125`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 `CI` 워크플로에서 `chromium-125`를 수동으로 실행해 확인할 수 있습니다.
 
 ```bash
-gh run list --branch main --workflow CI --event push --limit 5
+gh run list --branch main --workflow CI --event workflow_dispatch --limit 5
 ```
 
 ## 라이선스·기여·변경 이력

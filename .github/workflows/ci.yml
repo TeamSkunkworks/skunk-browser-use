@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
   pull_request:
     branches: [main]
 
@@ -13,6 +16,7 @@ concurrency:
 
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: free-tier-amd-2
     timeout-minutes: 5
     outputs:
@@ -72,6 +76,7 @@ jobs:
         run: node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js
 
   security:
+    if: github.event_name == 'pull_request'
     runs-on: free-tier-amd-2
     timeout-minutes: 10
     steps:
@@ -391,6 +396,78 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-logs-${{ runner.os }}
+          path: ${{ runner.temp }}/test-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  chromium-125:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}
+    runs-on: free-tier-amd-2
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check preinstalled Playwright system dependencies
+        run: |
+          if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
+            echo "::error::Chromium system dependencies must be preinstalled on the self-hosted Linux runner by its administrator."
+            exit 1
+          fi
+
+      - name: Install Chromium 125 in an isolated directory
+        id: chromium-125
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/playwright-1.44.1"
+          npm install --prefix "${{ runner.temp }}/playwright-1.44.1" --no-audit --no-fund playwright@1.44.1
+          PLAYWRIGHT_BROWSERS_PATH="${{ runner.temp }}/ms-playwright-125" "${{ runner.temp }}/playwright-1.44.1/node_modules/.bin/playwright" install chromium
+          CHROMIUM_125_PATH="$(PLAYWRIGHT_BROWSERS_PATH="${{ runner.temp }}/ms-playwright-125" node -p "require('${{ runner.temp }}/playwright-1.44.1/node_modules/playwright').chromium.executablePath()")"
+          echo "executable=$CHROMIUM_125_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Chromium 125 executable
+        env:
+          CHROMIUM_125_EXECUTABLE: ${{ steps.chromium-125.outputs.executable }}
+          CHROMIUM_125_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          node scripts/check-chromium-125.js | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: 'Run #1293 cross-site iframe scenario on Chromium 125'
+        id: chromium-125-tests
+        env:
+          CHROMIUM_125_EXECUTABLE: ${{ steps.chromium-125.outputs.executable }}
+          CHROMIUM_125_REQUIRED: '1'
+        run: |
+          set -o pipefail
+          mkdir -p "${{ runner.temp }}/test-logs"
+          node --test --test-concurrency=1 test/test-chromium-integration.js 2>&1 | tee "${{ runner.temp }}/test-logs/chromium-125-tests.log"
+
+      - name: Report Chromium 125 result
+        if: ${{ !cancelled() }}
+        env:
+          FLOOR_OUTCOME: ${{ job.status }}
+          SCENARIO_OUTCOME: ${{ steps.chromium-125-tests.outcome }}
+        run: |
+          printf '\nChromium 125 검사 결과: %s (#1293: %s)\n' "$FLOOR_OUTCOME" "$SCENARIO_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-logs-chromium-125-${{ runner.os }}
           path: ${{ runner.temp }}/test-logs
           retention-days: 7
           if-no-files-found: ignore
