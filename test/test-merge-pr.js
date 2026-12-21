@@ -190,6 +190,13 @@ test('invalid changes path filter or job condition refuses to choose required ch
     () => workflowContract(ci.replace("if: needs.changes.outputs.docs == 'true'", "if: always()")),
     /조건식/,
   );
+  assert.throws(
+    () => workflowContract(ci.replace(
+      "if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}",
+      "if: !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')",
+    )),
+    /chromium-125 작업의 조건식/,
+  );
 });
 
 test('required checks follow changed paths, including renames', () => {

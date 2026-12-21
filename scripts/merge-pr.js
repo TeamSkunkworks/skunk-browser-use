@@ -418,7 +418,7 @@ export function workflowContract(ciYaml) {
     if (job.id === 'coverage-comment' && condition === '>-') continue;
     if (condition === null || (['changes', 'security'].includes(job.id) && condition === "github.event_name == 'pull_request'")) {
       alwaysChecks.push(...entries);
-    } else if (condition === "needs.changes.outputs.code == 'true'" || (job.id === 'chromium-125' && condition === "!cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')")) {
+    } else if (condition === "needs.changes.outputs.code == 'true'" || (job.id === 'chromium-125' && condition === "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}")) {
       ciChecks.push(...entries);
     } else if (condition === "needs.changes.outputs.docs == 'true'") {
       docsChecks.push(...entries);

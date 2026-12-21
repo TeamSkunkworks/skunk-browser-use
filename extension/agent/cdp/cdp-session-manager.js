@@ -16,6 +16,13 @@ const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
 const OOPIF_NETWORK_RESOURCE_TYPES = new Set(['Document', 'XHR', 'Fetch', 'EventSource', 'WebSocket']);
 const FRAME_TARGET_TYPES = new Set(['iframe', 'page']);
 const WORKER_TARGET_TYPES = new Set(['worker', 'service_worker']);
+const AUTO_ATTACH_TARGET_FILTER = [
+  { type: 'iframe', exclude: false },
+  { type: 'page', exclude: false },
+  { type: 'worker', exclude: false },
+  { type: 'service_worker', exclude: false },
+  { exclude: true },
+];
 
 export function isFrameTargetType(type) {
   return FRAME_TARGET_TYPES.has(type);
@@ -547,13 +554,7 @@ export class CdpSessionManager {
       autoAttach: true,
       waitForDebuggerOnStart: false,
       flatten: true,
-      filter: [
-        { type: 'iframe', exclude: false },
-        { type: 'page', exclude: false },
-        { type: 'worker', exclude: false },
-        { type: 'service_worker', exclude: false },
-        { exclude: true },
-      ],
+      filter: AUTO_ATTACH_TARGET_FILTER,
     }).catch(logIgnored);
     return token;
   }
@@ -849,13 +850,7 @@ export class CdpSessionManager {
           autoAttach: true,
           waitForDebuggerOnStart: false,
           flatten: true,
-          filter: [
-            { type: 'iframe', exclude: false },
-            { type: 'page', exclude: false },
-            { type: 'worker', exclude: false },
-            { type: 'service_worker', exclude: false },
-            { exclude: true },
-          ],
+          filter: AUTO_ATTACH_TARGET_FILTER,
         }).catch(logIgnored);
       }
       return;
