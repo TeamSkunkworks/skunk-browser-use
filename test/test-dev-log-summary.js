@@ -337,6 +337,35 @@ test('support log preparation failure does not report a drop on the next drain',
   assert.equal(warnings.mock.calls.length, 1);
 });
 
+for (const [suffix, code] of [['', 'ENOENT'], ['.1', 'EACCES']]) {
+  test(`support log keeps the queued entry when reading dev.jsonl${suffix} fails with ${code}`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-read-fail-'));
+    const file = path.join(dir, 'dev.jsonl');
+    const unreadable = `${file}${suffix}`;
+    const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+    resetDevLog();
+    t.after(() => {
+      resetDevLog();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    fs.writeFileSync(unreadable, '');
+    const readFile = fs.promises.readFile;
+    t.mock.method(fs.promises, 'readFile', async (name, ...args) => {
+      if (name !== unreadable) return readFile(name, ...args);
+      if (code === 'ENOENT') fs.unlinkSync(name);
+      throw Object.assign(new Error('support log read failed'), { code });
+    });
+    const warnings = t.mock.method(console, 'warn', () => {});
+
+    devLog({ kind: 'action', step: 1, toConsole: false }, '', undefined, env);
+    await flushDevLog();
+
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 1);
+    assert.deepEqual(warnings.mock.calls, []);
+  });
+}
+
 test('support log drains in order after slow rotation and reports dropped lines', { timeout: 5000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-queue-'));
   const file = path.join(dir, 'nested', 'dev.jsonl');
@@ -357,10 +386,16 @@ test('support log drains in order after slow rotation and reports dropped lines'
   });
   resetDevLog();
   try {
+    const oversizedKind = 'x'.repeat(4 * 1024 * 1024);
+    const logOversized = () => devLog({ kind: oversizedKind, toConsole: false }, '', undefined, env);
+    logOversized();
+    assert.equal(warnings.mock.calls[0]?.arguments[0], '[Bridge][dev] Dropped 1 support log line (write queue byte limit)');
     log(0, '100000', unreadBody);
     await flushDevLog();
     log(1, '1', unreadBody);
     await rotationStarted.promise;
+    logOversized();
+    logOversized();
     for (let step = 2; step <= 130; step += 1) log(step, '100000', unreadBody);
     let flushed = false;
     const flush = flushDevLog().then(() => { flushed = true; });
@@ -374,7 +409,10 @@ test('support log drains in order after slow rotation and reports dropped lines'
     const current = entries(file);
     assert.deepEqual(current.map(({ step }) => step), Array.from({ length: 128 }, (_, index) => index + 1));
     assert.ok(current.every((entry) => !('hash' in entry) && !('text' in entry)));
-    assert.match(warnings.mock.calls.map(({ arguments: args }) => args[0]).join('\n'), /Dropped 2 support log lines/);
+    assert.deepEqual(warnings.mock.calls.slice(1).map(({ arguments: args }) => args[0]), [
+      '[Bridge][dev] Dropped 2 support log lines (queue full or write failed)',
+      '[Bridge][dev] Dropped 2 support log lines (write queue byte limit)',
+    ]);
   } finally {
     releaseRotation.resolve();
     await flushDevLog();

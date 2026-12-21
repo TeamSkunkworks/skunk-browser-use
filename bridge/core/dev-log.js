@@ -73,6 +73,7 @@ const supportWriteQueue = [];
 let supportWriteActive = null;
 let supportWriteBytes = 0;
 let supportWriteDroppedLines = 0;
+let supportWriteByteLimitDrops = 0;
 const rawWriteQueue = [];
 let rawWriteActive = null;
 let rawWriteGeneration = 0;
@@ -294,6 +295,16 @@ async function supportStats(filePath) {
   }
 }
 
+async function fileContainsRawBodyAsync(filePath) {
+  let text;
+  try {
+    text = await fs.promises.readFile(filePath, 'utf8');
+  } catch {
+    return false;
+  }
+  return containsRawEntries(text);
+}
+
 async function resolveQueuedSupportLogPath(supportPath) {
   const [current, previous] = await Promise.all([supportStats(supportPath), supportStats(`${supportPath}.1`)]);
   const fingerprint = `${current ? fileIdentityFromStats(current) || '' : ''}\0${previous ? fileIdentityFromStats(previous) || '' : ''}`;
@@ -309,8 +320,8 @@ async function resolveQueuedSupportLogPath(supportPath) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const active = attempt === 0 ? current : await supportStats(candidate);
     const rotated = attempt === 0 ? previous : await supportStats(`${candidate}.1`);
-    if (!(active?.isFile() && containsRawEntries(await fs.promises.readFile(candidate, 'utf8')))
-      && !(rotated?.isFile() && containsRawEntries(await fs.promises.readFile(`${candidate}.1`, 'utf8')))) {
+    if (!(active?.isFile() && await fileContainsRawBodyAsync(candidate))
+      && !(rotated?.isFile() && await fileContainsRawBodyAsync(`${candidate}.1`))) {
       supportPathDecisions.set(key, { effective: candidate, fingerprint });
       if (candidate !== supportPath) warnSupportSeparation(supportPath, candidate);
       return { destination: candidate, stats: active };
@@ -430,6 +441,7 @@ export function resetDevLog() {
   for (const job of supportWriteQueue) supportWriteBytes -= job.bytes;
   supportWriteQueue.length = 0;
   supportWriteDroppedLines = 0;
+  supportWriteByteLimitDrops = 0;
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
@@ -1178,6 +1190,13 @@ function noteRawSeparation(env, supportPath, rawPath) {
   console.warn('[Bridge][dev] Raw log path matches the support log. Skipping raw log.');
 }
 
+function warnSupportByteLimitDrops() {
+  if (!supportWriteByteLimitDrops) return;
+  const count = supportWriteByteLimitDrops;
+  supportWriteByteLimitDrops = 0;
+  console.warn(`[Bridge][dev] Dropped ${count} support log ${count === 1 ? 'line' : 'lines'} (write queue byte limit)`);
+}
+
 async function drainSupportWrites() {
   while (supportWriteQueue.length) {
     const { filePath, serialized, maxBytes, bytes } = supportWriteQueue.shift();
@@ -1212,18 +1231,19 @@ async function drainSupportWrites() {
     console.warn(`[Bridge][dev] Dropped ${supportWriteDroppedLines} support log lines (queue full or write failed)`);
     supportWriteDroppedLines = 0;
   }
+  warnSupportByteLimitDrops();
   supportWriteActive = null;
 }
 
 function enqueueSupportWrite(filePath, serialized, maxBytes) {
   const bytes = Buffer.byteLength(serialized);
-  if (supportWriteQueue.length + Number(Boolean(supportWriteActive)) >= SUPPORT_WRITE_QUEUE_LIMIT
-    || supportWriteBytes + bytes > SUPPORT_WRITE_QUEUE_MAX_BYTES) {
+  if (supportWriteBytes + bytes > SUPPORT_WRITE_QUEUE_MAX_BYTES) {
+    supportWriteByteLimitDrops += 1;
+    if (!supportWriteActive) warnSupportByteLimitDrops();
+    return;
+  }
+  if (supportWriteQueue.length + Number(Boolean(supportWriteActive)) >= SUPPORT_WRITE_QUEUE_LIMIT) {
     supportWriteDroppedLines += 1;
-    if (!supportWriteActive) {
-      console.warn('[Bridge][dev] Dropped 1 support log line (write queue byte limit)');
-      supportWriteDroppedLines = 0;
-    }
     return;
   }
   supportWriteBytes += bytes;
