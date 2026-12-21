@@ -135,7 +135,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
   });
 }
 
-export async function saveDownload(controller, tabId, { content, format, filename, maxBytes, signal } = {}) {
+export async function saveDownload(controller, tabId, { content, format, filename, maxBytes, signal, validateTab } = {}) {
   const assertActive = controller.runAssertActive;
   const fmt = String(format || '').trim().toLowerCase();
   const mimeType = DOWNLOAD_MIME_TYPES[fmt];
@@ -147,18 +147,16 @@ export async function saveDownload(controller, tabId, { content, format, filenam
   if (byteLength > byteLimit) {
     return { ok: false, reason: 'size_limit_exceeded' };
   }
-  let targetUrl = '';
-  let targetTitle = '';
-  if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
-    const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
-    if (tab) {
-      targetUrl = tab.url || '';
-      targetTitle = tab.title || '';
-    }
+  const tab = typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)
+    ? await ignoreErrorAsync(() => chrome.tabs.get(tabId), null)
+    : null;
+  if (validateTab) {
+    const failure = await validateTab(tab);
+    if (failure) return failure;
   }
   signal?.throwIfAborted();
   assertActive?.();
-  const safeName = sanitizeDownloadFilename(filename, fmt, targetTitle);
+  const safeName = sanitizeDownloadFilename(filename, fmt, tab?.title);
   const blob = typeof Blob !== 'undefined'
     ? new Blob([payload], { type: mimeType })
     : (typeof Buffer !== 'undefined' ? Buffer.from(payload, 'utf8') : payload);
@@ -166,7 +164,7 @@ export async function saveDownload(controller, tabId, { content, format, filenam
   const downloadEntry = {
     guid: `download-${Date.now()}`,
     filename: safeName,
-    url: redactNetUrl(targetUrl),
+    url: redactNetUrl(tab?.url || ''),
     state: 'unconfirmed',
     received: 0,
     total: byteLength,

@@ -820,6 +820,58 @@ test('save_download still uses the cached read after a pause immediately before 
   assert.deepStrictEqual(savedFilenames, ['report.md'], JSON.stringify(bridge.queries[3]?.lastResults));
 });
 
+for (const mode of ['stop', 'deadline']) {
+  test(`save_download does not click after ${mode} during the final tab lookup`, { timeout: 3000 }, async (t) => {
+    const tabId = 1739;
+    setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Store' }]);
+    const cdp = new MockCdpController();
+    cdp.downloads = [];
+    cdp.readText = async () => ({
+      ok: true,
+      detail: 'source=page offset=0 length=6 end\nreport',
+      download: { text: 'report', nextCursor: '', exact: true },
+    });
+    const lookupStarted = Promise.withResolvers();
+    const releaseLookup = Promise.withResolvers();
+    const click = t.mock.fn();
+    const previousDocument = globalThis.document;
+    globalThis.document = { createElement: () => ({ click, remove() {} }), body: { appendChild() {} } };
+    t.after(() => {
+      if (previousDocument === undefined) delete globalThis.document;
+      else globalThis.document = previousDocument;
+    });
+
+    const bridge = new MockBridgeClient([
+      { action: 'read', reason: 'Read the report' },
+      { action: 'save_download', source: 'read', format: 'md', reason: 'Save the report' },
+    ]);
+    const maxDurationMs = 1000;
+    const loop = new AgentLoop({ cdpController: cdp, maxDurationMs });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    let saving;
+    cdp.saveDownload = (id, options) => {
+      const getTab = chrome.tabs.get;
+      t.mock.method(chrome.tabs, 'get', async (targetId) => {
+        lookupStarted.resolve();
+        await releaseLookup.promise;
+        return getTab(targetId);
+      });
+      saving = saveDownload(cdp, id, options);
+      return saving;
+    };
+    const run = loop.start({ goal: 'Save the report', targetTabId: tabId, bridgeClient: bridge });
+
+    await lookupStarted.promise;
+    if (mode === 'stop') loop.stop();
+    else now += maxDurationMs;
+    releaseLookup.resolve();
+    await assert.rejects(saving);
+    assert.equal((await run).outcome, mode === 'stop' ? 'stopped' : 'paused_time');
+    assert.equal(click.mock.callCount(), 0);
+  });
+}
+
 test('save_download rejects cached extraction when document id changes at the same URL (#1526)', async () => {
   const tabId = 1526;
   setupMockChrome([{ id: tabId, url: 'https://example.com/report', title: 'Report' }]);

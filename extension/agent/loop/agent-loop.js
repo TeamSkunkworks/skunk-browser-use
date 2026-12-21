@@ -2833,7 +2833,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.downloads.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document?.id ?? null);
+        this.downloads.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document);
         return result;
       }
 
@@ -2853,7 +2853,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.downloads.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document?.id ?? null);
+        this.downloads.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document);
         return result;
       }
 

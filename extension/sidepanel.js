@@ -2493,7 +2493,7 @@ function createAssistantTurn(forceScroll = true) {
     gifPreview: '',
     answerText: '',
     structured: null,
-    extractLoop: null,
+    extractDownload: null,
     replayPath: null,
     startedAt: Date.now(),
     step: 0,
@@ -2580,20 +2580,16 @@ function syncTableTools(turn) {
 let visibleExtractSaveTurn = null;
 
 function showExtractSaveTool(turn, loop) {
-  turn.extractLoop = loop;
-  const visible = Boolean(loop?.downloads?.availableDownloadSource());
-  turn.tools.querySelector('.tool-save-extract').classList.toggle('hidden', !visible);
-  visibleExtractSaveTurn = visible ? turn : null;
+  turn.extractDownload = turn.outcome === 'done' ? loop?.downloads?.completedDownload(refreshSecretVault) : null;
+  if (!turn.extractDownload) return;
+  turn.tools.querySelector('.tool-save-extract').classList.remove('hidden');
+  visibleExtractSaveTurn = turn;
 }
 
 function hideExtractSaveTools() {
-  for (const button of messageStream.querySelectorAll('.tool-save-extract')) button.classList.add('hidden');
-  visibleExtractSaveTurn = null;
-}
-
-function hideExtractSaveToolOnTabChange(tabId) {
   const turn = visibleExtractSaveTurn;
-  if (!turn || turn.extractLoop?.targetTabId !== tabId) return;
+  if (!turn) return;
+  turn.extractDownload = null;
   turn.tools.querySelector('.tool-save-extract').classList.add('hidden');
   visibleExtractSaveTurn = null;
 }
@@ -2613,23 +2609,20 @@ function saveExtractMessage(result, storedAt) {
 }
 
 async function saveExtractedResult(turn, button) {
-  const loop = turn.extractLoop;
-  const source = loop?.downloads?.availableDownloadSource();
-  if (!source || runActive || currentAgentLoop?.isRunning) return;
-  const storedAt = loop.downloads.availableDownloadSourceStoredAt();
+  const download = turn.extractDownload;
+  if (!download || runActive || currentAgentLoop?.isRunning) return;
   button.disabled = true;
   try {
-    const result = await loop.refreshSecretVault()
-      .then(() => loop.downloads.saveDownloadFromSource(loop.targetTabId, {
-        source,
-        format: source === 'extract_table' ? 'csv' : 'md',
-      }))
-      .catch((error) => ({ ok: false, reason: secretVault.redact(error?.message || 'unknown') }));
-    turn.saveNotice.textContent = saveExtractMessage(result, storedAt);
-    turn.saveNotice.classList.remove('hidden');
+    const result = await download.save();
+    if (visibleExtractSaveTurn === turn && ['no_source_result', 'tab_closed', 'secret_values_registered'].includes(result.reason)) {
+      hideExtractSaveTools();
+    }
+    turn.saveNotice.textContent = saveExtractMessage(result, download.storedAt);
+  } catch {
+    turn.saveNotice.textContent = saveExtractMessage();
   } finally {
+    turn.saveNotice.classList.remove('hidden');
     button.disabled = false;
-    showExtractSaveTool(turn, loop);
   }
 }
 
@@ -5114,7 +5107,6 @@ function setupTabListeners() {
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.url) hideExtractSaveToolOnTabChange(tabId);
     const watched = headerTabId({
       running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
       targetTabId: currentAgentLoop?.targetTabId,

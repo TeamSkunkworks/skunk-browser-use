@@ -1,4 +1,5 @@
 import { RunStoppedError, RunTimeLimitError, urlsEqualIgnoreHash } from './agent-loop-utils.js';
+import { ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, utf8ByteLength } from '../page-tools.js';
 
 const DOWNLOAD_INVALIDATING_ACTIONS = new Set([
@@ -131,7 +132,8 @@ export class AgentDownload {
     return Boolean(currentUrl && urlsEqualIgnoreHash(url, currentUrl));
   }
 
-  storeDownloadSource(source, action, tabId, result, url = null, documentId = null) {
+  storeDownloadSource(source, action, tabId, result, url = null, document = null) {
+    const documentId = document?.id ?? null;
     const chunk = result?.ok && !(this.getSecretVault()?.entries?.length > 0)
       ? parseDownloadChunk(source, result.download)
       : null;
@@ -147,7 +149,7 @@ export class AgentDownload {
       && prev?.nextCursor === cursor
       && prev.tabId === (tabId ?? null)
       && prev.ref === ref
-      && prev.documentId === (documentId ?? null)
+      && prev.documentId === documentId
       && urlsEqualIgnoreHash(prev.url, url);
     const data = continues
       ? appendDownloadChunk(source, prev, chunk)
@@ -157,7 +159,8 @@ export class AgentDownload {
       ref,
       tabId: tabId ?? null,
       url: url ?? null,
-      documentId: documentId ?? null,
+      documentId,
+      loaderId: document?.loaderId,
       storedAt: continues ? prev.storedAt : Date.now(),
     };
     this.downloadSourceInvalidated[source] = false;
@@ -170,9 +173,28 @@ export class AgentDownload {
     return ['extract_table', 'read'].find((source) => isSavableDownload(this.lastDownloadSources?.[source])) ?? '';
   }
 
-  availableDownloadSourceStoredAt() {
+  completedDownload(refreshSecretVault) {
     const source = this.availableDownloadSource();
-    return source ? this.lastDownloadSources[source].storedAt : null;
+    if (!source) return null;
+    const data = this.lastDownloadSources[source];
+    const controller = this.cdpController;
+    const format = source === 'extract_table' ? 'csv' : 'md';
+    return {
+      storedAt: data.storedAt,
+      save: () => saveSourceContent(controller, source, data, {
+        format,
+        async validateTab(tab) {
+          if (!tab) return { ok: false, reason: 'tab_closed' };
+          if ((await refreshSecretVault()).entries.length) return { ok: false, reason: 'secret_values_registered' };
+          const current = await ignoreErrorAsync(() => controller.readMainDocument(data.tabId), null);
+          if (!current || !data.loaderId || current.loaderId !== data.loaderId || !urlsEqualIgnoreHash(data.url, current.url)) {
+            if (!await ignoreErrorAsync(() => chrome.tabs.get(data.tabId), null)) return { ok: false, reason: 'tab_closed' };
+            return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
+          }
+          return null;
+        },
+      }),
+    };
   }
 
   async extractAndSaveDownload(tabId, { source, format, filename, ref, maxRows, maxLength, frameId, sessionId, document } = {}) {
@@ -283,7 +305,7 @@ export class AgentDownload {
         }
         if (!chunk.exact) return failure('incomplete_source', true);
 
-        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl, sourceDocument?.id ?? null);
+        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl, sourceDocument);
         const data = this.lastDownloadSources[source];
         if (!data) return failure('incomplete_source', true);
         if (data.oversized) return failure('size_limit_exceeded', true);
@@ -395,14 +417,13 @@ export class AgentDownload {
     if (!isSavableDownload(data)) {
       return { ok: false, reason: 'incomplete_source', detail: incompleteSourceDetail(source, data) };
     }
-    const content = formatDownloadContent(source, data, format);
-    if (content == null) return { ok: false, reason: 'bad_format' };
-    if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
-    return this.cdpController.saveDownload(tabId, {
-      content,
-      format,
-      filename,
-      signal,
-    });
+    return saveSourceContent(this.cdpController, source, data, { format, filename, signal });
   }
+}
+
+function saveSourceContent(controller, source, data, options) {
+  const content = formatDownloadContent(source, data, options.format);
+  if (content == null) return { ok: false, reason: 'bad_format' };
+  if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
+  return controller.saveDownload(data.tabId, { ...options, content });
 }
