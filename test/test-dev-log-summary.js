@@ -379,6 +379,7 @@ test('support log computes and caches versions only when preparing its first ent
   const manifest = fileURLToPath(new URL('../extension/manifest.json', import.meta.url));
   const statSync = fs.statSync;
   let manifestStats = 0;
+  t.mock.method(Date, 'now', () => 0);
   t.mock.method(fs, 'statSync', (name, ...args) => {
     if (name === manifest) manifestStats += 1;
     return statSync(name, ...args);
@@ -439,10 +440,12 @@ for (const [suffix, code] of [['', 'ENOENT'], ['.1', 'EACCES']]) {
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    fs.writeFileSync(unreadable, '');
-    const readFile = fs.promises.readFile;
-    t.mock.method(fs.promises, 'readFile', async (name, ...args) => {
-      if (name !== unreadable) return readFile(name, ...args);
+    fs.writeFileSync(unreadable, ' \n');
+    const open = fs.promises.open;
+    let failedReads = 0;
+    t.mock.method(fs.promises, 'open', async (name, flags, ...args) => {
+      if (name !== unreadable || typeof flags !== 'number') return open(name, flags, ...args);
+      failedReads += 1;
       if (code === 'ENOENT') fs.unlinkSync(name);
       throw Object.assign(new Error('support log read failed'), { code });
     });
@@ -452,9 +455,55 @@ for (const [suffix, code] of [['', 'ENOENT'], ['.1', 'EACCES']]) {
     await flushDevLog();
 
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 1);
+    assert.equal(failedReads, 1);
     assert.deepEqual(warnings.mock.calls, []);
   });
 }
+
+test('support rotations keep trusted files without reopening them and recheck external changes', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-trusted-rotation-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const rotated = `${file}.1`;
+  const separated = path.join(dir, 'dev.support.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
+  const open = fs.promises.open;
+  const readPaths = [];
+  t.mock.method(fs.promises, 'open', (name, flags, ...args) => {
+    if ((name === file || name === rotated) && typeof flags === 'number') readPaths.push(name);
+    return open(name, flags, ...args);
+  });
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const log = async (step) => {
+    devLog({ kind: 'action', step, toConsole: false }, '', undefined, env);
+    await flushDevLog();
+  };
+
+  for (let step = 1; step <= 4; step += 1) await log(step);
+  assert.equal(JSON.parse(fs.readFileSync(rotated, 'utf8')).step, 3);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 4);
+  assert.deepEqual(readPaths, []);
+
+  const rawLine = '{"kind":"action","text":"legacy-body"}';
+  fs.appendFileSync(rotated, rawLine);
+  const changed = fs.readFileSync(rotated, 'utf8');
+  await log(5);
+  assert.equal(fs.readFileSync(rotated, 'utf8'), changed);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 4);
+  assert.equal(JSON.parse(fs.readFileSync(separated, 'utf8')).step, 5);
+  assert.deepEqual(readPaths, [rotated]);
+
+  const next = path.join(dir, 'external.jsonl');
+  fs.writeFileSync(next, `${JSON.stringify({ kind: 'action', step: 2 })}\n`);
+  fs.renameSync(next, rotated);
+  await log(6);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 6);
+  assert.equal(JSON.parse(fs.readFileSync(rotated, 'utf8')).step, 4);
+  assert.deepEqual(readPaths, [rotated, rotated]);
+});
 
 test('support log drains in order after slow rotation and reports dropped lines', { timeout: 5000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-queue-'));

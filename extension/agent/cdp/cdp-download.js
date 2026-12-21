@@ -75,9 +75,16 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
           const sizeInBytes = base64Encoded ? Math.floor(data.length * 3 / 4) - padding : data.length;
           if (sizeInBytes > byteLimit - byteLength) return failedPdf('size_limit_exceeded');
           if (data) {
-            const chunk = base64Encoded ? atob(data) : data;
+            let chunk;
+            if (base64Encoded && typeof Uint8Array.fromBase64 === 'function') {
+              chunk = Uint8Array.fromBase64(data);
+            } else {
+              const binary = base64Encoded ? atob(data) : data;
+              chunk = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i += 1) chunk[i] = binary.charCodeAt(i);
+            }
             chunks.push(chunk);
-            byteLength += chunk.length;
+            byteLength += chunk.byteLength;
           }
           if (eof) break;
         }
@@ -105,14 +112,9 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
 
       signal?.throwIfAborted();
       controller.assertTargetActive?.(target);
-      const pages = countPdfPages(chunks.join(''));
-      const bytes = new Uint8Array(byteLength);
-      let offset = 0;
-      for (const chunk of chunks) {
-        for (let i = 0; i < chunk.length; i += 1) bytes[offset++] = chunk.charCodeAt(i);
-      }
+      const pages = countPdfPages(chunks);
       const safeName = sanitizePdfFilename(filename, targetTitle);
-      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const blob = new Blob(chunks, { type: 'application/pdf' });
       if (!saveBlobToFile(blob, safeName)) return failedPdf('download_failed');
 
       const redactedUrl = targetUrl ? redactNetUrl(targetUrl, (text) => controller.secretVault.redact(text)) : '';

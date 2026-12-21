@@ -295,13 +295,15 @@ test('shutdownBridge drains delayed support log writes before exiting', async ()
       import { devLog } from './bridge/core/dev-log.js';
 
       const file = ${JSON.stringify(file)};
-      const append = fs.promises.appendFile;
+      const open = fs.promises.open;
       const started = Promise.withResolvers();
       const release = Promise.withResolvers();
-      fs.promises.appendFile = async (...args) => {
-        started.resolve();
-        await release.promise;
-        return append(...args);
+      fs.promises.open = async (destination, flags, ...args) => {
+        if (destination === file && flags === 'a') {
+          started.resolve();
+          await release.promise;
+        }
+        return open(destination, flags, ...args);
       };
       const { server } = await startBridge(0);
       const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };

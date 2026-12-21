@@ -18,6 +18,7 @@ import { createHistoryView } from './history/history-view.js';
 import { renderHistorySummary } from './history/history-summary.js';
 import { findOpenDrawer, focusFirstAvailable, syncBackgroundInert, syncConfirmationPendingBanner, trapTabFocus } from './ui/drawer-focus.js';
 import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './ui/chat-scroll.js';
+import { createLateRunUsageRouter } from './ui/late-run-usage.js';
 import { encodeGifInWorker } from './agent/media/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/media/gif-frames.js';
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './ui/gif-object-url.js';
@@ -66,6 +67,10 @@ const chatViewport = document.getElementById('chatViewport');
 const btnJumpToBottom = document.getElementById('btnJumpToBottom');
 let chatFollowingBottom = true;
 let chatFocusScrollHeld = false;
+let pendingChatScrollFrame = null;
+let forceChatScroll = false;
+const STEP_SHOT_LIMIT = 8;
+const stepShots = new Map();
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
 const turnsByLogs = new WeakMap();
@@ -453,7 +458,7 @@ function setRadioValue(name, value) {
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
-const runsById = new Map();
+const lateRunUsage = createLateRunUsageRouter({ activeRun: () => currentAgentLoop });
 
 const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
@@ -537,7 +542,10 @@ function clearReadContinuation() {
   currentAgentLoop?.invalidateReadContinuation();
 }
 let userInstructions = '';
+let savedUserInstructions = '';
 let applyUserInstructionsToScheduled = false;
+const USER_INSTRUCTIONS_SAVE_DELAY_MS = 400;
+let userInstructionsSaveTimer = null;
 
 function renderUserInstructionsCount() {
   if (!drawerUserInstructionsCount) return;
@@ -555,7 +563,8 @@ function syncUserInstructionsEditor() {
 
 function applySavedUserInstructions(value) {
   const saved = typeof value === 'string' ? value : '';
-  if (userInstructions !== saved) preparedStandby = false;
+  if (savedUserInstructions !== saved) preparedStandby = false;
+  savedUserInstructions = saved;
   userInstructions = saved;
   if (drawerUserInstructions && document.activeElement === drawerUserInstructions) {
     drawerUserInstructionsNotice?.classList.toggle('hidden', drawerUserInstructions.value === saved);
@@ -564,6 +573,18 @@ function applySavedUserInstructions(value) {
   }
 }
 
+
+function flushUserInstructions() {
+  if (userInstructionsSaveTimer === null) return;
+  clearTimeout(userInstructionsSaveTimer);
+  userInstructionsSaveTimer = null;
+  userInstructions = drawerUserInstructions.value;
+  if (userInstructions === savedUserInstructions) return;
+  savedUserInstructions = userInstructions;
+  preparedStandby = false;
+  void chrome.storage.local.set({ userInstructions }).catch((error) => console.error('Could not save user instructions', error));
+  if (promptInput.value.trim()) maybePrepareSession();
+}
 
 function maybePrepareSession() {
   if (runActive || !bridgeClient.isConnected || !secretVaultLoaded || !agentState.loggedIn) return;
@@ -583,7 +604,7 @@ function maybePrepareSession() {
     conversationId,
     url: secretVault.redact(rawUrl),
     screenToModel: supportsImages && !hasSecrets && modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
-    userInstructions: secretVault.redact(userInstructions),
+    userInstructions: secretVault.redact(savedUserInstructions),
   });
 }
 let agentState = { installed: false, loggedIn: false };
@@ -1163,10 +1184,7 @@ async function init() {
 
   bridgeClient.onStatusChange = handleBridgeStatus;
   bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
-  bridgeClient.onLateUsage = (msg) => {
-    const targetLoop = msg?.runId ? runsById.get(msg.runId) : null;
-    if (targetLoop) targetLoop.recordLateUsage(msg.usage, msg.step, msg.queryId);
-  };
+  bridgeClient.onLateUsage = lateRunUsage.record;
 
   setupEventListeners();
   setupBackgroundCommunication();
@@ -1758,8 +1776,17 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
 
 function clearMessageArea() {
   clearReadContinuation();
+  lateRunUsage.clear();
+  for (const image of stepShots.values()) image.removeAttribute('src');
+  stepShots.clear();
+  hideExtractSaveTools();
   messageStream.innerHTML = '';
   currentTurnElements = null;
+  if (pendingChatScrollFrame !== null) {
+    cancelAnimationFrame(pendingChatScrollFrame);
+    pendingChatScrollFrame = null;
+    forceChatScroll = false;
+  }
   chatFollowingBottom = true;
   chatFocusScrollHeld = false;
   syncChatJumpButton();
@@ -1889,7 +1916,7 @@ async function executeAgentTurn(goal, turn, options, request) {
         mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
       },
       onObservation: (view) => updateRunView(view, turn),
-      onMetrics: (metrics) => renderRunMetrics(turn, metrics),
+      onMetrics: createTurnMetricsRenderer(turn),
       onStatusChange: (statusInfo) => {
         setTurnStatus(turn, statusInfo.text);
         mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
@@ -1945,13 +1972,6 @@ async function executeAgentTurn(goal, turn, options, request) {
     });
     request.preparedScheduledTabId = null;
     renderSubmitControls();
-    if (loop.runId) {
-      runsById.set(loop.runId, loop);
-      if (runsById.size > 32) {
-        const oldestKey = runsById.keys().next().value;
-        runsById.delete(oldestKey);
-      }
-    }
     const result = await runPromise;
     executionStarted = Boolean(executionStarted || result.executionStarted);
     captureCompletion();
@@ -1998,7 +2018,10 @@ async function executeAgentTurn(goal, turn, options, request) {
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null, ...(mcp ? { agent: options.agent } : {}) });
     return options.batchMeta ? executionStarted : undefined;
   } finally {
-    if (currentAgentLoop === loop) currentAgentLoop = null;
+    if (currentAgentLoop === loop) {
+      if (loop?.runId) lateRunUsage.remember(loop.runId, loop.createLateUsageHandler());
+      currentAgentLoop = null;
+    }
     if (!separateRun && options?.isolateConversation) {
       bridgeClient.endConversation(conversationId);
       conversationId = newConversationId();
@@ -2976,6 +2999,10 @@ function updateTurnMeta(turn) {
   turn.metaText.textContent = `STEP ${String(turn.step).padStart(2, '0')} · ${formatClock(Date.now() - turn.startedAt)}${tokens ? ` · ${tokens}` : ''}`;
 }
 
+function createTurnMetricsRenderer(turn) {
+  return (metrics) => renderRunMetrics(turn, metrics);
+}
+
 function renderRunMetrics(turn, metrics) {
   if (!turn?.metricsBody || !metrics) return;
   turn.metrics = metrics.totals;
@@ -3074,7 +3101,7 @@ function updateRunView(view, turn) {
 
 async function finishRunGif(turn) {
   const frames = turn?.gifFrames || [];
-  if (!frames.length || !turn.gifImg) {
+  if (!frames.length || !turn.gifImg || !turn.card.isConnected) {
     if (turn?.gifFrames) turn.gifFrames = [];
     return;
   }
@@ -3084,6 +3111,7 @@ async function finishRunGif(turn) {
     const encoded = await rasterizeGifFrames(frames, { onFrame: (frame) => { firstFrame ??= frame; } });
     if (!encoded.length) return;
     const bytes = await encodeGifInWorker(encoded, { delayCs: GIF_FRAME_DELAY_CS });
+    if (!turn.card.isConnected) return;
     const blob = new Blob([bytes], { type: 'image/gif' });
     if (reducedMotion.matches) {
       turn.gifPreview = `data:image/jpeg;base64,${firstFrame}`;
@@ -3106,25 +3134,30 @@ async function finishRunGif(turn) {
 }
 
 function attachStepShot(turn, entry) {
-  if (!turn || !entry?.screenshot) return;
-  let img = turn.card.querySelector('.step-shot');
+  if (!entry?.screenshot) return;
+  const details = turn.thoughtDetails;
+  let img = stepShots.get(details);
   if (!img) {
+    if (stepShots.size === STEP_SHOT_LIMIT) {
+      const [oldDetails, oldImage] = stepShots.entries().next().value;
+      stepShots.delete(oldDetails);
+      oldImage.removeAttribute('src');
+      oldImage.remove();
+      if (!oldDetails.querySelector('.thought-body').firstChild) oldDetails.classList.add('hidden');
+    }
     img = document.createElement('img');
     img.className = 'step-shot';
     img.alt = t('step.alt');
-    turn.thoughtDetails.appendChild(img);
+    details.appendChild(img);
+    stepShots.set(details, img);
   }
-  turn.thoughtDetails.classList.remove('hidden');
+  details.classList.remove('hidden');
   img.src = `data:image/jpeg;base64,${entry.screenshot}`;
 }
 
 function appendThought(turn, line) {
-  if (turn.thoughtBody.dataset.filled === '1') {
-    turn.thoughtBody.textContent += `\n${line}`;
-  } else {
-    turn.thoughtBody.textContent = line;
-    turn.thoughtBody.dataset.filled = '1';
-  }
+  const body = turn.thoughtBody;
+  body.append(body.firstChild ? `\n${line}` : line);
   turn.thoughtDetails.classList.remove('hidden');
 }
 
@@ -3751,7 +3784,12 @@ function scrollChatToBottom(force = false) {
   chatFollowingBottom = true;
   chatFocusScrollHeld = false;
   syncChatJumpButton();
-  requestAnimationFrame(() => {
+  forceChatScroll ||= force;
+  if (pendingChatScrollFrame !== null) return;
+  pendingChatScrollFrame = requestAnimationFrame(() => {
+    const force = forceChatScroll;
+    pendingChatScrollFrame = null;
+    forceChatScroll = false;
     if (!force && !chatFollowingBottom) return;
     if (!force && focusInMessageStream()) {
       chatFocusScrollHeld = true;
@@ -5242,15 +5280,18 @@ function setupSettingsDrawerListeners() {
     });
   }
   if (drawerUserInstructions) {
-    drawerUserInstructions.addEventListener('input', async () => {
+    drawerUserInstructions.addEventListener('input', () => {
       userInstructions = drawerUserInstructions.value;
       drawerUserInstructionsNotice?.classList.add('hidden');
       renderUserInstructionsCount();
-      preparedStandby = false;
-      await chrome.storage.local.set({ userInstructions });
-      if (promptInput.value.trim().length > 0) maybePrepareSession();
+      clearTimeout(userInstructionsSaveTimer);
+      userInstructionsSaveTimer = setTimeout(flushUserInstructions, USER_INSTRUCTIONS_SAVE_DELAY_MS);
     });
-    drawerUserInstructions.addEventListener('blur', syncUserInstructionsEditor);
+    drawerUserInstructions.addEventListener('blur', () => {
+      flushUserInstructions();
+      syncUserInstructionsEditor();
+    });
+    window.addEventListener('pagehide', flushUserInstructions);
   }
   if (drawerUserInstructionsScheduled) {
     drawerUserInstructionsScheduled.onchange = async () => {
@@ -5397,10 +5438,6 @@ function setupBackgroundCommunication() {
     const session = cdpController.session;
     if (session) chrome.debugger.detach(session.target).catch(() => {});
   });
-
-  setInterval(() => {
-    chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
-  }, 30000);
 }
 
 async function getFocusedTabId() {

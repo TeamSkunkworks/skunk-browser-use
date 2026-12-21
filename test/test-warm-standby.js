@@ -279,7 +279,8 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   assert.equal(calls.length, 5);
 });
 
-test('panel warns when saved instructions differ from the focused draft and uses the latest save for runs', async () => {
+test('panel debounces instruction storage and standby updates, then flushes on blur and pagehide', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const listeners = new Map();
@@ -297,6 +298,9 @@ test('panel warns when saved instructions differ from the focused draft and uses
     } },
     USER_INSTRUCTIONS_LIMIT,
     document: { activeElement: null },
+    window: { addEventListener: (event, handler) => listeners.set(event, handler) },
+    setTimeout,
+    clearTimeout,
     promptInput: { value: 'goal' },
     chrome: { storage: { local: {
       get: async () => ({}),
@@ -331,9 +335,20 @@ ${section('    if (changes.userInstructions', '    if (changes.applyUserInstruct
   assert.ok(noticeClasses.has('hidden'));
 
   context.document.activeElement = editor;
+  editor.value = 'local';
+  listeners.get('input')();
+  t.mock.timers.tick(200);
   editor.value = 'local draft';
-  await listeners.get('input')();
+  listeners.get('input')();
+  assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
+  t.mock.timers.tick(399);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(prepared, ['old', 'latest']);
+  await run('unflushed editor');
+  assert.equal(queries.at(-1).userInstructions, 'local draft');
+  t.mock.timers.tick(1);
   assert.deepEqual(saved, ['local draft']);
+  assert.deepEqual(prepared, ['old', 'latest', 'local draft']);
   receive('local draft');
   assert.ok(noticeClasses.has('hidden'));
   receive('remote');
@@ -360,16 +375,29 @@ ${section('    if (changes.userInstructions', '    if (changes.applyUserInstruct
   assert.ok(!noticeClasses.has('hidden'));
 
   editor.value = 'remote edited';
-  await listeners.get('input')();
+  listeners.get('input')();
+  assert.deepEqual(saved, ['local draft']);
+  context.document.activeElement = null;
+  listeners.get('blur')();
+  assert.equal(editor.value, 'remote edited');
   assert.deepEqual(saved, ['local draft', 'remote edited']);
+  assert.equal(prepared.at(-1), 'remote edited');
   assert.ok(noticeClasses.has('hidden'));
+
+  context.document.activeElement = editor;
+  editor.value = 'final edit';
+  listeners.get('input')();
+  listeners.get('pagehide')();
+  assert.equal(prepared.at(-1), 'final edit');
+  t.mock.timers.tick(500);
+  assert.deepEqual(saved, ['local draft', 'remote edited', 'final edit']);
 });
 
 function createPanelRunHarness(source, overrides = {}) {
   const start = source.indexOf('async function executeAgentTurn(');
   const end = source.indexOf('\n}', source.indexOf('async function saveTurnToHistory(', start)) + 2;
   const submitHelpersStart = source.indexOf('function releaseSubmit(', end);
-  const submitHelpersEnd = source.indexOf('async function handleUserSubmit(', submitHelpersStart);
+  const submitHelpersEnd = source.indexOf('function submitBusy(', submitHelpersStart);
   const queries = [];
   const history = [];
   const closedConversations = [];
@@ -380,6 +408,10 @@ function createPanelRunHarness(source, overrides = {}) {
     chatHistory: {},
     chatGeneration: 0,
     activeSubmit: null,
+    submitQueue: [],
+    readContinuations: new Map(),
+    readContinuationGeneration: 0,
+    renderSubmitControls: noop,
     bridgeClient: { endConversation: (id) => closedConversations.push(id) },
     chrome: { storage: { local: { get: async () => ({}) } } },
     cdpController: {},
@@ -406,6 +438,7 @@ function createPanelRunHarness(source, overrides = {}) {
       }
     },
     describeRunResult: (result) => result,
+    createTurnMetricsRenderer: () => noop,
     activeBatch: null,
     currentAgentLoop: null,
     runActive: false,

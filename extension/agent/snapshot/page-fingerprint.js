@@ -6,9 +6,8 @@ export const PAGE_CHANGE_TEXT_SAMPLE = 180;
 export const PAGE_CHANGE_LABEL_LIMIT = 40;
 export const PAGE_CHANGE_TEXT_LIMIT = 80;
 
-export function hashText(value) {
+export function hashText(value, hash = 5381) {
   const text = String(value ?? '');
-  let hash = 5381;
   for (let i = 0; i < text.length; i += 1) {
     hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
   }
@@ -56,10 +55,7 @@ export function pageChangeKey(parts) {
   const limit = Math.min(controls.length, PAGE_CHANGE_CONTROL_LIMIT);
   let hash = 5381;
   for (let i = 0; i < limit; i += 1) {
-    const key = `${controlKey(controls[i])};`;
-    for (let c = 0; c < key.length; c += 1) {
-      hash = ((hash << 5) + hash + key.charCodeAt(c)) | 0;
-    }
+    hash = hashText(`${controlKey(controls[i])};`, hash);
   }
   const bodyText = String(input.bodyText || '');
   const visibleText = String(input.visibleText || '');
@@ -246,7 +242,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       }
     }
     const controls = [];
-    const clipKeys = [];
+    let clipHash = 5381;
     let cacheKey = '';
     if (identities) {
       let active = doc.activeElement;
@@ -285,7 +281,8 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         clipKey.push(identity(el), el.getAttribute('aria-valuetext'), el.getAttribute('aria-valuenow'),
           el.getAttribute('aria-valuemin'), el.getAttribute('aria-valuemax'), el.min, el.max);
       }
-      clipKeys.push(JSON.stringify(clipKey));
+      clipHash = hashText(JSON.stringify(clipKey), clipHash);
+      clipHash = hashText(';', clipHash);
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       const tag = String(el.tagName || '').toLowerCase();
       const ariaLabel = el.getAttribute('aria-label') || '';
@@ -326,7 +323,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       controls,
       bodyText: (doc.body ? String(doc.body.textContent || '') : '') + shadowTexts.join(' '),
       visibleText: (doc.body ? String(doc.body.innerText || '') : '') + shadowTexts.join(' '),
-    }) + '|' + clipKeys.join(';');
+    }) + '|' + clipHash;
     const frameKeys = [];
     for (const root of roots) {
       for (const frame of root.querySelectorAll('iframe, frame')) {

@@ -1413,6 +1413,163 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
     }));
 }
 
+run('#2074: 실행 중과 완료 직후에 토큰을 반영하고 새 대화에서는 이전 턴을 갱신하지 않는다', () => {
+  let socket;
+  return openSidepanel({
+    storage: { historyEnabled: false, uiLocale: 'en' },
+    bridge: (ws) => {
+      socket = ws;
+      bridgeHandler(() => {})(ws);
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      const { createStepMetric } = await import('./agent/run-metrics.js');
+      AgentLoop.prototype.start = async function ({ bridgeClient }) {
+        this.runId = 'panel-late-run';
+        this.currentStep = 1;
+        this.stepMetrics.push({ ...createStepMetric(1), usage: { totalTokens: 10 } });
+        this.onStepLog({ step: 1, action: 'snapshot', reason: 'Inspect page' });
+        this.emitMetrics();
+        bridgeClient.ws.addEventListener('message', ({ data }) => {
+          window.__receivedLateUsage = JSON.parse(data).usage?.totalTokens;
+        });
+        return new Promise((resolve) => {
+          window.__finishLateRun = () => {
+            this.finalMetricsRef = this.runMetrics();
+            resolve({ success: true, message: 'Complete', metrics: this.finalMetricsRef });
+          };
+        });
+      };
+    });
+    await submitGoal(page, GOAL);
+    await page.waitForFunction(() => typeof window.__finishLateRun === 'function');
+    const emit = (totalTokens) => socket.send(JSON.stringify({
+      type: 'late_usage', runId: 'panel-late-run', step: 1, usage: { totalTokens },
+    }));
+
+    emit(5);
+    await waitForText(page, '.turn-meta', '15 토큰');
+    await page.evaluate(() => window.__finishLateRun());
+    await waitForText(page, '.turn-status-text', '15 토큰');
+    emit(10);
+    await waitForText(page, '.turn-status-text', '25 토큰');
+    await page.evaluate(() => { window.__oldTokenStatus = document.querySelector('.turn-status-text'); });
+    await page.click('#btnNewChat');
+    emit(90);
+    await page.waitForFunction(() => window.__receivedLateUsage === 90);
+    assert.match(await page.evaluate(() => window.__oldTokenStatus.textContent), /25 토큰/);
+    assert.strictEqual(await page.locator('.agent-turn').count(), 0);
+  });
+});
+
+run('#2074: 스텝 생각을 추가해도 이전 텍스트를 유지하고 같은 프레임에서 한 번만 스크롤한다', () =>
+  openSidepanel({ bridge: answerWith('완료') }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      AgentLoop.prototype.start = async function () {
+        window.__appendTraceStep = this.onStepLog;
+        return new Promise((resolve) => {
+          window.__finishTrace = () => resolve({ success: true, message: '완료' });
+        });
+      };
+    });
+    await submitGoal(page, GOAL);
+    await page.waitForFunction(() => typeof window.__appendTraceStep === 'function');
+    const observed = await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      const viewport = document.getElementById('chatViewport');
+      const body = document.querySelector('.thought-body');
+      const summary = document.querySelector('.turn-thought summary');
+      const frames = [];
+      const originalFrame = window.requestAnimationFrame;
+      const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+      let scrolls = 0;
+      Object.defineProperty(viewport, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop.get.call(viewport),
+        set: (value) => {
+          scrolls += 1;
+          scrollTop.set.call(viewport, value);
+        },
+      });
+      window.requestAnimationFrame = (callback) => frames.push(callback);
+      try {
+        window.__appendTraceStep({ step: 1, action: 'snapshot', thought: 'first <tag>' });
+        const first = body.firstChild;
+        window.__appendTraceStep({ step: 2, action: 'snapshot', thought: 'second\nline' });
+        summary.focus();
+        summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+        summary.focus();
+        const frameCount = frames.length;
+        for (const callback of frames.splice(0)) callback(performance.now());
+        const forcedScrolls = scrolls;
+
+        document.getElementById('promptInput').focus();
+        window.__appendTraceStep({ step: 3, action: 'snapshot', thought: 'third' });
+        summary.focus();
+        for (const callback of frames.splice(0)) callback(performance.now());
+        return {
+          frameCount,
+          forcedScrolls,
+          automaticScrolls: scrolls - forcedScrolls,
+          keptFirst: body.firstChild === first,
+          text: body.textContent,
+        };
+      } finally {
+        window.requestAnimationFrame = originalFrame;
+        delete viewport.scrollTop;
+      }
+    });
+    assert.deepStrictEqual(observed, {
+      frameCount: 1,
+      forcedScrolls: 1,
+      automaticScrolls: 0,
+      keptFirst: true,
+      text: 'Step 1 · first <tag>\nStep 2 · second\nline\nStep 3 · third',
+    });
+    await page.evaluate(() => window.__finishTrace());
+  }));
+
+run('#2074: 이전 턴의 행과 생각은 남기고 최근 스텝 화면만 보관한다', () =>
+  openSidepanel({ bridge: answerWith('완료'), storage: { historyEnabled: false } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'red';
+      ctx.fillRect(0, 0, 1, 1);
+      const first = canvas.toDataURL('image/jpeg').split(',')[1];
+      ctx.fillStyle = 'blue';
+      ctx.fillRect(0, 0, 1, 1);
+      const second = canvas.toDataURL('image/jpeg').split(',')[1];
+      window.__latestStepShotSrc = `data:image/jpeg;base64,${second}`;
+      AgentLoop.prototype.start = async function ({ goal }) {
+        this.onStepLog({ step: 1, action: 'snapshot', thought: goal, screenshot: first });
+        this.onStepLog({ step: 2, action: 'snapshot', screenshot: second });
+        return { success: true, message: goal };
+      };
+    });
+
+    for (let i = 1; i <= 9; i += 1) {
+      await submitGoal(page, `screenshot turn ${i}`);
+      await waitForCount(page, '.agent-turn:not(.is-running)', i);
+    }
+    const turns = page.locator('.agent-turn');
+    assert.strictEqual(await turns.first().locator('.step-list > li').count(), 2);
+    assert.strictEqual(await turns.first().locator('.thought-body').textContent(), 'Step 1 · screenshot turn 1');
+    assert.strictEqual(await turns.first().locator('.step-shot').count(), 0);
+    assert.strictEqual(await page.locator('.step-shot').count(), 8);
+    assert.strictEqual(await turns.last().locator('.step-shot').getAttribute('src'), await page.evaluate(() => window.__latestStepShotSrc));
+
+    await page.click('#btnNewChat');
+    assert.strictEqual(await page.locator('.step-shot').count(), 0);
+  }));
+
 run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 행과 합계를 갱신한다', () =>
   openSidepanel({ bridge: answerWith('지표 확인 완료') }, async (page) => {
     await waitForReady(page);
@@ -2784,6 +2941,21 @@ run('사이드패널은 ?tabId로 받은 탭 번호를 포함한 포트 이름�
     assert.deepStrictEqual(await page.evaluate(() => window.__agyPorts), [`agy-sidepanel-${TAB_ID}`]);
   }),
 );
+
+run('#2074: 열린 패널에서는 예약 확인 요청을 주기적으로 보내지 않는다', () =>
+  openSidepanel({ bridge: answerWith('완료'), controlClock: true }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const sendMessage = chrome.runtime.sendMessage;
+      window.__panelScheduleChecks = [];
+      chrome.runtime.sendMessage = (message) => {
+        if (message.type === 'CHECK_SCHEDULES_NOW') window.__panelScheduleChecks.push(message);
+        return sendMessage(message);
+      };
+    });
+    await page.clock.runFor(61_000);
+    assert.deepStrictEqual(await page.evaluate(() => window.__panelScheduleChecks), []);
+  }));
 
 run('#2063: 백그라운드 포트가 끊기고 첫 재연결이 실패해도 다시 연결한다', () =>
   openSidepanel({ controlClock: true }, async (page) => {

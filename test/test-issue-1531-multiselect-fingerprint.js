@@ -14,7 +14,7 @@ function makeSelect({ multiple = false, value = '', selected = [] } = {}) {
   };
 }
 
-function fingerprintOf(elements) {
+function fingerprintOf(elements, externalFrames = false) {
   const doc = {
     title: 'T',
     scrollingElement: { scrollTop: 0 },
@@ -25,8 +25,9 @@ function fingerprintOf(elements) {
     },
     querySelectorAll: () => elements,
   };
-  const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript()}`);
-  return run(doc, { href: 'https://example.com/filter' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
+  const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript({ externalFrames })}`);
+  const result = run(doc, { href: 'https://example.com/filter' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
+  return externalFrames ? result.fingerprint : result;
 }
 
 test('stall detection sees current page, collapsed controls, and mixed toggle states', () => {
@@ -67,6 +68,22 @@ test('an empty multiple selection differs from one selected empty option value',
   const none = fingerprintOf([makeSelect({ multiple: true, value: '', selected: [] })]);
   const emptyValue = fingerprintOf([makeSelect({ multiple: true, value: '', selected: [''] })]);
   assert.notStrictEqual(emptyValue, none);
+});
+
+test('live fingerprints omit large raw action URLs but distinguish their changes', () => {
+  const action = `https://example.com/update/${'private-segment'.repeat(100)}`;
+  for (const externalFrames of [false, true]) {
+    const fingerprint = (change) => fingerprintOf(Array.from({ length: 100 }, (_, index) => ({
+      ...makeSelect(),
+      tagName: 'BUTTON',
+      getAttribute: (name) => name === 'formaction' ? `${action}/${index}${index === 99 ? change : ''}` : null,
+    })), externalFrames);
+    const initial = fingerprint('');
+    assert.ok(initial.length < 500);
+    assert.doesNotMatch(initial, /private-segment/);
+    assert.equal(fingerprint(''), initial);
+    assert.notEqual(fingerprint('/new'), initial);
+  }
 });
 
 test('a non-multiple select fingerprint follows its single value', () => {

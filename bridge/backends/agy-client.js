@@ -289,6 +289,7 @@ function firstLine(text) {
 }
 
 const WINDOWS_PROCESS_LIST_SENTINEL = '__AGY_WIN32_PROCESS_END__';
+const WINDOWS_PROCESS_SENTINEL_OVERLAP = WINDOWS_PROCESS_LIST_SENTINEL.length - 1;
 const WINDOWS_PROCESS_WORKER_IDLE_MS = 15000;
 const WINDOWS_PROCESS_LIST_COMMAND = [
   'while (($line = [Console]::In.ReadLine()) -ne $null) {',
@@ -389,24 +390,32 @@ function ensureWindowsProcessWorker() {
   child.stdout?.setEncoding?.('utf8');
   child.stdout?.on('data', (chunk) => {
     const req = worker.active;
-    if (!req || req.overflowed) return;
+    if (!req) return;
     const incoming = String(chunk);
-    if (Buffer.byteLength(req.output) + Buffer.byteLength(incoming) > WINDOWS_PROCESS_LIST_MAX_BYTES) {
-      req.overflowed = true;
-      req.output = '';
-      disposeWindowsProcessWorker(worker, true);
+    req.outputBytes += Buffer.byteLength(incoming);
+    if (req.outputBytes > WINDOWS_PROCESS_LIST_MAX_BYTES) {
       failActive(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
+      disposeWindowsProcessWorker(worker, true);
       return;
     }
-    req.output += incoming;
-    const sentinelIndex = req.output.indexOf(WINDOWS_PROCESS_LIST_SENTINEL);
-    if (sentinelIndex !== -1) {
-      const payload = req.output.slice(0, sentinelIndex);
-      worker.active = null;
-      clearTimeout(req.timer);
-      armIdle();
-      req.resolve(parseWindowsProcessLines(payload));
+    const tail = req.outputTail;
+    const boundaryIndex = tail
+      ? (tail + incoming.slice(0, WINDOWS_PROCESS_SENTINEL_OVERLAP)).indexOf(WINDOWS_PROCESS_LIST_SENTINEL)
+      : -1;
+    const chunkIndex = boundaryIndex < 0 ? incoming.indexOf(WINDOWS_PROCESS_LIST_SENTINEL) : -1;
+    req.output.push(incoming);
+    if (boundaryIndex < 0 && chunkIndex < 0) {
+      req.outputTail = (incoming.length < WINDOWS_PROCESS_SENTINEL_OVERLAP ? tail + incoming : incoming)
+        .slice(-WINDOWS_PROCESS_SENTINEL_OVERLAP);
+      return;
     }
+    const output = req.output.join('');
+    const sentinelIndex = boundaryIndex < 0 ? chunkIndex : boundaryIndex - tail.length;
+    const payload = output.slice(0, output.length - incoming.length + sentinelIndex);
+    worker.active = null;
+    clearTimeout(req.timer);
+    armIdle();
+    req.resolve(parseWindowsProcessLines(payload));
   });
   child.stderr?.setEncoding?.('utf8');
   child.stderr?.on('data', (chunk) => {
@@ -424,10 +433,6 @@ function ensureWindowsProcessWorker() {
     disposeWindowsProcessWorker(worker, false);
     const req = worker.active;
     if (!req) return;
-    if (req.overflowed) {
-      failActive(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
-      return;
-    }
     if (code !== 0) {
       const terminated = signal ? ` (${signal})` : '';
       failActive(`PowerShell exited with code ${code ?? 'unknown'}${terminated}`);
@@ -477,9 +482,10 @@ export function listWindowsProcesses(timeoutMs = WINDOWS_PROCESS_LIST_TIMEOUT_MS
       }
       clearTimeout(worker.idleTimer);
       const req = {
-        output: '',
+        output: [],
+        outputBytes: 0,
+        outputTail: '',
         stderrOutput: '',
-        overflowed: false,
         timer: null,
         resolve: (value) => {
           finish(value);
@@ -2290,6 +2296,7 @@ const MARKER_BREAK = 0;
 const MARKER_WILD = 1;
 const MARKER_LATIN = 2;
 const MARKER_LOOKALIKE = 3;
+const MARKER_CLASS_CACHE_LIMIT = 4096;
 const markerClassCache = new Map();
 
 function markerClass(char, code) {
@@ -2308,7 +2315,7 @@ function markerClass(char, code) {
       ? { kind: MARKER_LOOKALIKE, upper: mapped.charCodeAt(0) }
       : { kind: MARKER_WILD, upper: 0 };
   }
-  markerClassCache.set(char, classified);
+  if (markerClassCache.size < MARKER_CLASS_CACHE_LIMIT) markerClassCache.set(char, classified);
   return classified;
 }
 

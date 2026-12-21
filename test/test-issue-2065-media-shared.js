@@ -67,6 +67,7 @@ endobj
 << /Type /Pages /Metadata << /Count 90 /Details << /Example (<< /Type /Pages /Count 99 >>) >> >> /Count 5 /Kids [1 0 R 2 0 R] >>
 endobj`;
   assert.equal(countPdfPages(pdf), 5);
+  assert.equal(countPdfPages(Array.from(new TextEncoder().encode(pdf), (byte) => Uint8Array.of(byte))), 5);
   assert.equal(countPdfPages('<< /Type /Page >>\n<< /Type /Page >>\n<< /Type /PagesTree /Count 27 >>'), 2);
   assert.equal(countPdfPages('<< /Count 4 >>'), 4);
   assert.equal(countPdfPages(''), 1);

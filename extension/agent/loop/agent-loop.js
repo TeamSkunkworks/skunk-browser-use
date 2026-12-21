@@ -229,6 +229,77 @@ function isTypingAction(action) {
   return actionType === 'form_input' || (actionType === 'type' && !action.press_enter);
 }
 
+function accountQueryTokens(response) {
+  const usage = response?.usage;
+  const exact = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
+  if (Number.isSafeInteger(exact) && exact >= 0 && !usage?.incomplete) {
+    return { confirmed: exact, complete: true };
+  }
+  const minimum = usage?.minimumTotalTokens;
+  if (Number.isSafeInteger(minimum) && minimum >= 0) {
+    return { confirmed: minimum, complete: false };
+  }
+  return { confirmed: null, complete: false };
+}
+
+function settleQueryUsage(query) {
+  if (query.settled) return;
+  query.settled = true;
+  if (query.pending) {
+    query.pending = false;
+    query.stepMetric.pendingTokenQueries = Math.max(0, (query.stepMetric.pendingTokenQueries || 0) - 1);
+  }
+}
+
+function reconcileLateQueryUsage(query) {
+  if (!accountQueryTokens({ usage: query.lateUsage }).complete) return;
+  settleQueryUsage(query);
+  if (!query.missingAbortedUsage) return;
+  query.missingAbortedUsage = false;
+  query.stepMetric.tokenTotalMissing = --query.stepMetric.missingTokenReports > 0;
+}
+
+function applyLateUsage(stepMetrics, activeMetric, currentStep, query, usage, step) {
+  if (query) {
+    query.lateUsage = usage;
+    reconcileLateQueryUsage(query);
+  }
+  const { confirmed } = accountQueryTokens({ usage });
+  let stepMetric = query?.stepMetric;
+  if (!stepMetric && Number.isInteger(step) && step > 0) {
+    stepMetric = activeMetric?.step === step
+      ? activeMetric
+      : stepMetrics.find((metric) => metric?.step === step) || createStepMetric(step);
+  } else if (!stepMetric) {
+    stepMetric = activeMetric || stepMetrics.at(-1) || createStepMetric(currentStep || 1);
+  }
+  accumulateBridgeMetrics(stepMetric, { usage });
+  if (!stepMetric.usage && confirmed === null) return;
+  if (!stepMetrics.includes(stepMetric)) {
+    const insertAt = stepMetrics.findIndex((metric) => Number.isInteger(metric?.step) && metric.step > stepMetric.step);
+    if (insertAt === -1) stepMetrics.push(stepMetric);
+    else stepMetrics.splice(insertAt, 0, stepMetric);
+  }
+  return confirmed;
+}
+
+function updateFinalMetrics(finalMetrics, totals) {
+  if (!finalMetrics) return;
+  if (!totals.tokenTotalIncomplete) delete finalMetrics.tokenTotalIncomplete;
+  Object.assign(finalMetrics, totals);
+}
+
+function createCompletedUsageRecorder({ stepMetrics, activeMetric, currentStep, trackedQueries, onMetrics, finalMetrics, durationMs, retries }) {
+  return (usage, step, queryId) => {
+    if (!usage || typeof usage !== 'object') return;
+    if (applyLateUsage(stepMetrics, activeMetric, currentStep, trackedQueries.get(queryId), usage, step) === undefined) return;
+    const totals = summarizeRunMetrics(stepMetrics, durationMs);
+    totals.retries += retries;
+    onMetrics({ steps: stepMetrics, totals });
+    updateFinalMetrics(finalMetrics, totals);
+  };
+}
+
 export class AgentLoop {
   #readContinuation;
   #readContinuationIdentity;
@@ -641,16 +712,7 @@ export class AgentLoop {
   }
 
   queryTokenAccounting(response) {
-    const usage = response?.usage;
-    const exact = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
-    if (Number.isSafeInteger(exact) && exact >= 0 && !usage?.incomplete) {
-      return { confirmed: exact, complete: true };
-    }
-    const minimum = usage?.minimumTotalTokens;
-    if (Number.isSafeInteger(minimum) && minimum >= 0) {
-      return { confirmed: minimum, complete: false };
-    }
-    return { confirmed: null, complete: false };
+    return accountQueryTokens(response);
   }
 
   queryTokenTotal(response) {
@@ -978,10 +1040,7 @@ export class AgentLoop {
   }
 
   syncFinalMetrics() {
-    if (!this.finalMetricsRef) return;
-    const next = this.runMetrics();
-    if (!next.tokenTotalIncomplete) delete this.finalMetricsRef.tokenTotalIncomplete;
-    Object.assign(this.finalMetricsRef, next);
+    if (this.finalMetricsRef) updateFinalMetrics(this.finalMetricsRef, this.runMetrics());
   }
 
   emitMetrics() {
@@ -990,25 +1049,15 @@ export class AgentLoop {
 
   trackQueryAbort(signal, onSent) {
     const stepMetric = this.stepMetric;
-    let pending = false;
-    let settled = false;
-    const settle = () => {
-      if (settled) return;
-      settled = true;
-      if (pending && stepMetric) {
-        pending = false;
-        stepMetric.pendingTokenQueries = Math.max(0, (stepMetric.pendingTokenQueries || 0) - 1);
-      }
-    };
+    const usageState = { stepMetric, pending: false, settled: false, missingAbortedUsage: false, lateUsage: null };
+    const settle = () => settleQueryUsage(usageState);
     const query = {
       id: '',
       sent: false,
       response: undefined,
       step: this.currentStep,
-      stepMetric,
+      usageState,
       settle,
-      missingAbortedUsage: false,
-      lateResponse: null,
       options: {
         signal,
         onSent: (queryId = '') => {
@@ -1017,16 +1066,16 @@ export class AgentLoop {
             query.id = queryId;
             this.trackedQueriesById.set(queryId, query);
           }
-          if (!settled && !pending && stepMetric) {
-            pending = true;
+          if (!usageState.settled && !usageState.pending && stepMetric) {
+            usageState.pending = true;
             stepMetric.pendingTokenQueries = (stepMetric.pendingTokenQueries || 0) + 1;
           }
           onSent?.(queryId);
         },
         onAbortedResult: (msg) => {
-          query.response = query.lateResponse ? { ...msg, ...query.lateResponse } : msg;
+          query.response = usageState.lateUsage ? { ...msg, usage: usageState.lateUsage } : msg;
           if (msg && typeof msg === 'object') settle();
-          this.recordAbortedQueryMetrics(stepMetric, msg, query);
+          this.recordAbortedQueryMetrics(stepMetric, msg, usageState);
         },
       },
     };
@@ -1077,7 +1126,7 @@ export class AgentLoop {
     return unavailable && !await this.confirmUnmeteredContinuation(unavailable) ? unavailable : '';
   }
 
-  recordAbortedQueryMetrics(stepMetric, msg, query) {
+  recordAbortedQueryMetrics(stepMetric, msg, usageState) {
     if (!stepMetric || !msg || typeof msg !== 'object') return;
     const { confirmed } = this.queryTokenAccounting(msg);
     const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || confirmed !== null;
@@ -1086,9 +1135,9 @@ export class AgentLoop {
     if (!queryId && (hasUsage ? stepMetric.usage : stepMetric.tokenTotalMissing)) return;
     const missingReports = stepMetric.missingTokenReports ?? 0;
     accumulateBridgeMetrics(stepMetric, msg);
-    if (query && stepMetric.missingTokenReports > missingReports) {
-      query.missingAbortedUsage = true;
-      this.reconcileLateQuery(query);
+    if (usageState && stepMetric.missingTokenReports > missingReports) {
+      usageState.missingAbortedUsage = true;
+      reconcileLateQueryUsage(usageState);
     }
     if (!stepMetric.usage && confirmed === null && !stepMetric.tokenTotalMissing) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
@@ -1100,47 +1149,30 @@ export class AgentLoop {
     this.syncFinalMetrics();
   }
 
-  reconcileLateQuery(query) {
-    if (this.queryTokenTotal(query.lateResponse) === null) return;
-    query.settle();
-    if (!query.missingAbortedUsage) return;
-    query.missingAbortedUsage = false;
-    query.stepMetric.tokenTotalMissing = --query.stepMetric.missingTokenReports > 0;
-  }
-
   recordLateUsage(usage, step = null, queryId = null) {
     if (!usage || typeof usage !== 'object') return;
-    const trackedQuery = this.trackedQueriesById.get(queryId);
-    if (trackedQuery) {
-      trackedQuery.lateResponse = { usage };
-      trackedQuery.response = { ...trackedQuery.response, usage };
-      this.reconcileLateQuery(trackedQuery);
-    }
-    const { confirmed } = this.queryTokenAccounting({ usage });
-    let stepMetric = trackedQuery?.stepMetric;
-    if (!stepMetric && Number.isInteger(step) && step > 0) {
-      if (this.stepMetric?.step === step) {
-        stepMetric = this.stepMetric;
-      } else {
-        stepMetric = this.stepMetrics.find((metric) => metric?.step === step) || createStepMetric(step);
-      }
-    } else if (!stepMetric) {
-      stepMetric = this.stepMetric
-        || this.stepMetrics[this.stepMetrics.length - 1]
-        || createStepMetric(this.currentStep || 1);
-    }
-    accumulateBridgeMetrics(stepMetric, { usage });
-    if (!stepMetric.usage && confirmed === null) return;
-    if (!this.stepMetrics.includes(stepMetric)) {
-      const insertAt = this.stepMetrics.findIndex((metric) => Number.isInteger(metric?.step) && metric.step > stepMetric.step);
-      if (insertAt === -1) this.stepMetrics.push(stepMetric);
-      else this.stepMetrics.splice(insertAt, 0, stepMetric);
-    }
-    if (confirmed !== null) {
-      this.totalTokens += confirmed;
-    }
+    const query = this.trackedQueriesById.get(queryId);
+    if (query) query.response = { ...query.response, usage };
+    const confirmed = applyLateUsage(this.stepMetrics, this.stepMetric, this.currentStep, query?.usageState, usage, step);
+    if (confirmed === undefined) return;
+    this.totalTokens += confirmed ?? 0;
     this.emitMetrics();
     this.syncFinalMetrics();
+  }
+
+  createLateUsageHandler() {
+    const trackedQueries = new Map();
+    for (const [id, query] of this.trackedQueriesById) trackedQueries.set(id, query.usageState);
+    return createCompletedUsageRecorder({
+      stepMetrics: this.stepMetrics,
+      activeMetric: this.stepMetric,
+      currentStep: this.currentStep,
+      onMetrics: this.onMetrics,
+      trackedQueries,
+      finalMetrics: this.finalMetricsRef,
+      durationMs: this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0),
+      retries: this.retries ?? 0,
+    });
   }
 
   async timeAction(field, run) {

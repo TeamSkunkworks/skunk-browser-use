@@ -219,6 +219,7 @@ async function copyBuildSources(t) {
 
 test('bridgeRevision stays at the revision captured when the module loaded', async (t) => {
   const { bridgeDir, bridgeRevision, bridgeSourceRevision } = await copyBuildSources(t);
+  t.mock.timers.enable({ apis: ['Date'] });
   const rootProbe = path.join(bridgeDir, 'zzz-build-identity-probe.js');
   const nestedProbe = path.join(bridgeDir, 'backends', 'zzz-build-identity-nested-probe.js');
   const running = bridgeRevision();
@@ -226,27 +227,57 @@ test('bridgeRevision stays at the revision captured when the module loaded', asy
   for (const probe of [rootProbe, nestedProbe]) {
     try {
       fs.writeFileSync(probe, 'export const probe = 1;\n');
+      t.mock.timers.tick(1_000);
       assert.notEqual(bridgeSourceRevision(), running);
       assert.equal(bridgeRevision(), running);
     } finally {
       fs.rmSync(probe, { force: true });
     }
+    t.mock.timers.tick(1_000);
     assert.equal(bridgeSourceRevision(), running);
   }
 });
 
 test('bridgeRevision covers shared extension files the bridge loads', async (t) => {
   const { extensionDir, bridgeRevision, bridgeSourceRevision } = await copyBuildSources(t);
+  t.mock.timers.enable({ apis: ['Date'] });
   const shared = path.join(extensionDir, 'shared', 'exec-scope.js');
   const original = fs.readFileSync(shared);
   const running = bridgeRevision();
   assert.equal(running, bridgeSourceRevision());
   try {
     fs.appendFileSync(shared, '\nexport const revisionProbe = true;\n');
+    t.mock.timers.tick(1_000);
     assert.notEqual(bridgeSourceRevision(), running);
     assert.equal(bridgeRevision(), running);
   } finally {
     fs.writeFileSync(shared, original);
   }
+  t.mock.timers.tick(1_000);
   assert.equal(bridgeSourceRevision(), running);
+});
+
+test('repeated source revision checks avoid filesystem work until the short cache expires', async (t) => {
+  const { extensionDir, bridgeSourceRevision, extensionSourceRevision } = await copyBuildSources(t);
+  t.mock.timers.enable({ apis: ['Date'] });
+  const stat = t.mock.method(fs, 'statSync');
+  const readdir = t.mock.method(fs, 'readdirSync');
+  const revisions = () => [bridgeSourceRevision(), extensionSourceRevision()];
+
+  const original = revisions();
+  assert.ok(original.every((revision) => typeof revision === 'string'));
+  fs.appendFileSync(path.join(extensionDir, 'shared', 'exec-scope.js'), '\n// revision probe\n');
+  t.mock.timers.tick(999);
+  const filesystemCalls = () => [stat.mock.callCount(), readdir.mock.callCount()];
+  const before = filesystemCalls();
+  assert.deepEqual(revisions(), original);
+  assert.deepEqual(filesystemCalls(), before);
+
+  t.mock.timers.tick(1);
+  const changed = revisions();
+  assert.notEqual(changed[0], original[0]);
+  assert.notEqual(changed[1], original[1]);
+  const refreshed = filesystemCalls();
+  assert.deepEqual(revisions(), changed);
+  assert.deepEqual(filesystemCalls(), refreshed);
 });

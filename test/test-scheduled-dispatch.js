@@ -518,6 +518,33 @@ test('a dispatch timeout removes response listeners, ignores late replies, and r
   assert.equal(stalled.onDisconnect.size, listeners.disconnects);
 });
 
+test('an active panel without a response releases both dispatch listeners', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reply;
+  let fallback = false;
+  const port = panel((_message, respond) => { reply = respond; });
+  const dispatcher = createScheduledDispatcher({
+    timeoutMs: 10,
+    isActive: (_item, candidate) => candidate === port,
+    onAccepted: () => assert.fail('active announcement is not acceptance'),
+    onRefused: () => assert.fail('active run was refused'),
+    onUncertain: () => assert.fail('active run was interrupted'),
+  });
+  dispatcher.addPanel(port);
+  dispatcher.addPanel(panel(() => { fallback = true; }));
+  const baseline = [port.onMessage.size, port.onDisconnect.size];
+  const result = dispatcher.dispatch({ id: 'active' });
+  await flush();
+  assert.deepEqual([port.onMessage.size, port.onDisconnect.size], baseline.map((size) => size + 1));
+  t.mock.timers.tick(10);
+  assert.equal(await result, false);
+  assert.deepEqual([port.onMessage.size, port.onDisconnect.size], baseline);
+  reply({ accepted: true });
+  port.onDisconnect.emit();
+  await flush();
+  assert.equal(fallback, false);
+});
+
 test('disconnect after timeout marks the occurrence uncertain instead of retrying it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let interrupted = false;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -228,6 +228,44 @@ test('Default Grok classifies version probe timeouts as timeout without opening 
     });
     assert.deepEqual(status, { installed: true, loggedIn: false, reason: 'timeout', error: error.message });
   }
+});
+
+test('Default Grok reuses version results only for matching executable paths, mtimes, and sizes', { timeout: 5000 }, async (t) => {
+  const { cli, home } = await fixture(t, { availableCommandTools: [] });
+  const first = path.join(home, 'grok-first');
+  const second = path.join(home, 'grok-second');
+  const mtime = new Date('2026-01-01T00:00:00.000Z');
+  const newer = new Date('2026-01-01T00:00:10.000Z');
+  for (const file of [first, second]) {
+    await writeFile(file, 'original');
+    await utimes(file, mtime, mtime);
+  }
+
+  const supported = 'grok 1.0.45 (c33bff361a6f) [stable]';
+  const unsupported = 'grok 1.0.46 (another-build)';
+  const probes = [];
+  const check = (cliPath, stdout, code = 0) => grokBackend.checkStatus({
+    cli: { ...cli, path: cliPath },
+    async run(args) {
+      assert.deepEqual(args, ['--version']);
+      probes.push(cliPath);
+      return { code, stdout };
+    },
+  });
+
+  assert.equal((await check(first, supported)).loggedIn, true);
+  assert.equal((await check(first, unsupported)).loggedIn, true);
+  assert.equal((await check(second, supported, 1)).reason, 'unsupported');
+  assert.equal((await check(second, unsupported)).reason, 'unsupported');
+  assert.equal((await check(second, supported)).reason, 'unsupported');
+  assert.equal((await check(first, unsupported)).loggedIn, true);
+
+  await utimes(first, newer, newer);
+  assert.equal((await check(first, unsupported)).reason, 'unsupported');
+  await writeFile(first, 'replacement of a different size');
+  await utimes(first, newer, newer);
+  assert.equal((await check(first, supported)).loggedIn, true);
+  assert.deepEqual(probes, [first, second, second, first, first]);
 });
 
 test('Default Grok waits for the matching completion and end_turn in either order', { timeout: 5000 }, async (t) => {

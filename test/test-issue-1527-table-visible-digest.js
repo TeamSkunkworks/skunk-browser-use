@@ -14,6 +14,16 @@ function makeCell(tag, { textContent, innerText, colSpan = 1, rowSpan = 1 }) {
   };
 }
 
+function renderAlternatives(cell, ...alternatives) {
+  const children = alternatives.map((text, index) => ({ text, style: { display: index === 0 ? 'inline' : 'none' } }));
+  cell.firstElementChild = children[0];
+  cell.querySelectorAll = () => children;
+  Object.defineProperty(cell, 'innerText', {
+    get: () => children.filter(({ style }) => style.display !== 'none').map(({ text }) => text).join(' '),
+  });
+  return (shown) => children.forEach((child, index) => { child.style.display = index === shown ? 'inline' : 'none'; });
+}
+
 function makeRow(cells, group = null) {
   return {
     tagName: 'TR',
@@ -37,7 +47,7 @@ function makeTableContext(rows) {
   const document = {
     body,
     documentElement: body,
-    defaultView: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+    defaultView: { getComputedStyle: (node) => node.style || { display: 'block', visibility: 'visible' } },
     querySelectorAll: (selector) => (String(selector).includes('dialog') ? [] : [table]),
   };
   const observers = [];
@@ -45,6 +55,7 @@ function makeTableContext(rows) {
     constructor(callback) {
       this.callback = callback;
       this.targets = [];
+      this.records = [];
       observers.push(this);
     }
 
@@ -54,6 +65,11 @@ function makeTableContext(rows) {
 
     disconnect() {
       this.targets = [];
+      this.records = [];
+    }
+
+    takeRecords() {
+      return this.records.splice(0);
     }
   }
   const cacheWindow = {};
@@ -174,6 +190,7 @@ test('visible cell text change with unchanged textContent invalidates cursor eve
     makeRow([makeCell('TD', { textContent: 'Apple', innerText: 'Apple' }), makeCell('TD', { textContent: '$10 / ₩13,000', innerText: '$10' })]),
     makeRow([makeCell('TD', { textContent: 'Pear', innerText: 'Pear' }), makeCell('TD', { textContent: '$20 / ₩26,000', innerText: '$20' })]),
   ];
+  const showPrice = renderAlternatives(rows[1].cells[1], '$10', '₩13,000');
   const context = makeTableContext(rows);
 
   const firstRaw = context.run({ start: 0, maxRows: 1 });
@@ -182,8 +199,7 @@ test('visible cell text change with unchanged textContent invalidates cursor eve
   assert.ok(cursor);
   assert.equal(firstPage.download.body, 'Item\tPrice\nApple\t$10');
 
-  rows[1].cells[1].innerText = '₩13,000';
-  rows[2].cells[1].innerText = '₩26,000';
+  showPrice(1);
 
   const secondRaw = context.run({ start: 1, maxRows: 1 });
   assert.notEqual(secondRaw.paging.digest, firstRaw.paging.digest);
@@ -207,7 +223,7 @@ test('visible cell text change with unchanged textContent invalidates cursor aft
 
   rows[1].cells[1].innerText = 'Full';
   rows[2].cells[1].innerText = 'Full';
-  context.observers[0].callback([{ type: 'attributes', attributeName: 'class' }]);
+  context.observers[0].records.push({ type: 'attributes', attributeName: 'class' });
 
   const secondRaw = context.run({ start: 1, maxRows: 1 });
   assert.notEqual(secondRaw.paging.digest, firstRaw.paging.digest);
@@ -216,7 +232,7 @@ test('visible cell text change with unchanged textContent invalidates cursor aft
   assert.equal(secondPage.download, undefined);
 });
 
-test('unchanged visible display state continues paging and reuses cache', () => {
+test('unchanged visible display state continues paging without reading rendered cell text again', () => {
   const rows = [
     makeRow([makeCell('TH', { textContent: 'Item', innerText: 'Item' }), makeCell('TH', { textContent: 'Price', innerText: 'Price' })]),
     makeRow([makeCell('TD', { textContent: 'Apple', innerText: 'Apple' }), makeCell('TD', { textContent: '$10 / ₩13,000', innerText: '$10' })]),
@@ -228,10 +244,17 @@ test('unchanged visible display state continues paging and reuses cache', () => 
   const firstPage = formatExtractedTable(firstRaw, { maxRows: 1 });
   const cursor = cursorFrom(firstPage.detail);
   assert.ok(cursor);
-  assert.equal(context.observers.length, 1);
+  let renderedReads = 0;
+  for (const row of rows) {
+    for (const cell of row.cells) {
+      const text = cell.innerText;
+      Object.defineProperty(cell, 'innerText', { get: () => { renderedReads++; return text; } });
+    }
+  }
+  context.observers[0].records.push({ type: 'attributes', attributeName: 'data-agy-ref' });
 
   const secondRaw = context.run({ start: 1, maxRows: 1 });
-  assert.equal(context.observers.length, 1);
+  assert.equal(renderedReads, 0);
   assert.equal(secondRaw.paging.digest, firstRaw.paging.digest);
   const secondPage = formatExtractedTable(secondRaw, { maxRows: 1, cursor });
   assert.doesNotMatch(secondPage.detail, /^stale:/);
@@ -266,6 +289,7 @@ test('rendered empty string on cache hit invalidates cursor without falling back
     makeRow([makeCell('TD', { textContent: 'Apple', innerText: 'Apple' }), makeCell('TD', { textContent: 'Secret', innerText: 'Secret' })]),
     makeRow([makeCell('TD', { textContent: 'Pear', innerText: 'Pear' }), makeCell('TD', { textContent: 'Visible', innerText: 'Visible' })]),
   ];
+  const showNote = renderAlternatives(rows[1].cells[1], 'Secret');
   const context = makeTableContext(rows);
 
   const firstRaw = context.run({ start: 0, maxRows: 1 });
@@ -273,13 +297,14 @@ test('rendered empty string on cache hit invalidates cursor without falling back
   const cursor = cursorFrom(firstPage.detail);
   assert.ok(cursor);
 
-  rows[1].cells[1].innerText = '';
+  showNote(-1);
 
   const secondRaw = context.run({ start: 1, maxRows: 1 });
   assert.notEqual(secondRaw.paging.digest, firstRaw.paging.digest);
   const secondPage = formatExtractedTable(secondRaw, { maxRows: 1, cursor });
   assert.match(secondPage.detail, /^stale:/);
   assert.equal(secondPage.download, undefined);
+  assert.deepEqual(context.run({ start: 0, maxRows: 1 }).table.rows, [['Apple', '']]);
 });
 
 test('positive rowSpan overflowing a tbody does not shift columns in the next tbody', () => {

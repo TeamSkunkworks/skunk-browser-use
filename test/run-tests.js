@@ -6957,6 +6957,10 @@ async function testPageReading() {
       this.targets = [];
     }
 
+    takeRecords() {
+      return [];
+    }
+
     trigger(records) {
       this.callback(records);
     }
@@ -6964,14 +6968,14 @@ async function testPageReading() {
   const extractCacheTable = () => {
     const states = [];
     const counted = (text, tag = 'TD') => {
-      const state = { text, plainReads: 0, renderedReads: 0 };
+      const state = { text, renderedReads: 0 };
       states.push(state);
       return {
         tagName: tag,
         colSpan: 1,
         rowSpan: 1,
         getAttribute: () => null,
-        get textContent() { state.plainReads += 1; return state.text; },
+        get textContent() { return state.text; },
         get innerText() { state.renderedReads += 1; return state.text; },
       };
     };
@@ -6985,7 +6989,6 @@ async function testPageReading() {
   )(cacheDocument, cacheWindow, () => ({ display: 'table-row' }), ExtractCacheObserver);
   const resetExtractCacheReads = (states) => {
     for (const state of states) {
-      state.plainReads = 0;
       state.renderedReads = 0;
     }
   };
@@ -7002,7 +7005,7 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.rows, [['1']], 'a later page reads the next row without scanning the whole table');
     assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'an unchanged table keeps its digest');
-    assert.deepStrictEqual(states.map((state) => state.renderedReads), [1, 1, 1, 1, 1, 1], 'a later page verifies rendered cell text once per cell on a cache hit');
+    assert.deepStrictEqual(states.map((state) => state.renderedReads), [0, 0, 0, 0, 0, 0], 'a later page reuses rendered text on a cache hit');
     assert.doesNotMatch(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/);
   }
   {
@@ -7017,7 +7020,7 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.rows, [['1']]);
     assert.notStrictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a changed cell outside the window changes the digest');
-    assert.ok(states[5].plainReads > 0, 'a changed table is scanned again');
+    assert.ok(states[5].renderedReads > 0, 'a changed table is scanned again');
     assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a changed cell invalidates the cursor');
   }
   {
@@ -7063,7 +7066,7 @@ async function testPageReading() {
     resetExtractCacheReads(states);
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.strictEqual(secondPage.paging.total, 4, 'a cell hidden by a stylesheet alone is excluded without a mutation');
-    assert.ok(states[4].plainReads > 0, 'a stylesheet-only display change rescans the table');
+    assert.ok(states[4].renderedReads > 0, 'a stylesheet-only display change rescans the table');
     assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a stylesheet-only display change invalidates the cursor');
   }
   {
@@ -7081,20 +7084,20 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.strictEqual(secondPage.paging.total, 4, 'a row hidden by a stylesheet alone is excluded without a mutation');
     assert.deepStrictEqual(secondPage.table.rows, [['2']]);
-    assert.ok(states[5].plainReads > 0, 'a stylesheet-only row display change rescans the table');
+    assert.ok(states[5].renderedReads > 0, 'a stylesheet-only row display change rescans the table');
     assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a stylesheet-only row display change invalidates the cursor');
   }
   {
     extractCacheObservers.length = 0;
     const cacheWindow = {};
-    let headerShownText = 'H';
+    let uppercaseHeader = false;
     const styledHeaderCell = {
       tagName: 'TH',
       colSpan: 1,
       rowSpan: 1,
       getAttribute: () => null,
-      get textContent() { return 'H'; },
-      get innerText() { return headerShownText; },
+      get textContent() { return 'header'; },
+      get innerText() { return uppercaseHeader ? 'HEADER' : 'header'; },
     };
     const styledBodyCell = (text) => ({
       tagName: 'TD',
@@ -7111,11 +7114,14 @@ async function testPageReading() {
       rows: [tableRow([styledHeaderCell]), tableRow([styledBodyCell('0')]), tableRow([styledBodyCell('1')])],
     };
     const cacheDocument = tableDocument([styledTable]);
+    cacheDocument.defaultView.getComputedStyle = (node) => ({
+      display: 'table-row', textTransform: uppercaseHeader && node === styledHeaderCell ? 'uppercase' : 'none',
+    });
     const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
-    assert.deepStrictEqual(firstPage.table.headers, ['H']);
-    headerShownText = 'H2';
+    assert.deepStrictEqual(firstPage.table.headers, ['header']);
+    uppercaseHeader = true;
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
-    assert.deepStrictEqual(secondPage.table.headers, ['H2'], 'a header re-reads its shown text on a cache hit after a stylesheet-only innerText change');
+    assert.deepStrictEqual(secondPage.table.headers, ['HEADER'], 'a stylesheet-only text transform refreshes the cached header');
     assert.deepStrictEqual(secondPage.table.rows, [['1']]);
     assert.notStrictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a stylesheet-only innerText change invalidates the rendered-text digest');
   }
@@ -7184,7 +7190,7 @@ async function testPageReading() {
     resetExtractCacheReads(states);
     const secondPage = runWithFakeTimer({ start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.rows, [['1']]);
-    assert.ok(states[4].plainReads > 0, 'an expired cache entry is scanned again');
+    assert.ok(states[4].renderedReads > 0, 'an expired cache entry is scanned again');
     assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest);
   }
 

@@ -75,6 +75,8 @@ export function buildQueryActionPayload(params) {
 const FORCE_STATUS_TIMEOUT_MS = 35000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 const TOKEN_ENCODING_CHUNK_SIZE = 8192;
+const ABORTED_QUERY_LIMIT = 32;
+const ABORTED_QUERY_TTL_MS = 30_000;
 
 export class BridgeClient {
   constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS } = {}) {
@@ -117,6 +119,30 @@ export class BridgeClient {
     return JSON.stringify([this.host, this.port, this.token]);
   }
 
+  #takeAbortedQuery(id) {
+    const entry = this.abortedQueries.get(id);
+    if (!entry) return undefined;
+    clearTimeout(entry.timer);
+    this.abortedQueries.delete(id);
+    return performance.now() < entry.expiresAt ? entry.callback : undefined;
+  }
+
+  #clearAbortedQueries() {
+    for (const { timer } of this.abortedQueries.values()) clearTimeout(timer);
+    this.abortedQueries.clear();
+  }
+
+  #rememberAbortedQuery(id, callback) {
+    if (this.abortedQueries.size >= ABORTED_QUERY_LIMIT) {
+      this.#takeAbortedQuery(this.abortedQueries.keys().next().value);
+    }
+    this.abortedQueries.set(id, {
+      callback,
+      expiresAt: performance.now() + ABORTED_QUERY_TTL_MS,
+      timer: setTimeout(() => this.abortedQueries.delete(id), ABORTED_QUERY_TTL_MS),
+    });
+  }
+
   resetSocket(endpointChanged = false) {
     if (endpointChanged) {
       this.endpointRevision += 1;
@@ -135,7 +161,7 @@ export class BridgeClient {
       this.onMcpDisconnect?.();
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
-      this.abortedQueries.clear();
+      this.#clearAbortedQueries();
       for (const handler of pending) {
         handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
       }
@@ -227,7 +253,7 @@ export class BridgeClient {
       finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
-      this.abortedQueries.clear();
+      this.#clearAbortedQueries();
       for (const handler of pending) {
         handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
       }
@@ -248,17 +274,13 @@ export class BridgeClient {
         if (handler) {
           handler.resolve(msg);
         } else {
-          const onAbortedResult = this.abortedQueries.get(msg.id);
-          if (onAbortedResult) {
-            this.abortedQueries.delete(msg.id);
-            onAbortedResult(msg);
-          }
+          this.#takeAbortedQuery(msg.id)?.(msg);
         }
       } else if (msg.type === 'local_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
         if (handler) handler.resolve(msg);
       } else if (msg.type === 'error' || msg.type === 'stopped') {
-        if (msg.id) this.abortedQueries.delete(msg.id);
+        if (msg.id) this.#takeAbortedQuery(msg.id);
         const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
         const error = Object.assign(
           new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')),
@@ -364,7 +386,7 @@ export class BridgeClient {
         onAbort = () => {
           if (settled) return;
           if (typeof onAbortedResult === 'function') {
-            this.abortedQueries.set(id, onAbortedResult);
+            this.#rememberAbortedQuery(id, onAbortedResult);
           }
           if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             try {

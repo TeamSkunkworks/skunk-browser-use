@@ -183,7 +183,7 @@ async function testBackgroundServiceWorker() {
   const { sidePanel, alarms } = chromeMock;
 
   assert.deepStrictEqual(sidePanel.options, [{ enabled: false }], '기본 상태는 사이드패널 비활성');
-  assert.deepStrictEqual(alarms.created, [{ name: ALARM_NAME, info: { periodInMinutes: 1 } }], '스케줄 알람 등록');
+  assert.deepStrictEqual(alarms.created, [{ name: ALARM_NAME, info: { periodInMinutes: 0.5 } }], '스케줄 알람 등록');
 
   const click = (id) => chromeMock.action.onClicked.dispatch({ id });
   const lastOptions = () => sidePanel.options[sidePanel.options.length - 1];
@@ -751,7 +751,7 @@ for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence', 
     await chromeMock.runtime.onConnect.dispatch(fallback);
     const checking = check();
     const item = await sent.promise;
-    const occurrence = { shortcutId: item.id, occurrenceTimestamp: item.occurrenceTimestamp };
+    const occurrence = { shortcutId: item.id, occurrenceTimestamp: item.occurrenceTimestamp, attempts: item.attempts };
     await port.onMessage.dispatch({
       type: 'SCHEDULED_RUN_ACTIVE', ...occurrence,
       occurrenceTimestamp: item.occurrenceTimestamp + (resolution === 'other occurrence' ? 60_000 : 0),
@@ -796,7 +796,14 @@ for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence', 
         assert.deepEqual(chromeMock.storage.session.data.panelDebuggerTabs, []);
       } else {
         const accepted = resolution === 'accept';
-        if (!accepted) await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_SETTLED', ...occurrence });
+        if (accepted) {
+          await port.onMessage.dispatch({
+            type: 'SCHEDULED_RUN_RESPONSE', ...occurrence, accepted, attempts: item.attempts + 1,
+          });
+          assert.equal(await status(), 'dispatching');
+        } else {
+          await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_SETTLED', ...occurrence });
+        }
         await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_RESPONSE', ...occurrence, accepted });
         await new Promise(setImmediate);
         assert.equal(await status(), accepted ? 'accepted' : 'refused');
@@ -907,11 +914,11 @@ test('default side panel disconnect cleans inactive scheduled-watch owners', asy
   ]);
 });
 
-for (const hasExistingAlarm of [true, false]) {
-  test(`worker restart ${hasExistingAlarm ? 'preserves the scheduled alarm' : 'recreates a missing alarm once'}`, async () => {
+for (const periodInMinutes of [0.5, 1, undefined]) {
+  test(`worker restart ensures one 30-second schedule alarm (existing period: ${periodInMinutes})`, async () => {
     const { alarms, runtime } = installChromeMock();
-    const existing = { name: ALARM_NAME, periodInMinutes: 1, scheduledTime: Date.now() + 1000 };
-    if (hasExistingAlarm) alarms.current.set(ALARM_NAME, existing);
+    const existing = { name: ALARM_NAME, periodInMinutes, scheduledTime: Date.now() + 1000 };
+    if (periodInMinutes !== undefined) alarms.current.set(ALARM_NAME, existing);
     const get = alarms.get;
     const lookup = Promise.withResolvers();
     alarms.get = async (name) => {
@@ -920,16 +927,16 @@ for (const hasExistingAlarm of [true, false]) {
       return snapshot;
     };
 
-    await import(`${BACKGROUND_URL}?restart=${hasExistingAlarm}`);
+    await import(`${BACKGROUND_URL}?restart=${periodInMinutes}`);
     await Promise.all([runtime.onStartup.dispatch(), runtime.onInstalled.dispatch()]);
     lookup.resolve();
     await new Promise(setImmediate);
 
-    if (hasExistingAlarm) {
+    if (periodInMinutes === 0.5) {
       assert.deepStrictEqual(alarms.created, []);
       assert.strictEqual(alarms.current.get(ALARM_NAME).scheduledTime, existing.scheduledTime);
     } else {
-      assert.deepStrictEqual(alarms.created, [{ name: ALARM_NAME, info: { periodInMinutes: 1 } }]);
+      assert.deepStrictEqual(alarms.created, [{ name: ALARM_NAME, info: { periodInMinutes: 0.5 } }]);
     }
   });
 }

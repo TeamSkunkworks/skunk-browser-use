@@ -7,14 +7,15 @@ import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './ui/c
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
+const SCHEDULE_PERIOD_MINUTES = 0.5;
 const dispatcher = createScheduledDispatcher({
   onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
   isActive: (item, port) => panelPorts.get(port)?.scheduledRuns.has(scheduledOccurrenceKey(item)) === true,
-  onAccepted: async (item, port) => {
-    const panel = panelPorts.get(port);
-    panel?.scheduledRuns.set(scheduledOccurrenceKey(item), item);
-    await scheduler.markScheduledOccurrenceAccepted(item, new Date());
+  onActiveTimeout: (item, port) => {
+    const active = panelPorts.get(port)?.scheduledRuns.get(scheduledOccurrenceKey(item));
+    if (active) active.awaitingResponse = true;
   },
+  onAccepted: recordScheduledAcceptance,
   onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
   onUncertain: async (item, port) => {
     if (port && !panelPorts.has(port) && await panelPortDocumentAlive(port)) return;
@@ -78,6 +79,17 @@ function panelPortTabId(port) {
 
 function scheduledOccurrenceKey(item) {
   return `${item.id}\u0000${item.occurrenceTimestamp}`;
+}
+
+async function recordScheduledAcceptance(item, port) {
+  panelPorts.get(port)?.scheduledRuns.set(scheduledOccurrenceKey(item), item);
+  await scheduler.markScheduledOccurrenceAccepted(item, new Date());
+}
+
+function clearPendingScheduleNotification(item) {
+  return notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
+    console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
+  });
 }
 
 async function recoverScheduledRunRecords() {
@@ -218,7 +230,23 @@ if (chrome.runtime?.onConnect) {
           && panel
           && typeof message.shortcutId === 'string'
           && Number.isSafeInteger(message.occurrenceTimestamp)) {
-          if (!message.accepted) {
+          if (message.accepted) {
+            const active = panel.scheduledRuns.get(scheduledOccurrenceKey({
+              id: message.shortcutId,
+              occurrenceTimestamp: message.occurrenceTimestamp,
+            }));
+            if (active?.awaitingResponse
+              && (!Number.isSafeInteger(active.attempts)
+                || !Number.isSafeInteger(message.attempts)
+                || active.attempts === message.attempts)) {
+              delete active.awaitingResponse;
+              return recordScheduledAcceptance(active, port)
+                .then(() => clearPendingScheduleNotification(active))
+                .catch((err) => {
+                  console.warn('[Scheduler] Failed to mark scheduled run accepted:', err?.message || err);
+                });
+            }
+          } else {
             const item = {
               id: message.shortcutId,
               occurrenceTimestamp: message.occurrenceTimestamp,
@@ -699,7 +727,9 @@ function ensureScheduleAlarm() {
   if (!chrome.alarms?.get || !chrome.alarms?.create || scheduleAlarmSetup) return;
   scheduleAlarmSetup = chrome.alarms.get(ALARM_NAME)
     .then(async (alarm) => {
-      if (!alarm) await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+      if (alarm?.periodInMinutes !== SCHEDULE_PERIOD_MINUTES) {
+        await chrome.alarms.create(ALARM_NAME, { periodInMinutes: SCHEDULE_PERIOD_MINUTES });
+      }
     })
     .catch((err) => {
       console.warn('[Background] Schedule alarm setup failed:', err?.message);
@@ -745,9 +775,7 @@ async function dispatchDueSchedule(item) {
   const hadPanels = dispatcher.hasPanels();
   const accepted = await dispatcher.dispatch(item);
   if (accepted) {
-    await notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
-      console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
-    });
+    await clearPendingScheduleNotification(item);
   } else if (!hadPanels && await scheduler.validateScheduledOccurrence(item)
     && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
     && !dispatcher.hasPanels()) {

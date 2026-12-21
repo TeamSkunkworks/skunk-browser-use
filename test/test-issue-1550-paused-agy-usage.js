@@ -325,6 +325,35 @@ for (const abortedResult of ['before', 'after', 'never']) {
   });
 }
 
+for (const abortedResult of ['before', 'after', 'never']) {
+  test(`completed run accepts late usage for the original query when aborted result arrives ${abortedResult}`, () => {
+    const metrics = [];
+    const loop = new AgentLoop({ onMetrics: ({ totals }) => metrics.push(totals) });
+    loop.currentStep = 1;
+    loop.stepMetric = { step: 1, usage: { totalTokens: 10 }, queueMs: 0, sessionMs: 0, modelMs: 0 };
+    loop.stepMetrics.push(loop.stepMetric);
+    const query = loop.trackQueryAbort(new AbortController().signal);
+    query.options.onSent('original');
+    const abortResult = () => query.options.onAbortedResult({ id: 'original', usage: { incomplete: true } });
+    if (abortedResult === 'before') abortResult();
+
+    loop.currentStep = 2;
+    loop.stepMetric = { step: 2, usage: { totalTokens: 20 }, queueMs: 0, sessionMs: 0, modelMs: 0 };
+    loop.stepMetrics.push(loop.stepMetric);
+    const finalMetrics = loop.finalMetricsRef = loop.runMetrics();
+    assert.equal(finalMetrics.tokenUsageStatus, 'partial');
+
+    const record = loop.createLateUsageHandler();
+    record({ totalTokens: 40 }, 2, 'original');
+    if (abortedResult === 'after') abortResult();
+
+    assert.deepEqual(loop.stepMetrics.map((metric) => metric.usage.totalTokens), [50, 20]);
+    assert.equal(finalMetrics.totalTokens, 70);
+    assert.equal(finalMetrics.tokenUsageStatus, 'complete');
+    assert.equal(metrics.at(-1).totalTokens, 70);
+  });
+}
+
 test('late usage only clears the missing report for its own query', () => {
   const loop = new AgentLoop();
   loop.currentStep = 1;

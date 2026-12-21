@@ -119,6 +119,7 @@ export function createScheduledDispatcher({
   timeoutMs = 30000,
   onDispatching = () => true,
   isActive = () => false,
+  onActiveTimeout = () => {},
   onAccepted = () => {},
   onRefused = () => {},
   onUncertain = () => {},
@@ -171,7 +172,13 @@ export function createScheduledDispatcher({
       };
 
       const handleMissingResponse = () => {
-        if (!responded && connectedPanels.has(port) && isActive(dispatchedItem, port)) {
+        if (responded) return;
+        if (connectedPanels.has(port) && isActive(dispatchedItem, port)) {
+          responded = true;
+          clearTimeout(timer);
+          unsubscribe();
+          pendingIds.delete(pendingId);
+          onActiveTimeout(dispatchedItem, port);
           resolve(null);
           return;
         }
