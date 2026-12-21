@@ -165,6 +165,7 @@ export function createScheduledDispatcher({
           resolve(uncertain ? null : accepted);
         }).catch((err) => {
           console.warn(`[ScheduledDispatcher] Failed to record scheduled run (${item.id}):`, err?.message || err);
+          if (!accepted && !uncertain) pendingIds.delete(pendingId);
           reject(err);
         });
       };
