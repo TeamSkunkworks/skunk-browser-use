@@ -1321,6 +1321,11 @@ test('Codex leaves execution on CLI defaults when the catalog is unavailable, am
   assert.ok(cli.calls[4].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
 });
 
+test('Claude recognizes plain-text authentication errors on stdout', async () => {
+  const cli = fakeCli([{ code: 1, stdout: 'Authentication required. Please run /login.\n' }]);
+  assert.equal((await claudeBackend.checkStatus({ cli })).reason, 'notLoggedIn');
+});
+
 test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
   assert.equal((await codexBackend.checkStatus({ cli: null })).reason, 'notInstalled');
   assert.equal((await claudeBackend.checkStatus({ cli: null })).reason, 'notInstalled');
