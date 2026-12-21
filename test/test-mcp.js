@@ -64,7 +64,7 @@ import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody, protocolVersion } = {}) {
+function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody, protocolVersion, sessionId, signal } = {}) {
   const payload = rawBody ?? (body == null ? '' : JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -72,6 +72,7 @@ function postMcp(port, body, { token = '', origin = '', method = 'POST', accept 
       port,
       path: '/mcp',
       method,
+      signal,
       headers: {
         'content-type': 'application/json',
         'content-length': Buffer.byteLength(payload),
@@ -79,6 +80,7 @@ function postMcp(port, body, { token = '', origin = '', method = 'POST', accept 
         ...(origin ? { origin } : {}),
         ...(accept ? { accept } : {}),
         ...(protocolVersion === undefined ? {} : { 'MCP-Protocol-Version': protocolVersion }),
+        ...(sessionId === undefined ? {} : { 'Mcp-Session-Id': sessionId }),
       },
     }, (res) => {
       const chunks = [];
@@ -2438,6 +2440,178 @@ test('HTTP run status and cancellation follow the owning panel across focus chan
     for (const client of wss.clients) client.close();
     await new Promise((resolve) => bridge.server.close(resolve));
   }
+});
+
+function cancellationRun(id, name = 'run_goal') {
+  return {
+    jsonrpc: '2.0', id, method: 'tools/call',
+    params: { name, arguments: name === 'run_goal' ? { goal: 'read' } : { command: '/read' }, _meta: { progressToken: 'p' } },
+  };
+}
+
+function cancellationNotice(requestId) {
+  return { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } };
+}
+
+async function openCancellationBridge(t) {
+  resetMcpHub();
+  const bridge = await startBridge(0);
+  t.after(async () => {
+    resetMcpHub();
+    for (const client of wss.clients) client.terminate();
+    bridge.server.closeAllConnections();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  });
+  const panel = await openPanel(bridge.port, bridge.token);
+  const stops = [];
+  panel.on('message', (data) => {
+    const msg = JSON.parse(data.toString());
+    if (msg.type === 'mcp_timeout') stops.push(msg.id);
+  });
+  return { bridge, panel, stops };
+}
+
+function reportCancellationProgress(panel, id, step) {
+  panel.send(JSON.stringify({
+    type: 'mcp_progress', id,
+    status: { running: true, runId: 'live', step, statusText: 'running', startedAt: 10 },
+  }));
+}
+
+function confirmCancellation(panel, id) {
+  panel.send(JSON.stringify({ type: 'mcp_result', id, ok: true, result: { outcome: 'stopped' } }));
+}
+
+test('HTTP standard cancellation matches the session and typed request ID, then waits for panel confirmation', { timeout: 5000 }, async (t) => {
+  const { bridge, panel, stops } = await openCancellationBridge(t);
+  const send = (message, options) => postMcp(bridge.port, message, { token: bridge.token, ...options });
+  const init = async () => {
+    const response = await send({ jsonrpc: '2.0', id: 0, method: 'initialize' });
+    assert.equal(response.status, 200);
+    assert.ok(response.headers['mcp-session-id']);
+    return response.headers['mcp-session-id'];
+  };
+  const sessionId = await init();
+  const otherSession = await init();
+  assert.notEqual(sessionId, otherSession);
+  const events = [];
+  const progress = Promise.withResolvers();
+  const requested = onceMessage(panel, 'mcp_request');
+  const run = send(cancellationRun(7), {
+    sessionId, accept: 'text/event-stream',
+    onEvent: (event) => { events.push(event); progress.resolve(); },
+  });
+  const { id } = await requested;
+  reportCancellationProgress(panel, id, 0);
+  await progress.promise;
+  const other = await send(cancellationRun(7), { sessionId: otherSession });
+  assert.match(other.json.result.content[0].text, /진행 중/);
+  assert.equal((await send(cancellationRun(7), { sessionId })).status, 400);
+  assert.equal((await send(cancellationNotice('7'), { sessionId })).status, 202);
+  assert.equal((await send(cancellationNotice(7), { sessionId: otherSession })).status, 202);
+  assert.equal((await send(cancellationNotice(7))).status, 202);
+  assert.equal((await send({ ...cancellationNotice(7), id: 8 }, { sessionId })).json.error.code, -32601);
+  assert.equal((await send(cancellationNotice(7), { sessionId: `0${sessionId}` })).status, 404);
+  assert.deepEqual(stops, []);
+
+  const stop = onceMessage(panel, 'mcp_timeout');
+  assert.equal((await send(cancellationNotice(7), { sessionId })).status, 202);
+  assert.equal((await stop).id, id);
+  reportCancellationProgress(panel, id, 1);
+  assert.equal((await send(cancellationNotice(7), { sessionId })).status, 202);
+  assert.match((await send(cancellationRun(9), { sessionId })).json.result.content[0].text, /진행 중/);
+  assert.equal((await run).status, 200);
+  assert.deepEqual(events.map((event) => event.method), ['notifications/progress']);
+  confirmCancellation(panel, id);
+  const ack = onceMessage(panel, 'panel_state_ok');
+  panel.send(JSON.stringify({ type: 'panel_state', tabId: 1, focused: true }));
+  await ack;
+
+  const nextRequested = onceMessage(panel, 'mcp_request');
+  const next = send(cancellationRun(10, 'run_shortcut'), { sessionId });
+  const nextId = (await nextRequested).id;
+  await send(cancellationNotice(7), { sessionId });
+  const nextStop = onceMessage(panel, 'mcp_timeout');
+  await send(cancellationNotice(10), { sessionId });
+  assert.equal((await nextStop).id, nextId);
+  assert.equal((await next).text, '');
+  confirmCancellation(panel, nextId);
+  assert.deepEqual(stops, [id, nextId]);
+});
+
+test('HTTP disconnect alone leaves the execution running and explicitly cancellable', { timeout: 5000 }, async (t) => {
+  const { bridge, panel, stops } = await openCancellationBridge(t);
+  const send = (message, options) => postMcp(bridge.port, message, { token: bridge.token, ...options });
+  const init = await send({ jsonrpc: '2.0', id: 0, method: 'initialize' });
+  const sessionId = init.headers['mcp-session-id'];
+  const disconnected = new AbortController();
+  const requested = onceMessage(panel, 'mcp_request');
+  const run = assert.rejects(send(cancellationRun(1), { sessionId, signal: disconnected.signal }), { code: 'ABORT_ERR' });
+  const { id } = await requested;
+  disconnected.abort();
+  await run;
+  assert.match((await send(cancellationRun(2), { sessionId })).json.result.content[0].text, /진행 중/);
+  assert.deepEqual(stops, []);
+  const stop = onceMessage(panel, 'mcp_timeout');
+  await send(cancellationNotice(1), { sessionId });
+  assert.equal((await stop).id, id);
+  confirmCancellation(panel, id);
+});
+
+test('stdio standard cancellation reaches the owning execution without borrowing another stdio stream’s ID', { timeout: 5000 }, async (t) => {
+  const { bridge, panel, stops } = await openCancellationBridge(t);
+  const previousPort = process.env.AGY_BRIDGE_PORT;
+  process.env.AGY_BRIDGE_PORT = String(bridge.port);
+  t.after(() => {
+    if (previousPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = previousPort;
+  });
+  const frame = (message) => `${JSON.stringify(message)}\n`;
+  const requested = onceMessage(panel, 'mcp_request');
+  const writes = [];
+  await runMcpStdio({
+    token: bridge.token, write: (event) => writes.push(event),
+    input: (async function* () {
+      yield frame(cancellationRun(7, 'run_shortcut'));
+      const { id } = await requested;
+      const otherWrites = [];
+      await runMcpStdio({
+        token: bridge.token, write: (event) => otherWrites.push(event),
+        input: (async function* () {
+          yield frame(cancellationNotice(7)) + frame(cancellationRun(7));
+        })(),
+      });
+      assert.match(otherWrites[0].result.content[0].text, /진행 중/);
+      assert.deepEqual(stops, []);
+
+      const stop = onceMessage(panel, 'mcp_timeout');
+      yield frame(cancellationNotice(7));
+      assert.equal((await stop).id, id);
+      reportCancellationProgress(panel, id, 1);
+      yield frame({ jsonrpc: '2.0', id: 8, method: 'ping' });
+      confirmCancellation(panel, id);
+    })(),
+  });
+  assert.deepEqual(writes, [{ jsonrpc: '2.0', id: 8, result: {} }]);
+});
+
+test('stdio does not dispatch an execution cancelled within the same input chunk', async () => {
+  const calls = [];
+  const writes = [];
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield [cancellationRun(7), cancellationNotice(7), { jsonrpc: '2.0', id: 8, method: 'ping' }]
+        .map(JSON.stringify).join('\n') + '\n';
+    })(),
+    post: async (message) => {
+      calls.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(calls, [8]);
+  assert.deepEqual(writes, [{ jsonrpc: '2.0', id: 8, result: {} }]);
 });
 
 test('stdio parses fragmented SSE and forwards only requested progress before completion', async () => {

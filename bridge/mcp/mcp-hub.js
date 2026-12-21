@@ -60,9 +60,7 @@ export function setMcpTimeouts(next) {
 }
 
 export function resetMcpHub() {
-  for (const req of pending.values()) clearTimeout(req.timer);
-  pending.clear();
-  activeRun = null;
+  for (const [id, req] of pending) removePending(id, req);
   panels.clear();
   isolatedPanels = new WeakSet();
   setMcpTimeouts();
@@ -104,6 +102,7 @@ function isolateMcpPanel(ws) {
 
 function removePending(id, req) {
   clearTimeout(req.timer);
+  req.detach?.();
   pending.delete(id);
   if (activeRun === req) activeRun = null;
 }
@@ -118,7 +117,7 @@ function send(ws, message) {
   }
 }
 
-export function dispatchMcpTool(name, args, { onProgress } = {}) {
+export function dispatchMcpTool(name, args, { onProgress, signal } = {}) {
   const execution = name === 'run_goal' || name === 'run_shortcut';
   const control = name === 'get_run_status' || name === 'cancel_run';
   if (execution && activeRun) {
@@ -142,8 +141,20 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
   nextId += 1;
   const id = `mcp_${Date.now().toString(36)}_${nextId}`;
   const timeoutMs = timeouts[name] || MCP_READ_TIMEOUT_MS;
+  if (execution && signal?.aborted) return Promise.resolve({ ok: false, error: 'MCP 요청이 취소되었습니다.' });
   return new Promise((resolve) => {
     const req = { id, resolve, panel: ws, name, args, onProgress, runId: null, timedOut: false };
+    if (execution && signal) {
+      const cancel = () => {
+        clearTimeout(req.timer);
+        req.cancelled = true;
+        req.onProgress = undefined;
+        if (!send(ws, { type: 'mcp_timeout', id })) isolateMcpPanel(ws);
+        resolve({ ok: false, error: 'MCP 요청이 취소되었습니다.' });
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      req.detach = () => signal.removeEventListener('abort', cancel);
+    }
     req.timer = setTimeout(() => {
       if (execution) {
         req.timedOut = true;
@@ -184,14 +195,14 @@ export function completeMcpResult(msg, ws) {
   const req = pending.get(msg.id);
   if (!req || req.panel !== ws) return false;
   removePending(msg.id, req);
-  if (req.timedOut) return true;
+  if (req.timedOut || req.cancelled) return true;
   if (msg.ok === true) {
     if (req.name === 'get_run_status') {
       const status = safeRunStatus(msg.result);
       if (!status) {
         req.resolve({ ok: false, error: 'Invalid run status' });
       } else {
-        const stopPending = Boolean(activeRun?.timedOut && activeRun.panel === ws);
+        const stopPending = Boolean((activeRun?.timedOut || activeRun?.cancelled) && activeRun.panel === ws);
         req.resolve({ ok: true, result: stopPending ? { ...status, stopPending: true } : status });
       }
       return true;
@@ -227,7 +238,7 @@ function safeRunStatus(status) {
 export function forwardMcpProgress(msg, ws) {
   if (!msg || typeof msg.id !== 'string' || !ws) return false;
   const req = pending.get(msg.id);
-  if (!req || req.panel !== ws || req.timedOut) return false;
+  if (!req || req.panel !== ws || req.timedOut || req.cancelled) return false;
   const status = safeRunStatus(msg.status);
   if (!status) return false;
   if (req === activeRun && status.runId) {
