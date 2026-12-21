@@ -68,6 +68,26 @@ test('AGY discovery validates explicit paths without falling back to an installe
   assert.equal(status.installed, false);
 });
 
+test('AGY status preserves discovery errors without an AGY_PATH override', async (t) => {
+  const previous = process.env.AGY_PATH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previous;
+  });
+  const discoveryError = new Error('home directory unavailable');
+  t.mock.method(os, 'homedir', () => { throw discoveryError; });
+
+  for (const override of [undefined, '']) {
+    if (override === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = override;
+    const status = await checkAgyStatus();
+    assert.equal(status.agyPath, 'agy');
+    assert.equal(status.reason, 'notInstalled');
+    assert.equal(status.installed, false);
+    assert.equal(status.error, discoveryError.message);
+  }
+});
+
 test('POSIX AGY discovery ignores nonexecutable files and implicit Windows shims', { skip: process.platform === 'win32' }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-posix-path-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -777,9 +777,10 @@ async function runAgyStatusCheck({
   try {
     agyPath = findAgyPath();
   } catch (err) {
+    const override = process.env.AGY_PATH;
     return {
       ...failedAgyStatus({ installed: false, reason: 'notInstalled', error: err.message }),
-      agyPath: path.resolve(process.env.AGY_PATH),
+      agyPath: override?.trim() ? path.resolve(override) : 'agy',
     };
   }
   const combinedSignal = signal

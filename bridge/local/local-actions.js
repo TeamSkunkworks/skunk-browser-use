@@ -719,7 +719,8 @@ function confirmNoLiveGroupMembers(pgid) {
 
 async function killShell(child, spawnedAt) {
   const rootPid = child.pid;
-  if (!Number.isInteger(rootPid) || rootPid <= 0) return true;
+  if (rootPid === undefined) return true;
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return false;
   if (process.platform !== 'win32') {
     try {
       process.kill(-rootPid, 'SIGKILL');
