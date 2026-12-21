@@ -591,7 +591,9 @@ test('save_pdf is refused while a secret value is registered and runs once none 
     },
   });
   loop.secretVault = createSecretVault(PW_ON_LOGIN);
-  assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: false, reason: 'secret_values_registered' });
+  assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), {
+    ok: false, reason: 'secret_values_registered', downloadState: 'failed',
+  });
   assert.deepEqual(saved, []);
   loop.secretVault = createSecretVault([]);
   assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: true, filename: 'page.pdf' });

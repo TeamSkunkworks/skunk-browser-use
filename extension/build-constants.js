@@ -42,6 +42,7 @@ export const EXTENSION_SOURCES = Object.freeze([
   'build-constants.js',
   'build-identity.js',
   'connection/bridge-client.js',
+  'connection/bridge-token-file.js',
   'connection/connection-diagnostics.js',
   'connection/status-verifier.js',
   'history/history-export.js',

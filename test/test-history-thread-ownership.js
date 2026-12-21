@@ -15,7 +15,7 @@ const turnStart = source.indexOf('async function executeAgentTurn(');
 const saveStart = source.indexOf('async function saveTurnToHistory(', turnStart);
 const saveEnd = source.indexOf('\n}', saveStart) + 2;
 const helpersStart = source.indexOf('function releaseSubmit(', saveEnd);
-const helpersEnd = source.indexOf('async function handleUserSubmit(', helpersStart);
+const helpersEnd = source.indexOf('function submitBusy(', helpersStart);
 const newChatStart = source.indexOf('function startNewChat(');
 const newChatEnd = source.indexOf('\n}', newChatStart) + 2;
 const notifyStart = source.indexOf('function notifyInteractiveRun(');
@@ -76,6 +76,12 @@ async function withPanel(hooks, callback) {
     chatGeneration: 0,
     activeSubmit: null,
     activeBatch: null,
+    submitQueue: [],
+    queueHeld: false,
+    queueEdit: null,
+    renderSubmitControls: noop,
+    readContinuations: new Map(),
+    readContinuationGeneration: 0,
     currentAgentLoop: null,
     runActive: false,
     preparedStandby: false,

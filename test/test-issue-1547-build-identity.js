@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildIdentityRow, renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
 import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
-import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision } from '../bridge/build-identity.js';
+import { extensionSourceRevision } from '../bridge/build-identity.js';
 import { setLocale } from '../extension/shared/i18n.js';
 
 const LOADED = 'aaaaaaaaaaaa';
@@ -199,8 +200,25 @@ test('BRIDGE_SHARED_SOURCES lists every extension file the bridge loads', () => 
   assert.deepEqual([...found].filter((name) => !packaged.has(name)), [], 'shared sources must also ship with the extension');
 });
 
-test('bridgeRevision stays at the revision captured when the module loaded', () => {
-  const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
+async function copyBuildSources(t) {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'build-identity-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(fixture, 'package.json'), '{"type":"module"}');
+  const bridgeDir = path.join(fixture, 'bridge');
+  const extensionDir = path.join(fixture, 'extension');
+  fs.cpSync(path.join(root, 'bridge'), bridgeDir, { recursive: true });
+  for (const name of new Set(['build-constants.js', ...BRIDGE_SHARED_SOURCES])) {
+    const target = path.join(extensionDir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(root, 'extension', name), target);
+  }
+  const identity = await import(pathToFileURL(path.join(bridgeDir, 'build-identity.js')).href);
+  return { bridgeDir, extensionDir, ...identity };
+}
+
+test('bridgeRevision stays at the revision captured when the module loaded', async (t) => {
+  const { bridgeDir, bridgeRevision, bridgeSourceRevision } = await copyBuildSources(t);
   const rootProbe = path.join(bridgeDir, 'zzz-build-identity-probe.js');
   const nestedProbe = path.join(bridgeDir, 'backends', 'zzz-build-identity-nested-probe.js');
   const running = bridgeRevision();
@@ -217,13 +235,14 @@ test('bridgeRevision stays at the revision captured when the module loaded', () 
   }
 });
 
-test('bridgeRevision covers shared extension files the bridge loads', () => {
-  const shared = fileURLToPath(new URL('../extension/shared/exec-scope.js', import.meta.url));
+test('bridgeRevision covers shared extension files the bridge loads', async (t) => {
+  const { extensionDir, bridgeRevision, bridgeSourceRevision } = await copyBuildSources(t);
+  const shared = path.join(extensionDir, 'shared', 'exec-scope.js');
   const original = fs.readFileSync(shared);
   const running = bridgeRevision();
   assert.equal(running, bridgeSourceRevision());
   try {
-    fs.writeFileSync(shared, Buffer.concat([original, Buffer.from('\n// probe\n')]));
+    fs.appendFileSync(shared, '\nexport const revisionProbe = true;\n');
     assert.notEqual(bridgeSourceRevision(), running);
     assert.equal(bridgeRevision(), running);
   } finally {
