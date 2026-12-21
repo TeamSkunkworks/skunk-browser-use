@@ -498,7 +498,11 @@ export class SchedulerManager {
       }
       const shortcuts = await this.readShortcutsBody();
       for (const shortcut of shortcuts) delete shortcut.allowRisky;
-      await chrome.storage.local.set({ confirmRiskyActions: false, savedShortcuts: shortcuts });
+      await chrome.storage.local.set({
+        confirmRiskyActions: false,
+        riskyApprovalEpoch: crypto.randomUUID(),
+        savedShortcuts: shortcuts,
+      });
     });
   }
 
@@ -540,15 +544,24 @@ export class SchedulerManager {
     return `/task-${n}`;
   }
 
-  async saveShortcut(shortcut, now = new Date()) {
-    return this.withShortcutLock(() => this.saveShortcutBody(shortcut, now));
-  }
-
-  async saveShortcutBody(shortcut, now = new Date()) {
-    const list = await this.readShortcutsBody(now);
-    upsertShortcut(list, shortcut, now);
-    await persistShortcuts(list);
-    return list;
+  async saveShortcut(shortcut, now = new Date(), approvalEpoch) {
+    return this.withShortcutLock(async () => {
+      const list = await this.readShortcutsBody(now);
+      const requestedApproval = shortcut.allowRisky === true;
+      const preservesApproval = !Object.hasOwn(shortcut, 'allowRisky') && shortcut.id &&
+        list.some((item) => item.id === shortcut.id && item.allowRisky === true);
+      if ((requestedApproval || preservesApproval) && globalThis.chrome?.storage?.local) {
+        const { confirmRiskyActions, riskyApprovalEpoch } = await chrome.storage.local.get([
+          'confirmRiskyActions', 'riskyApprovalEpoch',
+        ]);
+        if (confirmRiskyActions === false || (requestedApproval && approvalEpoch !== riskyApprovalEpoch)) {
+          shortcut = { ...shortcut, allowRisky: false };
+        }
+      }
+      upsertShortcut(list, shortcut, now);
+      await persistShortcuts(list);
+      return list;
+    });
   }
 
   async importShortcuts(shortcuts, nowOrProvider = new Date(), settings = {}) {
