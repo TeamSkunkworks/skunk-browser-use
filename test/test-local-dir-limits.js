@@ -2,12 +2,104 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { runLocalAction } from '../bridge/local/local-actions.js';
 
 const LIST_ENTRY_LIMIT = 200;
 const LIST_CLASSIFY_CONCURRENCY = 8;
 const nameCollator = new Intl.Collator();
+
+test('local actions protect the configured token and lock without hiding ordinary files', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-token-'));
+  const token = path.join(dir, 'custom.token');
+  const lock = `${token}.lock`;
+  const alias = path.join(dir, 'alias');
+  const previous = process.env.AGY_BRIDGE_TOKEN_FILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.AGY_BRIDGE_TOKEN_FILE = token;
+  fs.writeFileSync(token, 'token fixture');
+  fs.writeFileSync(lock, 'lock fixture');
+  fs.writeFileSync(path.join(dir, 'ordinary.txt'), 'ordinary');
+  fs.linkSync(token, alias);
+
+  for (const file of [token, lock, alias]) {
+    await assert.rejects(runLocalAction({ action: 'read_file', path: file }, { scope: 'full' }), /protected bridge file/);
+    await assert.rejects(runLocalAction({ action: 'write_file', path: file, content: 'changed' }, { scope: 'full' }), /protected bridge file/);
+  }
+  const defaultToken = fileURLToPath(new URL('../bridge/secret.token', import.meta.url));
+  for (const file of [defaultToken, `${defaultToken}.lock`, token, lock]) {
+    await assert.rejects(runLocalAction({ action: 'read_file', path: file }, { scope: 'full' }), /protected bridge file/);
+    await assert.rejects(runLocalAction({ action: 'list_dir', path: file }, { scope: 'full' }), /protected bridge file/);
+  }
+  const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'full' });
+  assert.doesNotMatch(listing, /custom\.token/);
+  assert.match(listing, /ordinary\.txt/);
+  assert.equal(fs.readFileSync(token, 'utf8'), 'token fixture');
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'lock fixture');
+});
+
+test('write_file rejects missing protected targets reached through directory aliases', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-token-parent-'));
+  const real = path.join(dir, 'real');
+  const alias = path.join(dir, 'alias');
+  const token = path.join(real, 'custom.token');
+  const previous = process.env.AGY_BRIDGE_TOKEN_FILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.AGY_BRIDGE_TOKEN_FILE = token;
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+
+  for (const name of ['custom.token', 'custom.token.lock']) {
+    const file = path.join(alias, name);
+    await assert.rejects(runLocalAction({ action: 'write_file', path: file, content: 'changed' }, { scope: 'full' }), /protected bridge file/);
+    assert.equal(fs.existsSync(path.join(real, name)), false);
+  }
+});
+
+test('write_file rejects chained dangling links to the configured token and lock', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-token-dangling-'));
+  const token = path.join(dir, 'custom.token');
+  const previous = process.env.AGY_BRIDGE_TOKEN_FILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.AGY_BRIDGE_TOKEN_FILE = token;
+
+  const defaultToken = fileURLToPath(new URL('../bridge/secret.token', import.meta.url));
+  const ordinary = path.join(dir, 'ordinary.txt');
+  const targets = [token, `${token}.lock`, ordinary, defaultToken, `${defaultToken}.lock`];
+  for (const [index, target] of targets.entries()) {
+    const first = path.join(dir, `first-${index}`);
+    const second = path.join(dir, `second-${index}`);
+    try {
+      fs.symlinkSync(path.relative(dir, target), first, 'file');
+      fs.symlinkSync(path.basename(first), second, 'file');
+    } catch (err) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(err.code)) throw err;
+      t.skip('Windows file symlink permission is unavailable');
+      return;
+    }
+    const write = runLocalAction({ action: 'write_file', path: second, content: 'fixture' }, { scope: 'full' });
+    if (target === ordinary) {
+      await write;
+      assert.equal(fs.readFileSync(target, 'utf8'), 'fixture');
+    } else {
+      await assert.rejects(write, /protected bridge file/);
+      if (target === token || target === `${token}.lock`) assert.equal(fs.existsSync(target), false);
+    }
+  }
+});
 
 function pathKey(file) {
   const resolved = path.resolve(String(file));

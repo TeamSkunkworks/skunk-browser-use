@@ -65,7 +65,7 @@ function isSystemPrincipal(principal) {
 }
 
 function isCurrentUserPrincipal(principal, username, whoamiName) {
-  if (whoamiName && principalsMatch(principal, whoamiName)) return true;
+  if (whoamiName) return principalsMatch(principal, whoamiName);
   return principalsMatch(principalTail(principal), username);
 }
 
@@ -328,8 +328,17 @@ export function getOrCreateSharedToken() {
 export function restrictTokenFile(file) {
   try {
     if (process.platform !== 'win32') {
-      if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
-      return (fs.statSync(file).mode & 0o077) === 0;
+      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+      if (O_NOFOLLOW === undefined) return false;
+      const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try {
+        const stats = fs.fstatSync(fd);
+        if (!stats.isFile() || stats.uid !== process.getuid()) return false;
+        if ((stats.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
+        return (fs.fstatSync(fd).mode & 0o077) === 0;
+      } finally {
+        fs.closeSync(fd);
+      }
     }
     return restrictWindowsTokenFile(file);
   } catch (err) {
