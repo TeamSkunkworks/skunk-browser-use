@@ -36,6 +36,27 @@ test('partial usage survives retries, totals and history without manufacturing t
   assert.equal(second.usage, null);
 });
 
+test('MCP run results expose retries and query latency even when CLI usage is unreported', () => {
+  const first = createStepMetric(1);
+  const second = createStepMetric(2);
+  applyBridgeMetrics(first, { retries: 2 });
+  accumulateBridgeMetrics(first, { retries: 1 });
+  accumulateBridgeMetrics(second, { retries: 2 });
+  first.queryMs = 45;
+  second.queryMs = 15;
+  const result = formatRunResult({
+    ok: false, outcome: 'stopped', metrics: summarizeRunMetrics([first, second], 105),
+    agent: { backend: 'agy', model: 'example', effort: 'low' },
+  });
+  assert.equal(result.outcome, 'stopped');
+  assert.equal(result.durationMs, 105);
+  assert.equal(result.queryMs, 60);
+  assert.equal(result.retries, 5);
+  assert.equal(result.tokenUsageStatus, 'unreported');
+  assert.equal(result.model, 'example');
+  assert.equal(result.effort, 'low');
+});
+
 test('a real zero is shown and counted, but a missing total remains unavailable', () => {
   const step = createStepMetric(1);
   applyBridgeMetrics(step, { usage: { outputTokens: 0 } });

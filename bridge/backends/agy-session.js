@@ -713,7 +713,9 @@ export class AgentSession {
     let reportedTokens = carried?.reportedTokens ?? 0;
     let modelMs = carried?.modelMs || 0;
     let startupMs = 0;
-    const spent = (err) => Object.assign(err, { usage, modelMs, startupMs, reportedTokens });
+    let attempts = carried?.attempts ?? 0;
+    const retries = () => Math.max(0, attempts - 1);
+    const spent = (err) => Object.assign(err, { usage, modelMs, startupMs, reportedTokens, attempts });
     const budget = params?.remainingTokenBudget;
     const budgetExhausted = () => Number.isSafeInteger(budget) && budget >= 0 && reportedTokens >= budget;
     if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
@@ -723,6 +725,7 @@ export class AgentSession {
     this.observedProc = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+      attempts += 1;
       const meta = { step: params?.step, attempt, requestId: params?.requestId };
       const logAttempt = ({ model, effort }, usage, success, err) => {
         if (!meta.requestId) return;
@@ -775,6 +778,7 @@ export class AgentSession {
         return {
           action: turn.action,
           attempt,
+          retries: retries(),
           reasoning: turn.reasoning,
           usage: totalUsage,
           timings,
