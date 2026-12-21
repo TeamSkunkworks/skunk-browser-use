@@ -941,7 +941,7 @@ function parseOptions(argv) {
     else if (key === '--state-dir') options.stateDir = value;
     else if (key === '--port') {
       const port = Number(value);
-      if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid option: ${key} ${value}`);
+      if (!value.trim() || !Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid option: ${key} ${value}`);
       options.port = port;
     } else {
       throw new Error(`unknown option: ${key}`);

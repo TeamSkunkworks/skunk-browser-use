@@ -46,6 +46,7 @@ test('missing relative links fail and fenced or inline links do not', () => {
     '[spaced](<missing file.md>)',
     '[title](missing.md "title")',
     '[frag](#section)',
+    '## Section',
   ].join('\n');
   const found = new Set([path.join(ROOT, 'CONTRIBUTING.md')]);
   assert.deepStrictEqual(links(text, (target) => found.has(target)), [
@@ -54,6 +55,40 @@ test('missing relative links fail and fenced or inline links do not', () => {
     'README.md: broken link missing file.md',
     'README.md: broken link missing.md',
   ]);
+});
+
+test('inline code closes only on an equally long backtick run within the paragraph', () => {
+  const text = [
+    'Text ``[visible](short.md)`',
+    '',
+    'Text `[visible](long.md)``',
+    '',
+    'Text ``inline ` with',
+    '[hidden](multiline.md)`` [visible](after.md)',
+    '',
+    'Text \\`[visible](escaped.md)`',
+  ].join('\n');
+  assert.deepEqual(links(text, () => false), ['short.md', 'long.md', 'after.md', 'escaped.md']
+    .map((dest) => `README.md: broken link ${dest}`));
+});
+
+test('same-document fragments resolve to headings, including duplicate and percent-encoded slugs', () => {
+  const text = [
+    '[valid](#grok-지원-조건) [valid](#grok-%EC%A7%80%EC%9B%90-%EC%A1%B0%EA%B1%B4-1)',
+    '[valid](#setext-title) [valid](#)',
+    '[missing](#grok-지원-조건-2) [missing](#fenced) [invalid](#%ZZ)',
+    '## `Grok` 지원 조건 ##',
+    '## Grok 지원 조건',
+    '',
+    'Setext title',
+    '------------',
+    '',
+    '```md',
+    '## Fenced',
+    '```',
+  ].join('\n');
+  assert.deepEqual(links(text, () => false), ['#grok-지원-조건-2', '#fenced', '#%ZZ']
+    .map((dest) => `README.md: broken link ${dest}`));
 });
 
 test('repo markdown has closed fences and resolvable relative links', () => {

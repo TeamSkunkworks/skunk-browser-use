@@ -497,6 +497,12 @@ test('CLI rejects serve-only options without serve and unknown providers', () =>
   assert.equal(portOnly.status, 1);
   assert.match(portOnly.stderr, /--serve와 함께 사용합니다/);
 
+  for (const value of ['', '   ']) {
+    const blankPort = runCli(['--serve', '--port', value]);
+    assert.equal(blankPort.status, 1);
+    assert.match(blankPort.stderr, /invalid option: --port/);
+  }
+
   const unknownProvider = runCli(['--provider', 'other']);
   assert.equal(unknownProvider.status, 1);
   assert.match(unknownProvider.stderr, /알 수 없는 공급자: other/);
@@ -513,6 +519,45 @@ test('real comparison requires explicit opt-in and refuses CI before reading con
   const ci = runCli(['compare', '--allow-real', 'missing-settings.json', 'never-written.json'], { ...process.env, CI: 'true' });
   assert.equal(ci.status, 1);
   assert.match(ci.stderr, /로컬에서만/);
+});
+
+test('real comparison checks both support logs before starting either cohort', async (t) => {
+  const output = await comparisonOutput(t);
+  const dir = path.dirname(output);
+  const configPath = path.join(dir, 'config.json');
+  const config = {
+    ...comparisonSettings,
+    control: { bridgePort: 8091, chromePort: 9221 },
+    experiment: { bridgePort: 8092, chromePort: 9222 },
+  };
+  const run = () => {
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const result = runCli(['compare', '--allow-real', configPath, output], { ...process.env, CI: 'false' });
+    assert.equal(result.status, 1);
+    assert.equal(fs.existsSync(output), false);
+    return result.stderr;
+  };
+  for (const value of [true, 42, {}, null, '  ']) {
+    config.control.supportLog = value;
+    assert.match(run(), /control\.supportLog에/);
+  }
+  config.control.supportLog = 'absent.jsonl';
+  assert.match(run(), /control\.supportLog를 읽을 수 없습니다: .*absent\.jsonl/);
+  config.control.supportLog = '.';
+  assert.match(run(), /control\.supportLog를 읽을 수 없습니다: 파일이 아닙니다/);
+
+  config.control.supportLog = 'legacy.jsonl';
+  fs.writeFileSync(path.join(dir, 'legacy.jsonl'), JSON.stringify({
+    kind: 'query.start', runId: 'legacy', text: 'private body',
+  }) + '\n');
+  assert.match(run(), /control\.supportLog를 읽을 수 없습니다: .*legacy\.support\.jsonl/);
+  fs.writeFileSync(path.join(dir, 'legacy.support.jsonl'), '');
+  config.experiment.supportLog = 'missing-experiment.jsonl';
+  assert.match(run(), /experiment\.supportLog를 읽을 수 없습니다: .*missing-experiment\.jsonl/);
+
+  config.backend = 'grok';
+  delete config.experiment.supportLog;
+  assert.match(run(), /experiment\.supportLog에/);
 });
 
 async function comparisonOutput(t) {
@@ -912,13 +957,15 @@ test('paired comparison collects fixture state and verifies browser download con
   assert.equal(report.runs[2].claimedDone, false);
   const control = report.comparisons.control.overall;
   assert.equal(control.completionRate, 0);
-  assert.equal(control.falseCompletionRate, 8 / 10);
-  assert.equal(control.cancellations, 2);
+  assert.equal(control.falseCompletionRate, 1);
+  assert.equal(control.cancellations, 0);
+  assert.equal(report.cohorts.control.attempted.overall.cancellations, 2);
+  assert.equal(report.comparisons.experiment.overall.runs, 8);
   assert.equal(report.comparisons.experiment.overall.completionRate, 1);
   assert.equal(report.comparisons.experiment.overall.falseCompletionRate, 0);
-  assert.deepEqual(control.tokens, { confirmedTotal: 96, reportedRuns: 6, totalRuns: 10, unreportedRuns: 4, partialRuns: 2 });
-  assert.deepEqual(control.queryMs, { n: 10, p50: 45, p90: 45 });
-  assert.equal(control.retries, 16);
+  assert.deepEqual(control.tokens, { confirmedTotal: 96, reportedRuns: 6, totalRuns: 8, unreportedRuns: 2, partialRuns: 2 });
+  assert.deepEqual(control.queryMs, { n: 8, p50: 45, p90: 45 });
+  assert.equal(control.retries, 12);
   assert.deepEqual(control.recovery, {
     runs: 4, blockedAttempts: 4, blockedRetries: 2, recoveredRuns: 0, blockedRuns: 2,
     mutatedRuns: 2, wrongRecordAttempts: 2, duplicateSubmissions: 0,
@@ -928,11 +975,11 @@ test('paired comparison collects fixture state and verifies browser download con
     mutatedRuns: 2, wrongRecordAttempts: 0, duplicateSubmissions: 0,
   });
   assert.deepEqual(control.modelTurns, {
-    reportedRuns: 10, queries: 20, calls: 30, submissionUnknownCalls: 10,
-    callsToFirstValid: { n: 10, p50: 2, p90: 2, withoutValid: 10 },
-    formatErrors: 20, formatErrorsByType: { invalidJson: 10, missingAction: 10 }, formatErrorRate: 20 / 30,
-    tokensPerTurn: { n: 10, p50: 0, p90: 0, missing: 20 },
-    modelMsPerTurn: { n: 10, p50: 22, p90: 22 },
+    reportedRuns: 8, queries: 16, calls: 24, submissionUnknownCalls: 8,
+    callsToFirstValid: { n: 8, p50: 2, p90: 2, withoutValid: 8 },
+    formatErrors: 16, formatErrorsByType: { invalidJson: 8, missingAction: 8 }, formatErrorRate: 16 / 24,
+    tokensPerTurn: { n: 8, p50: 0, p90: 0, missing: 16 },
+    modelMsPerTurn: { n: 8, p50: 22, p90: 22 },
   });
   assert.equal(report.runs[0].queries[0].attempts[1].totalTokens, null);
 });
@@ -958,6 +1005,36 @@ test('interrupt checkpoints the stopped run without comparing it to a nonexisten
   assert.equal(report.cohorts.control.attempted.overall.tokens.confirmedTotal, null);
   assert.equal(report.comparisons.control.overall.completionRate, null);
   assert.deepEqual(JSON.parse(await fs.promises.readFile(output, 'utf8')), report);
+});
+
+test('interrupting the second cohort keeps only earlier completed pairs in comparisons', async (t) => {
+  for (const result of [panelResult({ outcome: 'stopped' }), null]) {
+    const output = await comparisonOutput(t);
+    const controller = new AbortController();
+    const completed = () => ({ result: panelResult(), downloads: [] });
+    let experiments = 0;
+    const report = await collectComparison({
+      settings: comparisonSettings, output, repetitions: 1, signal: controller.signal,
+      drivers: {
+        control: { build: 'baseline', run: completed },
+        experiment: { build: 'next', run: () => {
+          if (++experiments === 1) return completed();
+          controller.abort();
+          return { result, downloads: [] };
+        } },
+      },
+    });
+    assert.equal(report.interrupted, true);
+    assert.equal(report.runs.length, 4);
+    assert.equal(report.runs[3].cancelled, true);
+    assert.equal(report.runs[3].error, null);
+    assert.equal(report.cohorts.experiment.attempted.overall.cancellations, 1);
+    for (const cohort of ['control', 'experiment']) {
+      assert.deepEqual(report.comparisons[cohort].groups.map((group) => group.taskId), [report.runs[0].taskId]);
+      assert.equal(report.comparisons[cohort].overall.runs, 1);
+    }
+    assert.deepEqual(JSON.parse(await fs.promises.readFile(output, 'utf8')), report);
+  }
 });
 
 test('comparison preserves evidence but excludes pairs with a mismatched model', async (t) => {

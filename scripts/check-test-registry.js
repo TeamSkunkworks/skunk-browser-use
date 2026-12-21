@@ -97,8 +97,9 @@ export function parseTestGroups(packageJson, ciText = '') {
   const ciSeparate = extractCiSeparateTests(ciRunLines);
   const separate = [...new Set([...separateScriptFiles, ...ciSeparate])];
 
-  const ciRunsUnit = /\bnpm\s+(?:test\b|run\s+test:coverage(?=[ \t]*(?:[|&;<>]|\d>|$)))/m.test(ciRunText);
-  const ciRunsChromium = /\bnpm\s+run\s+test:chromium\b/.test(ciRunText);
+  const runsInCi = (command) => new RegExp(`\\bnpm[ \\t]+${command}(?=[ \\t]*(?:[|&;<>]|\\d>|$))`, 'm').test(ciRunText);
+  const ciRunsUnit = runsInCi('(?:test|run[ \\t]+test:coverage)');
+  const ciRunsChromium = runsInCi('run[ \\t]+test:chromium');
   const ciExecuted = new Set(ciSeparate);
   if (ciRunsUnit) {
     for (const file of unit) ciExecuted.add(file);
@@ -110,7 +111,7 @@ export function parseTestGroups(packageJson, ciText = '') {
     if (name === 'test' || name === 'test:chromium' || !name.startsWith('test:')) continue;
     if (typeof command !== 'string' || !/\bnode\s+--test\b/.test(command)) continue;
     const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`\\bnpm\\s+run\\s+${escapedName}\\b`).test(ciRunText)) {
+    if (runsInCi(`run[ \\t]+${escapedName}`)) {
       for (const file of extractTestFiles(command)) ciExecuted.add(file);
     }
   }

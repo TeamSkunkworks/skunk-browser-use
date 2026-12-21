@@ -30,7 +30,55 @@ function scanFences(text) {
 }
 
 function stripInlineCode(text) {
-  return text.replace(/(`+)(?:(?!\1).)*\1/g, '');
+  return text.split(/(\n[ \t]*\n)/).map((block) => {
+    const runs = [...block.matchAll(/`+/g)];
+    if (runs.length < 2) return block;
+
+    const nextByLength = new Map();
+    const ends = [];
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const { 0: ticks, index } = runs[i];
+      let escapeStart = index;
+      while (block[escapeStart - 1] === '\\') escapeStart--;
+      const escaped = (index - escapeStart) % 2;
+      const end = nextByLength.get(ticks.length - escaped);
+      if (end !== undefined) ends[i] = { start: index + escaped, end };
+      nextByLength.set(ticks.length, i);
+    }
+
+    let result = '';
+    let offset = 0;
+    for (let i = 0; i < runs.length; i++) {
+      if (!ends[i]) continue;
+      const { start, end } = ends[i];
+      const stop = runs[end].index + runs[end][0].length;
+      result += block.slice(offset, start) + block.slice(start, stop).replace(/[^\n]/g, ' ');
+      offset = stop;
+      i = end;
+    }
+    return result + block.slice(offset);
+  }).join('');
+}
+
+function headingAnchors(text, visible) {
+  const source = text.split('\n');
+  const lines = visible.split('\n');
+  const anchors = new Set();
+  const counts = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const atx = /^ {0,3}#{1,6}(?=[ \t]|$)/.exec(lines[i]);
+    const setext = lines[i].trim() && /^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[i + 1] ?? '');
+    if (!atx && !setext) continue;
+    const title = atx ? source[i].slice(atx[0].length).replace(/[ \t]+#+[ \t]*$/, '') : source[i];
+    const base = title.replace(LINK, (link) => link.slice(link.indexOf('[') + 1, link.indexOf(']')))
+      .trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '').replace(/\s/g, '-');
+    let count = counts.get(base) ?? 0;
+    let anchor = count ? `${base}-${count}` : base;
+    while (anchors.has(anchor)) anchor = `${base}-${++count}`;
+    counts.set(base, count + 1);
+    anchors.add(anchor);
+  }
+  return anchors;
 }
 
 function destination(raw) {
@@ -62,9 +110,22 @@ export function fenceProblems(text, file = 'markdown') {
 function linkProblemsOf(scan, file, root, exists) {
   const label = labelOf(root, file);
   const problems = [];
-  for (const match of stripInlineCode(scan.visible).matchAll(LINK)) {
+  const visible = stripInlineCode(scan.visible);
+  let anchors;
+  for (const match of visible.matchAll(LINK)) {
     const dest = destination(match[1]);
-    if (!dest || dest.startsWith('#') || dest.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(dest)) continue;
+    if (!dest || dest === '#' || dest.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(dest)) continue;
+    if (dest.startsWith('#')) {
+      anchors ??= headingAnchors(scan.visible, visible);
+      let anchor;
+      try {
+        anchor = decodeURIComponent(dest.slice(1));
+      } catch {
+        anchor = null;
+      }
+      if (!anchors.has(anchor)) problems.push(`${label}: broken link ${dest}`);
+      continue;
+    }
     let pathPart = dest.split('#')[0].split('?')[0];
     try {
       pathPart = decodeURIComponent(pathPart);

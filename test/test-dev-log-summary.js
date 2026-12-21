@@ -14,6 +14,32 @@ const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.m
 const event = (step, kind, seconds, extra = {}) => JSON.stringify({ runId: 'run', step, kind, attempt: 1, ts: new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString(), text: 'PRIVATE_CONTENT', ...extra });
 const action = (step, seconds, name = 'click', extra = {}) => event(step, 'action', seconds, { data: { action: name, text: 'PRIVATE_CONTENT' }, ...extra });
 
+test('summarizes 200,000 actions and finds the period even when timestamps run backwards', async () => {
+  const count = 200_000;
+  function* lines() {
+    for (let step = 1; step <= count; step++) {
+      const seconds = count - step;
+      yield event(step, 'stdin.observation', seconds);
+      yield action(step, seconds + 1);
+    }
+  }
+  const result = await summarize(lines());
+  assert.equal(result.steps, count);
+  assert.deepEqual(result.period, {
+    start: '2026-10-18T00:00:01.000Z',
+    end: new Date(Date.UTC(2026, 9, 18, 0, 0, count)).toISOString(),
+  });
+});
+
+test('a boolean option immediately after --since is not skipped to find a timestamp', () => {
+  for (const args of [[], ...['--run-usage', '--skip-rotated', '--cumulative-usage']
+    .map((flag) => [flag, '2026-10-18T00:00:00Z'])]) {
+    const result = spawnSync(process.execPath, [script, '--since', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid --since timestamp/);
+  }
+});
+
 test('classifies sessions and keeps missing timing values distinct from zero', async () => {
   const lines = [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), event(1, 'reasoning', 2, { tokens: 42 }), action(1, 4, 'switch_tab', { usageUnit: 'per-turn' }),
     event(2, 'stdin.preamble', 5), event(2, 'stdin.observation', 5), action(2, 9, 'click', { timings: { sessionMs: 0, modelMs: 4000 }, usageUnit: 'per-turn', usage: { thinkingTokens: 20 } }),
