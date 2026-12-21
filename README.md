@@ -608,7 +608,7 @@ npm run test:chromium
 
 특정 Chromium 회귀만 실행하려면 `TEST_NAME_FILTER`에 테스트 이름의 정규식을 지정합니다. 예: `TEST_NAME_FILTER='overflow 클리핑' node test/test-chromium-integration.js`.
 
-최소 지원 버전인 Chromium 125로 교차 사이트 iframe 회귀(#1293)만 확인하려면 Playwright 1.44.1을 임시 폴더에 설치해 Chromium 125 실행 파일을 구한 뒤 `CHROMIUM_125_EXECUTABLE`과 `CHROMIUM_125_REQUIRED=1`을 지정하고 `TEST_NAME_FILTER=1293`으로 통합 테스트를 실행합니다. `node scripts/check-chromium-125.js`로 실행 파일과 버전을 먼저 확인할 수 있습니다. 실행 파일이 없거나 열린 브라우저가 125가 아니면 실패하고, 최신 Chromium으로 대신 실행하지 않습니다.
+최소 지원 버전인 Chromium 125로 교차 사이트 iframe 회귀(#1293)만 확인하려면 Playwright 1.44.1을 임시 폴더에 설치해 Chromium 125 실행 파일을 구한 뒤 `CHROMIUM_125_EXECUTABLE`과 `CHROMIUM_125_REQUIRED=1`을 지정하고 `node --test test/test-chromium-integration.js`를 실행합니다. `node scripts/check-chromium-125.js`로 실행 파일과 버전을 먼저 확인할 수 있습니다. 실행 파일이 없거나 열린 브라우저가 125가 아니면 실패하고, 최신 Chromium으로 대신 실행하지 않습니다.
 
 키보드 회귀 테스트만 실행하려면 `node --test test/test-keyboard.js`를 사용합니다. `press_key`는 Ctrl·Alt·Meta와 Shift를 함께 눌러도 US 배열 기준으로 Shift가 적용된 `key`(`a` → `A`, `1` → `!`)를 전달하며, 단축키 조합에서는 문자 입력용 `text`를 보내지 않습니다.
 
@@ -618,7 +618,7 @@ npm run test:chromium
 
 - PR에서는 같은 워크플로의 이전 실행만 새 커밋으로 취소합니다. `CI`와 `Docs`는 동시 실행 그룹이 달라서 한쪽이 다른 쪽을 취소하지 않습니다. `main` 푸시는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
 - `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`, `chromium-125`가 돕니다. 그 밖 파일만 바뀌면 이 네 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 다섯 검사가 모두 돕니다.
-- `chromium-125`는 최소 지원 버전인 Chromium 125(Playwright 1.44.1이 담은 125.0.6422.26)를 러너 임시 폴더에 설치해 교차 사이트 iframe 회귀(#1293)만 실행합니다. 실행 파일이 없거나 버전이 125가 아니면 실패하며, 브라우저 버전은 이 작업의 단계 요약에서 따로 확인할 수 있습니다. 최신 Chromium 통합 검사는 `test (24)`에서 그대로 돕니다.
+- `chromium-125`는 매주 월요일 04:23 UTC에 실행하고, GitHub Actions의 `Run workflow`로도 시작할 수 있습니다. Playwright 1.44.1의 Chromium 125를 러너 임시 폴더에 설치해 교차 사이트 iframe 회귀(#1293)만 실행합니다. 실행 파일이 없거나 버전이 125가 아니면 실패하며, 브라우저 버전과 검사 결과는 작업 요약에서 따로 확인할 수 있습니다. 최신 Chromium 통합 검사는 기존 푸시와 PR에서 그대로 돕니다.
 - 비공개 저장소에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 `main`의 검사기를 임시 파일로 받아 `node`로 직접 실행합니다. `npm run merge`는 `package.json`의 `premerge`와 `merge` 스크립트를 먼저 실행하므로 사용하지 않습니다.
 
 아래 명령은 PR 체크아웃 밖의 디렉터리에서 실행하세요. `REPO`에는 PR의 대상 저장소를 지정하고, 반드시 그 저장소의 신뢰하는 `main`에서 검사기를 받으세요. PR 브랜치·HEAD·로컬 복사본으로 바꾸면 안 됩니다.

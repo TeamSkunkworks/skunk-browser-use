@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -35,6 +38,7 @@ concurrency:
 
 jobs:
   lint:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -74,6 +78,7 @@ jobs:
         run: node scripts/check-test-registry.js
 
   test:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -148,6 +153,7 @@ jobs:
           if-no-files-found: ignore
 
   test-windows:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -236,23 +242,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Get Playwright version
-        id: playwright
-        run: node -p "'version=' + require('playwright/package.json').version" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Playwright Chromium cache
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-
       - name: Install Playwright system dependencies
         run: sudo env "PATH=$PATH" npx playwright install-deps chromium
-
-      - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install chromium
 
       - name: Install Chromium 125 in an isolated directory
         id: chromium-125
@@ -262,9 +253,7 @@ jobs:
           npm install --prefix "${{ runner.temp }}/playwright-1.44.1" --no-audit --no-fund playwright@1.44.1
           PLAYWRIGHT_BROWSERS_PATH="${{ runner.temp }}/ms-playwright-125" "${{ runner.temp }}/playwright-1.44.1/node_modules/.bin/playwright" install chromium
           CHROMIUM_125_PATH="$(PLAYWRIGHT_BROWSERS_PATH="${{ runner.temp }}/ms-playwright-125" node -p "require('${{ runner.temp }}/playwright-1.44.1/node_modules/playwright').chromium.executablePath()")"
-          test -f "$CHROMIUM_125_PATH"
           echo "executable=$CHROMIUM_125_PATH" >> "$GITHUB_OUTPUT"
-          "$CHROMIUM_125_PATH" --version
 
       - name: Verify Chromium 125 executable
         env:
@@ -272,21 +261,25 @@ jobs:
           CHROMIUM_125_REQUIRED: '1'
         run: |
           set -euo pipefail
-          node scripts/check-chromium-125.js
-          version="$("$CHROMIUM_125_EXECUTABLE" --version)"
-          echo "Chromium 125 브라우저 버전: $version" >> "$GITHUB_STEP_SUMMARY"
-          echo "Chromium 125 실행 파일: $CHROMIUM_125_EXECUTABLE" >> "$GITHUB_STEP_SUMMARY"
-          echo "Chromium 125 브라우저 버전: $version"
+          node scripts/check-chromium-125.js | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: 'Run #1293 cross-site iframe scenario on Chromium 125'
+        id: chromium-125-tests
         env:
           CHROMIUM_125_EXECUTABLE: ${{ steps.chromium-125.outputs.executable }}
           CHROMIUM_125_REQUIRED: '1'
-          TEST_NAME_FILTER: '1293'
         run: |
           set -o pipefail
           mkdir -p "${{ runner.temp }}/test-logs"
           node --test --test-concurrency=1 test/test-chromium-integration.js 2>&1 | tee "${{ runner.temp }}/test-logs/chromium-125-tests.log"
+
+      - name: Report Chromium 125 result
+        if: ${{ !cancelled() }}
+        env:
+          FLOOR_OUTCOME: ${{ job.status }}
+          SCENARIO_OUTCOME: ${{ steps.chromium-125-tests.outcome }}
+        run: |
+          printf '\nChromium 125 검사 결과: %s (#1293: %s)\n' "$FLOOR_OUTCOME" "$SCENARIO_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test logs
         if: failure()

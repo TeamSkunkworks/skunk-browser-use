@@ -53,7 +53,12 @@ async function versionFromBrowser(executable) {
   }
   let browser;
   try {
-    browser = await playwright.chromium.launch({ executablePath: executable, headless: true });
+    browser = await playwright.chromium.launch({
+      executablePath: executable,
+      headless: false,
+      args: ['--headless=new'],
+      timeout: 10000,
+    });
     return browser.version();
   } catch (error) {
     throw new Error(`브라우저 버전을 읽지 못했습니다: ${executable}: ${String(error?.message || error).split(/\r?\n/)[0]}`);
@@ -66,10 +71,13 @@ export async function verifyChromium125Executable(env = process.env) {
   const executable = resolveChromium125Executable(env);
   if (!executable) return null;
   if (!fs.existsSync(executable)) throw new Error(`Chromium 125 실행 파일이 없습니다: ${executable}`);
-  const result = spawnSync(executable, ['--version'], { encoding: 'utf8' });
-  if (result.error) throw new Error(`Chromium 125 실행 파일 버전을 읽지 못했습니다: ${executable}: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`Chromium 125 실행 파일 버전 확인에 실패했습니다: ${executable}`);
-  let version = String(result.stdout || result.stderr || '').trim().split(/\r?\n/)[0] || '';
+  let version;
+  if (process.platform !== 'win32') {
+    const result = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 10000 });
+    if (result.error) throw new Error(`Chromium 125 실행 파일 버전을 읽지 못했습니다: ${executable}: ${result.error.message}`);
+    if (result.status !== 0) throw new Error(`Chromium 125 실행 파일 버전 확인에 실패했습니다: ${executable}`);
+    version = String(result.stdout || result.stderr || '').trim().split(/\r?\n/)[0];
+  }
   if (parseChromiumMajor(version) === null) version = await versionFromBrowser(executable);
   assertChromiumVersion(version, minimumChromiumMajor());
   return { executable, version };

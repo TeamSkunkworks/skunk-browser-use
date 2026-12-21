@@ -16,9 +16,10 @@ import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
 import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
-import { assertChromiumVersion, minimumChromiumMajor, resolveChromium125Executable } from '../scripts/check-chromium-125.js';
+import { assertChromiumVersion, isChromium125Required, minimumChromiumMajor, resolveChromium125Executable } from '../scripts/check-chromium-125.js';
 
 const TAB_ID = 1;
+const chromium125Required = isChromium125Required();
 
 function dragScrollPage(sourceTop, targetTop, height) {
   return `<html><body style="margin:0;height:${height}px;position:relative">
@@ -1048,7 +1049,9 @@ let browser;
 before(async () => {
   server = await startServer();
   base = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true, args: ['--enable-features=WebMCP'] });
+  if (!chromium125Required) {
+    browser = await chromium.launch({ headless: true, args: ['--enable-features=WebMCP'] });
+  }
 });
 
 after(async () => {
@@ -1078,8 +1081,12 @@ async function withController(path, scenario, contextOptions) {
   }
 }
 
-function run(name, scenario) {
-  if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
+function run(name, scenario, { chromium125Scenario = false } = {}) {
+  if (chromium125Required) {
+    if (!chromium125Scenario) return;
+  } else if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) {
+    return;
+  }
   return test(name, scenario);
 }
 
@@ -2775,11 +2782,11 @@ run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클�
     assert.equal(result.clicked?.ok, true, JSON.stringify(result.clicked));
     assert.equal(await button.textContent(), '결제 완료');
   }, {
-    args: ['--site-per-process'],
+    args: ['--site-per-process', '--silent-debugger-extension-api'],
     executablePath,
     expectedChromiumMajor: executablePath ? minimumChromiumMajor() : undefined,
   });
-});
+}, { chromium125Scenario: true });
 
 run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 페이지 클릭을 이어갈 수 있다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
@@ -6912,7 +6919,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
     userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-worker-log-'));
     context = await chromium.launchPersistentContext(userDataDir, {
       ...(options.executablePath ? { executablePath: options.executablePath } : { channel: 'chromium' }),
-      headless: true,
+      headless: !options.executablePath,
       args: [
         '--headless=new',
         `--disable-extensions-except=${extensionPath}`,
@@ -6920,12 +6927,17 @@ async function withExtensionController(initialPath, scenario, options = {}) {
         ...(options.args || []),
       ],
     });
-    if (options.expectedChromiumMajor) {
-      const version = context.browser()?.version() || '';
-      assertChromiumVersion(version, options.expectedChromiumMajor);
-      console.log(`Chromium ${options.expectedChromiumMajor} 실행 브라우저 버전: ${version}`);
-    }
     const [page] = context.pages();
+    if (options.expectedChromiumMajor) {
+      const session = await context.newCDPSession(page);
+      try {
+        const { product } = await session.send('Browser.getVersion');
+        assertChromiumVersion(product, options.expectedChromiumMajor);
+        console.log(`Chromium ${options.expectedChromiumMajor} 실행 브라우저 버전: ${product}`);
+      } finally {
+        await session.detach();
+      }
+    }
     await page.goto(base + initialPath);
     const [worker] = context.serviceWorkers();
     const extensionWorker = worker || await context.waitForEvent('serviceworker', { timeout: 15000 });
