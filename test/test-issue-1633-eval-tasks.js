@@ -673,25 +673,27 @@ test('mutation trigger updates only its run, including listeners that connect af
   });
 });
 
-test('mutation gate holds the matching model response until the fixture DOM changes', { timeout: 3000 }, async (t) => {
+function mockMutationSockets(t) {
   const url = 'http://127.0.0.1/mid-wait-mutation';
   const forwarded = [];
   const sent = [];
   class PanelSocket {
     url = 'ws://127.0.0.1:1234/';
     onmessage = (event) => forwarded.push(JSON.parse(event.data).id);
-    send(data) { sent.push(JSON.parse(data).id); }
+    send(data) { sent.push(data); }
   }
   const panel = new PanelSocket();
   const context = { URL, WebSocket: PanelSocket };
   const send = PanelSocket.prototype.send;
-  const receive = panel.onmessage;
-  const reply = (id) => panel.onmessage({ data: JSON.stringify({ type: 'action_result', id }) });
+  let chrome;
+  let panelClosed = false;
   class ChromeSocket extends EventTarget {
     static OPEN = 1;
     readyState = 1;
     constructor() {
       super();
+      chrome = this;
+      panelClosed = false;
       queueMicrotask(() => this.dispatchEvent(new Event('open')));
     }
     async send(data) {
@@ -703,8 +705,12 @@ test('mutation gate holds the matching model response until the fixture DOM chan
         result = { sessionId: 'test-session' };
       } else {
         assert.equal(method, 'Runtime.evaluate');
-        const value = runInNewContext(params.expression, context);
-        result = { result: { value: params.awaitPromise ? await value : value } };
+        if (panelClosed) {
+          result = { exceptionDetails: {} };
+        } else {
+          const value = runInNewContext(params.expression, context);
+          result = { result: { value: params.awaitPromise ? await value : value } };
+        }
       }
       this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, result }) }));
     }
@@ -718,14 +724,55 @@ test('mutation gate holds the matching model response until the fixture DOM chan
   const webSocketDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
   Object.defineProperty(globalThis, 'WebSocket', { value: ChromeSocket, configurable: true });
   t.after(() => Object.defineProperty(globalThis, 'WebSocket', webSocketDescriptor));
+  return {
+    url, panel, sent, forwarded, send, PanelSocket,
+    arm: (page, mutate) => armMutation('http://127.0.0.1:1235', 1234, page, url, mutate),
+    closePanel: () => { panelClosed = true; },
+    disconnect: () => chrome.close(),
+    isConnected: () => chrome.readyState === ChromeSocket.OPEN,
+  };
+}
+
+test('closing the mutation gate preserves the run outcome and closes CDP after cleanup fails', async (t) => {
+  const { arm, closePanel, disconnect, isConnected } = mockMutationSockets(t);
+  for (const failCleanup of [closePanel, disconnect]) {
+    const gate = await arm();
+    const runError = new Error('run failed');
+    await assert.rejects(async () => {
+      try {
+        failCleanup();
+        throw runError;
+      } finally {
+        await gate.close();
+      }
+    }, (error) => error === runError);
+    assert.equal(isConnected(), false);
+  }
+});
+
+test('mutation gate forwards non-JSON outbound data unchanged', async (t) => {
+  const { arm, panel, sent } = mockMutationSockets(t);
+  const gate = await arm();
+  try {
+    panel.send('plain text');
+    assert.deepEqual(sent, ['plain text']);
+  } finally {
+    await gate.close();
+  }
+});
+
+test('mutation gate holds the matching model response until the fixture DOM changes', { timeout: 3000 }, async (t) => {
+  const { arm, url, panel, sent, forwarded, send, PanelSocket } = mockMutationSockets(t);
+  const receive = panel.onmessage;
+  const reply = (id) => panel.onmessage({ data: JSON.stringify({ type: 'action_result', id }) });
   const { promise: renderStarted, resolve: startRender } = Promise.withResolvers();
   const { promise: rendered, resolve: finishRender } = Promise.withResolvers();
   const page = { locator: (selector) => {
     assert.equal(selector, '#orders[data-revision="1"]');
     return { waitFor: () => { startRender(); return rendered; } };
   } };
-  const mutate = t.mock.fn(async () => assert.deepEqual(sent, ['plan', 'other', 'model']));
-  const gate = await armMutation('http://127.0.0.1:1235', 1234, page, url, mutate);
+  const mutate = t.mock.fn(async () => assert.deepEqual(sent.map((data) => JSON.parse(data).id), ['plan', 'other', 'model']));
+  const gate = await arm(page, mutate);
   const ask = (id, options) => panel.send(JSON.stringify({ type: 'query_action', id, url, ...options }));
   try {
     const applied = gate.apply(2000);
@@ -746,7 +793,7 @@ test('mutation gate holds the matching model response until the fixture DOM chan
     await gate.close();
   }
 
-  const unused = await armMutation('http://127.0.0.1:1235', 1234, page, url, mutate);
+  const unused = await arm(page, mutate);
   const unapplied = unused.apply(2000);
   await unused.close();
   await unapplied;

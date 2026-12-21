@@ -11,8 +11,13 @@ function installHook(key, url, port) {
   const changed = new Promise((resolve) => { release = resolve; });
   function intercept(data) {
     if (new URL(this.url).port === String(port) && typeof data === 'string') {
-      const message = JSON.parse(data);
-      if (message.type === 'query_action' && message.url === url && !message.planOnly) {
+      let message;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        return send.call(this, data);
+      }
+      if (message?.type === 'query_action' && message.url === url && !message.planOnly) {
         WebSocket.prototype.send = send;
         const receive = this.onmessage;
         const interceptReply = (event) => {
@@ -134,6 +139,8 @@ export async function armMutation(chromeOrigin, bridgePort, page, url, mutate) {
         closed = true;
         try {
           await evaluate(`${hook}?.release()`);
+        } catch {
+          return;
         } finally {
           socket.close();
         }
