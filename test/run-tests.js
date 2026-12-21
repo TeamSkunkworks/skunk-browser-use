@@ -13418,7 +13418,7 @@ async function testProcessTreeKillDoesNotBlockTheEventLoop() {
 }
 
 async function testDoneReplyDoesNotWaitForSessionClose() {
-  console.log('\n[TEST] The final answer is sent before a finished agy session finishes closing...');
+  console.log('\n[TEST] A done candidate keeps its session until end_run...');
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
@@ -13459,13 +13459,15 @@ async function testDoneReplyDoesNotWaitForSessionClose() {
 
   assert.strictEqual(reply.success, true);
   assert.strictEqual(reply.action.action, 'done');
+  assert.strictEqual(sessions.get(serverWs)?.runId, 'run-done-reply');
+  ws.send(JSON.stringify({ type: 'end_run', runId: 'run-done-reply', outcome: 'done' }));
   releaseClose();
   await closeFinished;
   assert.strictEqual(sessions.has(serverWs), false, 'the finished session is released');
 
   ws.close();
   bridge.server.close();
-  console.log('OK The done reply does not wait for the agy session to close.');
+  console.log('OK The run session closes after end_run, not after a done candidate.');
 }
 
 async function waitUntilTrue(predicate, timeoutMs = 2000) {
@@ -26218,7 +26220,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
     });
     assert.strictEqual(queries.length, 3);
     assert.ok(queries[2].resultSchemaError);
-    assert.deepStrictEqual(queries[2].lastResults, queries[1].lastResults);
+    assert.strictEqual(queries[2].lastResults, undefined);
     assert.strictEqual(okResult.success, true);
     assert.deepStrictEqual(okResult.structured, { ok: true, value: { title: 'key {{secret:API_KEY}}', count: 2 } });
     assert.deepStrictEqual(JSON.parse(okResult.message), { title: 'key {{secret:API_KEY}}', count: 2 });
@@ -26756,7 +26758,7 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     const resumedResult = await runPromise;
     assert.strictEqual(resumedResult.success, true);
     assert.strictEqual(pausePayloads[2].userNote, 'keep-this-note');
-    assert.strictEqual(pausePayloads[3].userNote, 'keep-this-note');
+    assert.strictEqual(pausePayloads[3].resultSchemaPreviousAnswer, 'still bad');
     assert.ok(pausePayloads[3].resultSchemaError);
     assert.deepStrictEqual(resumedResult.structured, { ok: true, value: { title: 'ok' } });
   } finally {
