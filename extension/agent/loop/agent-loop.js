@@ -281,6 +281,7 @@ export class AgentLoop {
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
+    this.lastReadChunkPartial = false;
     this.lastSignature = '';
     this.lastExactSignature = '';
     this.stallActionKeys = [];
@@ -838,6 +839,7 @@ export class AgentLoop {
     this.stallActionKeys = backup.stallActionKeys;
     this.consecutiveUnchangedSignatures = backup.consecutiveUnchangedSignatures;
     this.consecutiveReadChunks = backup.consecutiveReadChunks;
+    this.lastReadChunkPartial = backup.lastReadChunkPartial;
     this.repeatState = backup.repeatState;
     this.observeFailures = backup.observeFailures;
     this.observeFailureReason = backup.observeFailureReason;
@@ -1139,6 +1141,7 @@ export class AgentLoop {
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
+    this.lastReadChunkPartial = false;
     this.lastSignature = '';
     this.lastExactSignature = '';
     this.stallActionKeys = [];
@@ -1213,6 +1216,7 @@ export class AgentLoop {
           stallActionKeys: [...this.stallActionKeys],
           consecutiveUnchangedSignatures: this.consecutiveUnchangedSignatures,
           consecutiveReadChunks: this.consecutiveReadChunks,
+          lastReadChunkPartial: this.lastReadChunkPartial,
           repeatState: this.repeatState,
           observeFailures: this.observeFailures,
           observeFailureReason: this.observeFailureReason,
@@ -2213,8 +2217,9 @@ export class AgentLoop {
     const actionType = action?.action?.toLowerCase() || '';
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     const yielded = this.yieldsNewResult(action, outcome?.detail);
-    if (READ_CHUNK_ACTIONS.has(actionType)) {
-      this.lastReadChunkPartial = !outcome?.download?.exact || Boolean(outcome.download.nextCursor);
+    if (READ_CHUNK_ACTIONS.has(actionType) && outcome?.ok) {
+      this.consecutiveReadChunks += 1;
+      this.lastReadChunkPartial = !outcome.download?.exact || Boolean(outcome.download.nextCursor);
     }
     if (outcome?.detail) {
       this.lastResults.push({
@@ -2745,11 +2750,6 @@ export class AgentLoop {
     const goalGuards = this.mcpGoal && this.mcpAllowedHosts.length
       ? this.actionGuard.goalDispatchOptions(action, targetElement, actionType, tabId, { activation, sourceOrigin })
       : null;
-
-    if (READ_CHUNK_ACTIONS.has(actionType)) {
-      this.consecutiveReadChunks += 1;
-      this.lastReadChunkPartial = true;
-    }
 
     switch (actionType) {
       case 'snapshot':

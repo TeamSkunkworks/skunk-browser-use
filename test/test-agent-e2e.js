@@ -356,7 +356,7 @@ for (const clickFailed of [false, true]) {
 for (const source of ['read', 'extract_table']) {
   for (const limit of [1, 2]) {
     for (const save of [false, true]) {
-      test(`${source} can ${save ? 'save' : 'answer'} after exactly ${limit} read chunks`, async () => {
+      test(`${source} can ${save ? 'save' : 'answer'} after exactly ${limit} read chunks${limit > 1 ? ' despite a failed attempt' : ''}`, async () => {
         const tabId = 1483;
         setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Store' }]);
         const cdp = new MockCdpController();
@@ -364,9 +364,14 @@ for (const source of ['read', 'extract_table']) {
         const chunks = Array.from({ length: limit }, (_, index) => `item-${index + 1}`);
         const cursorAt = (index) => index ? `${index}.abcdef12` : '';
         const reads = [];
+        const failedCursor = '99.abcdef12';
         cdp[table ? 'extractTable' : 'readText'] = async (_tabId, { cursor }) => {
-          const index = reads.length;
           reads.push(cursor);
+          if (cursor === failedCursor) {
+            if (save) throw new Error('CDP disconnected');
+            return { ok: false, reason: 'bad_args' };
+          }
+          const index = cursor ? 1 : 0;
           const text = chunks[index];
           const nextCursor = index + 1 < limit ? cursorAt(index + 1) : '';
           const body = JSON.stringify({ headers: ['name'], rows: [[text]] });
@@ -385,7 +390,10 @@ for (const source of ['read', 'extract_table']) {
         };
         const message = chunks.join(', ');
         const bridge = new MockBridgeClient([
-          ...chunks.map((_, index) => ({ action: source, cursor: cursorAt(index), format: 'json' })),
+          ...chunks.flatMap((_, index) => [
+            ...(index ? [{ action: source, cursor: failedCursor, format: 'json' }] : []),
+            { action: source, cursor: cursorAt(index), format: 'json' },
+          ]),
           ...(save ? [{ action: 'save_download', source, format: table ? 'csv' : 'md', filename: table ? 'items.csv' : 'items.md' }] : []),
           { action: 'done', message },
         ]);
@@ -393,9 +401,9 @@ for (const source of ['read', 'extract_table']) {
           goal: save ? 'Save all items' : 'List all items', targetTabId: tabId, bridgeClient: bridge,
         });
 
-        assert.deepEqual(reads, chunks.map((_, index) => cursorAt(index)));
+        assert.deepEqual(reads, limit > 1 ? ['', failedCursor, cursorAt(1)] : ['']);
         const last = chunks.at(-1);
-        assert.equal(bridge.queries[limit].lastResults[0].detail,
+        assert.equal(bridge.queries[reads.length].lastResults[0].detail,
           `end\n${table ? JSON.stringify({ headers: ['name'], rows: [[last]] }) : last}`);
         assert.equal(result.success, true);
         assert.equal(result.message, message);
