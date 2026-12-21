@@ -83,7 +83,11 @@ export async function decodeGifFrame(b64, maxWidth = GIF_MAX_WIDTH) {
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     const natural = jpegPixelSize(bytes);
     if (!natural || natural.width <= maxWidth) return createImageBitmap(blob);
-    return createImageBitmap(blob, gifBitmapOptions(gifFrameSize(natural.width, natural.height, maxWidth)));
+    try {
+      return await createImageBitmap(blob, gifBitmapOptions(gifFrameSize(natural.width, natural.height, maxWidth)));
+    } catch {
+      return createImageBitmap(blob);
+    }
   }
   return loadDataImage(`data:image/jpeg;base64,${b64}`);
 }
