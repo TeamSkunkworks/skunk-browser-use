@@ -74,6 +74,43 @@ function byKey(rows) {
   return Object.fromEntries(rows.map((row) => [row.key, row]));
 }
 
+test('an oversized UTF-8 token is encoded without overflowing before the handshake can reject it', async (context) => {
+  const token = '🦊가+/'.repeat(18000);
+  let protocol;
+  const originalWebSocket = globalThis.WebSocket;
+  context.after(() => { globalThis.WebSocket = originalWebSocket; });
+  globalThis.WebSocket = class {
+    constructor(_url, protocols) {
+      protocol = protocols[1];
+      throw new Error('oversized handshake');
+    }
+  };
+  const client = new BridgeClient({ token });
+
+  await assert.rejects(client.connect(), /oversized handshake/);
+  assert.equal(protocol, `agy-auth.${Buffer.from(token).toString('base64url')}`);
+});
+
+test('an encoding failure rejects the connection attempt and allows retry on the same client', async (context) => {
+  const originalBtoa = globalThis.btoa;
+  const encode = context.mock.method(globalThis, 'btoa', () => { throw new Error('encoding failed'); });
+  const originalWebSocket = globalThis.WebSocket;
+  let socket;
+  context.after(() => { globalThis.WebSocket = originalWebSocket; });
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { socket = this; }
+  };
+  const client = new BridgeClient({ token: LOCAL_TOKEN });
+
+  await assert.rejects(client.connect(), /encoding failed/);
+  encode.mock.mockImplementation(originalBtoa);
+  const retry = client.connect();
+  socket.onopen();
+  assert.equal(await retry, true);
+});
+
 test('port and token changes discard old status and diagnostics wait for the new handshake', async (context) => {
   const sockets = [];
   const originalWebSocket = globalThis.WebSocket;

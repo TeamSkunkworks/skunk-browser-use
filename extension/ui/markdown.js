@@ -338,8 +338,15 @@ function matchLink(src, i, scan) {
   const k = scan.parenClose(j + 1);
   if (k < 0) return null;
   const rawDest = src.slice(j + 2, k).trim();
-  const dest = rawDest.startsWith('<') ? rawDest.slice(1, rawDest.indexOf('>') >>> 0) : rawDest.split(/\s+/)[0];
-  return { label: src.slice(i + 1, j), href: decodeEntities(dest || '', true), end: k + 1 };
+  let dest;
+  if (rawDest.startsWith('<')) {
+    const end = rawDest.indexOf('>');
+    if (end < 0) return null;
+    dest = rawDest.slice(1, end);
+  } else {
+    dest = rawDest.split(/\s+/, 1)[0];
+  }
+  return { label: src.slice(i + 1, j), href: decodeEntities(dest, true), end: k + 1 };
 }
 
 function matchBareUrl(src, i) {
