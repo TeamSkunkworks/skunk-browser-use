@@ -44,6 +44,26 @@ function cohortSummary(runs) {
   return summary;
 }
 
+export function pairedRuns(runs) {
+  const pairs = new Map();
+  for (const run of runs) {
+    const key = `${run.repetition}:${run.taskId}`;
+    let pair = pairs.get(key);
+    if (!pair) {
+      pair = {};
+      pairs.set(key, pair);
+    }
+    pair[run.cohort] = run;
+  }
+  const paired = [];
+  for (const pair of pairs.values()) {
+    if (COHORTS.every((name) => pair[name] && !pair[name].error)) {
+      for (const name of COHORTS) paired.push(pair[name]);
+    }
+  }
+  return paired;
+}
+
 export async function collectComparison({ settings, repetitions, drivers, output, signal }) {
   const fixture = await startFixtureServer({ exportEnabled: true });
   const origin = `http://${fixture.host}:${fixture.port}`;
@@ -51,10 +71,7 @@ export async function collectComparison({ settings, repetitions, drivers, output
   const cohorts = Object.fromEntries(COHORTS.map((name) => [name, { build: drivers[name].build }]));
   const plannedRuns = repetitions * TASKS.length * COHORTS.length;
   const save = async () => {
-    const paired = runs.filter((run, index) => {
-      const other = runs[index % 2 === 0 ? index + 1 : index - 1];
-      return other && !run.error && !other.error;
-    });
+    const paired = pairedRuns(runs);
     const comparisons = Object.fromEntries(COHORTS.map((name) => [name, cohortSummary(paired.filter((run) => run.cohort === name))]));
     for (const name of COHORTS) cohorts[name].attempted = cohortSummary(runs.filter((run) => run.cohort === name));
     const report = { provider: 'real', settings, repetitions, plannedRuns, interrupted: signal.aborted, cohorts, comparisons, runs };
@@ -119,7 +136,7 @@ export async function collectComparison({ settings, repetitions, drivers, output
   }
 }
 
-async function createDriver(chromium, config, backend, token) {
+export async function createDriver(chromium, config, backend, token) {
   const base = endpoint(config.bridgePort);
   const headers = { 'x-bridge-token': token, 'content-type': 'application/json' };
   const request = async (route, options) => {
@@ -172,7 +189,7 @@ async function createDriver(chromium, config, backend, token) {
           }
         };
         let cancellation;
-        const onAbort = () => { cancellation = cancel().catch((error) => error); };
+        const onAbort = () => { cancellation = cancel().catch(() => null); };
         try {
           await page.goto(url, { timeout: 10000 });
           await page.bringToFront();
@@ -189,8 +206,7 @@ async function createDriver(chromium, config, backend, token) {
             result = await execution;
           } finally {
             execution = null;
-            const failure = await cancellation;
-            if (failure) throw failure;
+            await cancellation;
           }
           if (downloads.length === 0 && target.pathname.endsWith('/table-pages')) {
             await page.waitForEvent('download', {

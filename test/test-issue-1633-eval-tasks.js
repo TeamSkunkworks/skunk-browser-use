@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { collectComparison } from '../scripts/compare-evaluation.js';
+import { collectComparison, createDriver, pairedRuns } from '../scripts/compare-evaluation.js';
 import {
   TASKS,
   confirmForm,
@@ -527,6 +527,69 @@ function panelResult(overrides = {}) {
     ...overrides,
   };
 }
+
+test('comparison pairs only successful cohorts for the same task and repetition', () => {
+  const run = (cohort, repetition, taskId, error = null) => ({ cohort, repetition, taskId, error });
+  const control = run('control', 2, 'filter-find');
+  const experiment = run('experiment', 2, 'filter-find');
+  assert.deepEqual(pairedRuns([
+    experiment,
+    run('control', 1, 'filter-find'),
+    run('experiment', 1, 'form-confirm'),
+    control,
+    run('control', 2, 'form-confirm'),
+    run('experiment', 2, 'form-confirm', 'execution failed'),
+  ]), [control, experiment]);
+});
+
+test('failed cancellation RPCs preserve the original execution result or error', async (t) => {
+  for (const failingRpc of ['get_run_status', 'cancel_run']) {
+    for (const executionFails of [false, true]) {
+      await t.test(`${failingRpc} fails after execution ${executionFails ? 'rejects' : 'returns'}`, async (t) => {
+        const url = 'http://127.0.0.1/filter-find';
+        const controller = new AbortController();
+        const result = panelResult({ totalTokens: 123, tokenUsageStatus: 'complete' });
+        const reply = (data) => Response.json({ result: { content: [{ text: JSON.stringify(data) }] } });
+        const { promise: execution, resolve: finish } = Promise.withResolvers();
+        const { promise: cancellationStarted, resolve: startCancellation } = Promise.withResolvers();
+        const { promise: cancellation, resolve: failCancellation } = Promise.withResolvers();
+        t.mock.method(globalThis, 'fetch', async (requestUrl, options) => {
+          if (new URL(requestUrl).pathname === '/status') return Response.json({ bridgeRevision: 'test-build' });
+          const { name } = JSON.parse(options.body).params;
+          if (name === 'observe_current_tab') return reply({ url });
+          if (name === 'run_goal') {
+            await Promise.resolve();
+            controller.abort();
+            return execution;
+          }
+          if (name === 'get_run_status' && !controller.signal.aborted) return reply({ running: false });
+          if (name === failingRpc) {
+            startCancellation();
+            return cancellation;
+          }
+          assert.equal(name, 'get_run_status');
+          return reply({ running: true, runId: result.runId });
+        });
+        const page = { url: () => url, on() {}, off() {}, async goto() {}, async bringToFront() {} };
+        const chromium = {
+          async connectOverCDP() {
+            return { contexts: () => [{ pages: () => [page] }] };
+          },
+        };
+        const driver = await createDriver(chromium, { bridgePort: 1234, chromePort: 1235 }, 'agy', 'test-token');
+        const running = driver.run({ url, goal: 'Find an item', settings: comparisonSettings, signal: controller.signal });
+        await cancellationStarted;
+        finish(executionFails ? Response.json(null, { status: 502 }) : reply(result));
+        failCancellation(Response.json(null, { status: 503 }));
+        if (executionFails) {
+          await assert.rejects(running, /HTTP 502/);
+        } else {
+          assert.deepEqual(await running, { result, downloads: [] });
+        }
+      });
+    }
+  }
+});
 
 test('paired comparison collects fixture state and verifies browser download content per run', async (t) => {
   const output = await comparisonOutput(t);
