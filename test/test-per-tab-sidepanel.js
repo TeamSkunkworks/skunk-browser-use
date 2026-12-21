@@ -196,6 +196,15 @@ async function testBackgroundServiceWorker() {
   assert.deepStrictEqual(lastOptions(), { tabId: 101, enabled: false }, '열린 탭을 다시 누르면 닫힘');
   assert.strictEqual(sidePanel.opens.length, 1);
 
+  chromeMock.runtime.getContexts = async (filter) => {
+    assert.deepStrictEqual(filter, { contextTypes: ['SIDE_PANEL'] });
+    return [{ tabId: -1, documentUrl: 'chrome-extension://agy-test-extension/sidepanel.html?tabId=203' }];
+  };
+  await click(203);
+  assert.deepStrictEqual(lastOptions(), { tabId: 203, enabled: false }, '워커 재시작 후에도 이미 열린 패널은 닫힘');
+  assert.strictEqual(sidePanel.opens.length, 1);
+  chromeMock.runtime.getContexts = async () => [];
+
   await click(202);
   assert.strictEqual(sidePanel.opens.length, 2);
   await chromeMock.tabs.onRemoved.dispatch(202);
@@ -608,7 +617,7 @@ test('a resent refusal makes a once schedule dispatch again in the same worker',
   assert.equal((await scheduler.getScheduledRunRecords())[0].status, 'accepted');
 });
 
-for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence']) {
+for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence', 'recycle live port']) {
   test(`background handles a dispatch timeout with panel inventory: ${resolution}`, async (t) => {
     const previous = globalThis.chrome;
     const chromeMock = installChromeMock();
@@ -616,7 +625,10 @@ for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence'])
     const now = new Date(2026, 10, 6, 9);
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
     const notifications = [];
-    chromeMock.runtime.getContexts = async () => [{ contextType: 'SIDE_PANEL' }, { contextType: 'SIDE_PANEL' }];
+    const contexts = resolution === 'recycle live port'
+      ? [{ tabId: -1, documentId: 'live-panel', documentUrl: 'sidepanel.html?tabId=101' }, { tabId: 202 }]
+      : [{ contextType: 'SIDE_PANEL' }, { contextType: 'SIDE_PANEL' }];
+    chromeMock.runtime.getContexts = async () => contexts;
     chromeMock.runtime.getURL = (filename) => filename;
     chromeMock.notifications = { create: async (_id, notification) => notifications.push(notification) };
     await import(`${BACKGROUND_URL}?schedule-timeout=${resolution}`);
@@ -631,6 +643,7 @@ for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence'])
     });
     const port = createPort('agy-sidepanel-101');
     const fallback = createPort('agy-sidepanel-202');
+    if (resolution === 'recycle live port') port.sender = { documentId: 'live-panel' };
     const sent = Promise.withResolvers();
     port.postMessage = ({ shortcut }) => sent.resolve(shortcut);
     await chromeMock.runtime.onConnect.dispatch(port);
@@ -655,6 +668,31 @@ for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence'])
         await port.onDisconnect.dispatch();
         assert.equal(await status(), 'interrupted');
         assert.equal(notifications.length, 1);
+      } else if (resolution === 'recycle live port') {
+        await port.onMessage.dispatch({ type: 'PANEL_DEBUGGER_ATTACHED', tabId: 303 });
+        await port.onDisconnect.dispatch();
+        await chromeMock.runtime.onStartup.dispatch();
+        assert.equal(await status(), 'dispatching');
+        assert.deepEqual(notifications, []);
+        assert.deepEqual(chromeMock.debugger.detached, []);
+        assert.deepEqual(chromeMock.storage.session.data.panelDebuggerTabs, [303]);
+
+        const reconnected = createPort(port.name);
+        reconnected.sender = port.sender;
+        await chromeMock.runtime.onConnect.dispatch(reconnected);
+        await reconnected.onMessage.dispatch({ type: 'PANEL_DEBUGGER_ATTACHED', tabId: 303 });
+        await reconnected.onMessage.dispatch({ type: 'SCHEDULED_RUN_ACTIVE', ...occurrence });
+        await reconnected.onMessage.dispatch({ type: 'SCHEDULED_RUN_RESPONSE', accepted: true, ...occurrence });
+        await fallback.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+        await reconnected.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+        assert.equal(await status(), 'dispatching');
+
+        contexts.shift();
+        await reconnected.onDisconnect.dispatch();
+        assert.equal(await status(), 'interrupted');
+        assert.equal(notifications.length, 1);
+        assert.deepEqual(chromeMock.debugger.detached, [303]);
+        assert.deepEqual(chromeMock.storage.session.data.panelDebuggerTabs, []);
       } else {
         const accepted = resolution === 'accept';
         if (!accepted) await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_SETTLED', ...occurrence });

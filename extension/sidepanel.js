@@ -5314,10 +5314,11 @@ function setupBackgroundCommunication() {
     }
   });
   function connectBackgroundPort() {
-    if (!chrome.runtime?.connect) return;
+    if (bgPort || !chrome.runtime?.connect) return;
     try {
       const portName = boundTabId ? `agy-sidepanel-${boundTabId}` : 'agy-sidepanel';
-      bgPort = chrome.runtime.connect({ name: portName });
+      const port = chrome.runtime.connect({ name: portName });
+      bgPort = port;
       cdpController.onSessionChange = (tabId, attached) => {
         try {
           bgPort?.postMessage({
@@ -5327,7 +5328,7 @@ function setupBackgroundCommunication() {
         } catch {}
       };
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
-      bgPort.onMessage.addListener((message) => {
+      port.onMessage.addListener((message) => {
         if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
         if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
@@ -5348,16 +5349,18 @@ function setupBackgroundCommunication() {
           openSettingsDrawer({ watchResult: message.watchResult });
         }
       });
-      bgPort.onDisconnect.addListener(() => {
+      port.onDisconnect.addListener(() => {
+        if (bgPort !== port) return;
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
-      scheduledRunTracker.syncOnConnect(bgPort);
+      scheduledRunTracker.syncOnConnect(port);
       try {
-        bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
+        port.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
       } catch {}
     } catch {
       bgPort = null;
+      setTimeout(connectBackgroundPort, 1000);
     }
   }
   connectBackgroundPort();

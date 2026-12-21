@@ -5604,6 +5604,56 @@ test('pause during a late panel shot after a successful response discards click 
   assert.deepStrictEqual(doneRun.pauseStates, ['pausing', 'paused', 'none']);
 });
 
+for (const continuation of ['pause', 'guidance']) {
+  test(`#2063: stop awaits debugger detach after done continued for ${continuation}`, { timeout: 3000 }, async () => {
+    const tabId = 2063;
+    setupMockChrome([{ id: tabId, url: 'https://shop.example.com/cleanup' }]);
+    const cdp = new MockCdpController();
+    const loop = new AgentLoop({ cdpController: cdp });
+    const detaching = Promise.withResolvers();
+    const finishDetach = Promise.withResolvers();
+    const paused = Promise.withResolvers();
+    loop.onPauseStateChange = (state) => { if (state === 'paused') paused.resolve(); };
+    const endSession = cdp.endSession.bind(cdp);
+    cdp.endSession = async () => {
+      if (cdp.detachedCount === 1 && cdp.session) {
+        detaching.resolve();
+        await finishDetach.promise;
+      }
+      await endSession();
+    };
+    loop.tabs.closeUnactivatedOwnedTabs = async () => {
+      if (continuation === 'pause') assert.equal(loop.pause(), true);
+      else assert.equal(await loop.steer('Check again'), 'accepted');
+    };
+    const bridge = new MockBridgeClient([{ action: 'done', message: 'Not final' }]);
+    const queryAction = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (query) => {
+      if (!bridge.queries.length) return queryAction(query);
+      assert.equal(cdp.sessionTabId, tabId);
+      if (continuation === 'guidance') assert.equal(query.userNote, 'Check again');
+      loop.stop();
+      return { success: false };
+    };
+
+    const run = loop.start({ goal: 'Check the page', targetTabId: tabId, bridgeClient: bridge });
+    try {
+      if (continuation === 'pause') {
+        assert.equal(await Promise.race([paused.promise, run]), undefined);
+        assert.equal(loop.resume(), true);
+      }
+      assert.equal(await Promise.race([detaching.promise, run]), undefined);
+      const pending = Symbol('pending');
+      assert.equal(await Promise.race([run, new Promise((resolve) => setImmediate(resolve, pending))]), pending);
+    } finally {
+      finishDetach.resolve();
+    }
+    assert.equal((await run).outcome, 'stopped');
+    assert.equal(cdp.detachedCount, 2);
+    assert.equal(cdp.session, false);
+  });
+}
+
 test('pause during post-completion cleanup pauses before finalizing done (#1682)', { timeout: 3000 }, async () => {
   setupMockChrome([{ id: 1682, url: 'https://shop.example.com/cleanup', title: 'Cleanup' }]);
   const cleanupCdp = new MockCdpController();

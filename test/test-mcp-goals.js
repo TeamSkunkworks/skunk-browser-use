@@ -99,6 +99,53 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
 }
 
+test('MCP activation retries a transient Fetch.enable failure', async () => {
+  const controller = new CdpController();
+  controller.session = { tabId: 1, target: { tabId: 1 } };
+  controller._boundEvent = () => {};
+  let enableAttempts = 0;
+  controller.sendCommand = async (_target, method, params) => {
+    switch (method) {
+      case 'Fetch.enable':
+        if (++enableAttempts === 1) throw new Error('temporary failure');
+        return {};
+      case 'Page.getFrameTree':
+        return { frameTree: { frame: { id: 'main' } } };
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: 1 };
+      case 'Runtime.evaluate':
+        return { result: { value: params.expression.includes('example.com') } };
+      default:
+        assert.fail(`Unexpected CDP command: ${method}`);
+    }
+  };
+  const run = (work) => controller.withMcpActivationPolicy(1, ['example.com'], work);
+  assert.deepEqual(await run(() => assert.fail('MCP action ran without Fetch enabled')), {
+    ok: false, reason: 'mcp_host_not_allowed',
+  });
+  const result = { ok: true, detail: 'clicked' };
+  assert.equal(await run(() => result), result);
+  assert.equal(await run(() => result), result);
+  assert.equal(enableAttempts, 2);
+});
+
+test('MCP discards newly created tabs outside the goal scope', async (t) => {
+  const { loop, tabs, calls } = harness(t);
+  loop.mcpGoal = true;
+  loop.tabs.reset(1);
+  for (const [hosts, reason] of [
+    [[], 'mcp_tab_not_allowed'],
+    [['example.com'], 'mcp_host_not_allowed'],
+  ]) {
+    loop.mcpAllowedHosts = hosts;
+    const before = calls.removed.length;
+    assert.deepEqual(await loop.tabs.openTab(1, 'https://outside.test/'), { ok: false, reason });
+    assert.deepEqual(calls.removed.slice(before), [3]);
+    assert.deepEqual([...tabs.keys()], [1, 2]);
+    assert.equal(loop.tabs.targetTabId, 1);
+  }
+});
+
 function dialogFixture(t, allowedHosts = []) {
   const { loop } = harness(t);
   const cdp = new CdpController();
