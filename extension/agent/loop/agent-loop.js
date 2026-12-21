@@ -26,6 +26,7 @@ export { pageSignature, stallSignature };
 export { describeRunResult, isScheduledRiskAllowed, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from './agent-loop-utils.js';
 
 const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
+const DOCUMENT_CHANGE_LIMIT_REASON = '관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.';
 const STABLE_DOCUMENT_POLLS = 10;
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
@@ -1161,6 +1162,20 @@ export class AgentLoop {
     this.replayRecordingInvalid = Boolean(resume);
     let discardedObservations = 0;
     let stabilizedDiscardedObservations = 0;
+    let discardedObservationStep;
+    const discardObservation = async () => {
+      this.cdpController.clearModelShot?.(this.targetTabId);
+      const stableDocument = await this.waitForStableObservationDocument();
+      if (this.isStopped || this.pauseRequested) return false;
+      if (discardedObservationStep !== this.currentStep) {
+        discardedObservationStep = this.currentStep;
+        discardedObservations = 0;
+        stabilizedDiscardedObservations = 0;
+      }
+      return stableDocument
+        ? ++stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS
+        : ++discardedObservations >= 3;
+    };
     let debuggerRelease;
     try {
       if (this.tabs.tracksScheduledActivation) await this.tabs.startWatchingActivation();
@@ -1330,23 +1345,13 @@ export class AgentLoop {
         if (this.isStopped) break;
         this.assertRunTimeRemaining();
         if (!documentMatches) {
-          this.cdpController.clearModelShot?.(this.targetTabId);
-          const stableDocument = await this.waitForStableObservationDocument();
+          if (await discardObservation()) throw new Error(DOCUMENT_CHANGE_LIMIT_REASON);
           if (this.isStopped) break;
-          if (!this.pauseRequested) {
-            if (stableDocument) {
-              if (++stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
-            } else if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
-          }
           this.setPreQueryFailure('setup');
           this.restoreStepState(stepBackup);
           continue;
         }
         this.setPreQueryFailure('setup');
-        const previousDiscardedObservations = discardedObservations;
-        discardedObservations = 0;
-        const previousStabilizedDiscardedObservations = stabilizedDiscardedObservations;
-        stabilizedDiscardedObservations = 0;
 
         const rawElements = Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : null;
         snapshot = this.secretVault.redact(snapshot);
@@ -1498,20 +1503,11 @@ export class AgentLoop {
           skipCapture: Boolean(this.observeFailureReason),
         });
         if (document && !(await this.observationDocumentMatches(document))) {
-          this.cdpController.clearModelShot?.(this.targetTabId);
-          const stableDocument = await this.waitForStableObservationDocument();
+          if (await discardObservation()) throw new Error(DOCUMENT_CHANGE_LIMIT_REASON);
           if (this.isStopped) break;
-          discardedObservations = previousDiscardedObservations;
-          stabilizedDiscardedObservations = previousStabilizedDiscardedObservations;
-          if (!this.pauseRequested) {
-            if (stableDocument) {
-              if (++stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
-            } else if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
-          }
           this.restoreStepState(stepBackup);
           continue;
         }
-        stabilizedDiscardedObservations = 0;
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
@@ -1650,7 +1646,8 @@ export class AgentLoop {
             if (this.isStopped) break;
             return this.failStepQuery(snapshot, unavailable);
           }
-          this.cdpController.clearModelShot?.(this.targetTabId);
+          if (await discardObservation()) return this.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON);
+          if (this.isStopped) break;
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: this.pendingUserNote ? undefined : currentUserNote });
           continue;
         }
@@ -1727,7 +1724,8 @@ export class AgentLoop {
               if (retried.budgetExhausted) return this.failStepQuery(snapshot, retried.error, true);
               if (document && !await this.observationDocumentMatches(document)) {
                 skip('stale_document');
-                this.cdpController.clearModelShot?.(this.targetTabId);
+                if (await discardObservation()) return this.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON);
+                if (this.isStopped) break;
                 this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
                 continue;
               }
@@ -1845,6 +1843,10 @@ export class AgentLoop {
               : { success: false, reason: batchResult.reason };
           }
           if (this.isStopped) break;
+          if (batchResult?.stale) {
+            if (await discardObservation()) return this.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON);
+            if (this.isStopped) break;
+          }
           if (batchResult?.paused || batchResult?.stale) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           }
@@ -1871,7 +1873,8 @@ export class AgentLoop {
         }
         if (document && !await this.observationDocumentMatches(document)) {
           skip('stale_document');
-          this.cdpController.clearModelShot?.(this.targetTabId);
+          if (await discardObservation()) return this.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON);
+          if (this.isStopped) break;
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
@@ -2070,8 +2073,8 @@ export class AgentLoop {
       if (this.pauseRequested) return pauseBatch(i);
       if (!documentMatches) {
         skip?.('stale_document', i);
-        this.cdpController.clearModelShot?.(initialTabId);
         if (i === 0) return { stale: true };
+        this.cdpController.clearModelShot?.(initialTabId);
         this.recordBatchInterruption(snapshot, `Stopped after ${i}/${total} actions: document changed. Remaining actions were not run.`);
         return { ok: false, interrupted: true };
       }
