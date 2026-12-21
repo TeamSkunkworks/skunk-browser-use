@@ -7,9 +7,20 @@ import { resolveShortcutPrompt } from '../schedule/shortcut-template.js';
 function redactHistoryRecord(record, vault) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return vault.redact(record);
   const { id, ...rest } = record;
+  const identity = typeof id === 'string' ? { id } : {};
+  if (!Array.isArray(rest.batch?.rows)) return { ...identity, ...vault.redact(rest) };
+
+  const { batch: { rows, ...batch }, ...fields } = rest;
   return {
-    ...(typeof id === 'string' ? { id } : {}),
-    ...vault.redact(rest),
+    ...identity,
+    ...vault.redact(fields),
+    batch: {
+      ...vault.redact(batch),
+      rows: rows.map(({ threadId, ...row }) => ({
+        ...vault.redact(row),
+        ...(threadId === undefined ? {} : { threadId }),
+      })),
+    },
   };
 }
 
@@ -22,10 +33,9 @@ function redactHistoryResult(result, vault) {
       threads: threads.map((thread) => redactHistoryRecord(thread, vault)),
     };
   }
-  const { id, pagination, ...rest } = result;
+  const { pagination, ...record } = result;
   return {
-    ...(typeof id === 'string' ? { id } : {}),
-    ...vault.redact(rest),
+    ...redactHistoryRecord(record, vault),
     ...(pagination && typeof pagination === 'object' && !Array.isArray(pagination) ? {
       pagination: {
         ...vault.redact(pagination),

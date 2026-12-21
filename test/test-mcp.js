@@ -3571,6 +3571,56 @@ test('get_run_history preserves thread id and nextCursor when short secrets coll
   }
 });
 
+test('get_run_history keeps batch child thread IDs usable when they contain a short secret', async (t) => {
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({}) };
+  t.after(() => {
+    globalThis.document = previousDocument;
+  });
+
+  const vault = createSecretVault([{ name: 'code', value: 'abc' }]);
+  const childId = 'h_1710000000001_abc123';
+  const batchId = 'b_1710000000000_batch';
+  const threads = new Map([
+    [batchId, {
+      id: batchId,
+      batch: {
+        rows: [
+          { index: 1, input: 'Input abc', result: 'Result abc', threadId: childId },
+          { index: 2, input: 'abc', threadId: null },
+        ],
+      },
+    }],
+    [childId, { id: childId, goal: 'Child goal abc', turns: [] }],
+  ]);
+  let reply;
+  const panel = createSidepanelMcp({
+    elements: { messageStream: { appendChild() {} } },
+    bridgeClient: { replyMcp: (payload) => { reply = payload; } },
+    cdpController: {},
+    runHistoryStore: { get: async (id) => threads.get(id) },
+    getSecretVault: () => vault,
+    refreshSecretVault: async () => {},
+    scrollChatToBottom() {},
+  });
+  const getDetail = async (threadId) => {
+    const validated = validateToolArguments('get_run_history', { threadId });
+    assert.equal(validated.ok, true, validated.error);
+    await panel.handleIncomingMcp({ id: threadId, tool: 'get_run_history', args: validated.args }, null);
+    assert.equal(reply.ok, true, reply.error);
+    return reply.result;
+  };
+
+  const { batch } = await getDetail(batchId);
+  assert.equal(batch.rows[0].threadId, childId);
+  assert.equal(batch.rows[0].input, 'Input {{secret:code}}');
+  assert.equal(batch.rows[0].result, 'Result {{secret:code}}');
+  assert.equal(batch.rows[1].threadId, null);
+  const child = await getDetail(batch.rows[0].threadId);
+  assert.equal(child.id, childId);
+  assert.equal(child.goal, 'Child goal {{secret:code}}');
+});
+
 test('bridge server starts when launched through a symlink entry', { timeout: 10000 }, async () => {
   const { dir, entryPath } = createEntryLink(path.join(ROOT, 'bridge', 'server.js'));
   const child = spawn(process.execPath, [entryPath], {
