@@ -12,10 +12,11 @@ import {
   STREAM_LINE_LIMIT,
 } from '../bridge/backends/cli-output-limits.js';
 import { runAgentProcess } from '../bridge/backends/agent-process.js';
-import { checkAgyStatus } from '../bridge/backends/agy-client.js';
+import { agyLaunch, checkAgyStatus } from '../bridge/backends/agy-client.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
+import { normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
@@ -244,6 +245,42 @@ test('checkAgyStatus parses complete model records past outputLimit under bounde
   } finally {
     if (previousAgyPath === undefined) delete process.env.AGY_PATH;
     else process.env.AGY_PATH = previousAgyPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows agy wrapper rejects an oversized escaped command before spawning', () => {
+  const args = ['--model', '%'.repeat(1000)];
+  assert.throws(() => agyLaunch('agy.cmd', args, 'win32'), /cmd\.exe.*8191.*AGY_PATH.*agy\.exe/);
+  assert.deepEqual(agyLaunch('agy.exe', args, 'win32').args, args);
+});
+
+test('Windows agy wrapper receives a usable MCP schema with a large host list', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mcp-hosts-'));
+  const hosts = normalizeMcpAllowedHosts(Array.from({ length: 250 }, (_, i) =>
+    `${String(i).padStart(3, '0')}${'a'.repeat(60)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`));
+  const agyPath = writeFakeAgyScript(dir, `
+    import { createInterface } from 'node:readline';
+    const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);
+    const { action, url } = schema.properties;
+    const input = createInterface({ input: process.stdin });
+    input.once('line', (line) => {
+      const ready = action.enum.includes('navigate') && !action.enum.includes('javascript')
+        && 'HTTP://example.com/'.match(url.pattern) && !'ftp://example.com/'.match(url.pattern)
+        && line.includes(${JSON.stringify(hosts.join(', '))});
+      console.log(JSON.stringify({
+        event: 'result',
+        result: { structured_output: { action: 'done', reason: 'checked schema and prompt', message: ready ? 'ready' : 'invalid first turn', goalAchieved: Boolean(ready) } },
+      }));
+    });
+  `);
+  const session = new AgySession({ agyPath, mcpAllowedHosts: hosts });
+  try {
+    await session.start();
+    const result = await session.turn({ step: 1, url: `https://${hosts[0]}/` }, AbortSignal.timeout(5000));
+    assert.equal(result.action.message, 'ready');
+  } finally {
+    await session.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

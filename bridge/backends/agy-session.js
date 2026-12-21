@@ -921,10 +921,11 @@ export class AgySession extends AgentSession {
   args() {
     const { model, effort } = resolveModelAndEffort(cachedAvailableModels, this.model, this.effort);
     this.resolvedModelAndEffort = { model, effort };
+    const schema = actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: process.platform !== 'win32' });
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts)), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
+      '--json-schema', JSON.stringify(schema), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
       '--disable-slash-commands',
       '--effort', effort,
       '--agent', BRIDGE_AGENT_NAME,

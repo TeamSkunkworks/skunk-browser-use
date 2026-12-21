@@ -151,9 +151,14 @@ export function agyLaunch(agyPath, args, platform = process.platform) {
   const token = percentToken([agyPath, ...list]);
   const quote = (value) => `"${String(value).replace(/%/g, `%${token}%`).replace(/"/g, '""')}"`;
   const commandLine = [quote(agyPath), ...list.map(quote)].join(' ');
+  const command = process.env.ComSpec || 'cmd.exe';
+  const cmdArgs = ['/d', '/s', '/c', `"${commandLine}"`];
+  if (command.length + 3 + cmdArgs.join(' ').length > 8191) {
+    throw new Error('agy.cmd/.bat 실행 명령이 Windows cmd.exe의 8191자 제한을 넘습니다. AGY_PATH에 agy.exe 경로를 지정해 주세요.');
+  }
   return {
-    command: process.env.ComSpec || 'cmd.exe',
-    args: ['/d', '/s', '/c', `"${commandLine}"`],
+    command,
+    args: cmdArgs,
     shell: false,
     windowsVerbatimArguments: true,
     envPatch: { [token]: '%' },
@@ -1034,7 +1039,7 @@ const ACTION_PROPERTIES = {
   amount: { type: 'integer' },
   message: { type: 'string', description: 'User-facing answer, summary, or completion message when action is done' },
   goalAchieved: { type: 'boolean', description: 'Required for done: true only if the entire user goal was achieved; false if blocked, unable to verify completion, or only partially completed' },
-  followups: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'Optional next requests the user may want to ask, only when action is done. Write each one in the voice of the user as a direct first-person request the user would send to you, e.g. Korean "다른 실행의 아티팩트도 이어서 지워줘" or "계정 Actions storage 사용량을 다시 확인해줘", English "Delete the artifacts from the other runs too". Never write one as the assistant asking the user, such as "~할까요?" or "Would you like me to ...?", because clicking it puts it verbatim into the prompt input' },
+  followups: { type: 'array', maxItems: 3, items: { type: 'string' }, description: `Optional next requests the user may want to ask, only when action is done. Write each one in the voice of the user as a direct first-person request the user would send to you, e.g. Korean '다른 실행의 아티팩트도 이어서 지워줘' or '계정 Actions storage 사용량을 다시 확인해줘', English 'Delete the artifacts from the other runs too'. Never write one as the assistant asking the user, such as '~할까요?' or 'Would you like me to ...?', because clicking it puts it verbatim into the prompt input` },
   question: { type: 'string' },
   x: { type: 'integer' },
   y: { type: 'integer' },
@@ -1122,30 +1127,32 @@ function batchItemPropertiesFor(scope) {
   return { ...properties, ...LOCAL_PROPERTIES };
 }
 
-function mcpUrlPattern(allowedHosts) {
+function mcpUrlPattern(allowedHosts, includeHosts) {
+  const scheme = '^[hH][tT][tT][pP][sS]?://';
+  if (!includeHosts) return scheme;
   const hosts = allowedHosts.map((host) => host
     .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`));
-  return `^[hH][tT][tT][pP][sS]?://(?:${hosts.join('|')})(?::[0-9]+)?(?:[/?#]|$)`;
+  return `${scheme}(?:${hosts.join('|')})(?::[0-9]+)?(?:[/?#]|$)`;
 }
 
-function restrictMcpProperties(properties, allowedHosts) {
+function restrictMcpProperties(properties, allowedHosts, includeHosts) {
   const allowed = { ...properties };
   for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go']) {
     delete allowed[name];
   }
   allowed.action = { ...allowed.action, enum: allowed.action.enum.filter((type) => !mcpGoalActionTypeError(type, allowedHosts)) };
   if (allowed.action.enum.includes('navigate') || allowed.action.enum.includes('new_tab')) {
-    allowed.url = { ...allowed.url, pattern: mcpUrlPattern(allowedHosts) };
+    allowed.url = { ...allowed.url, pattern: mcpUrlPattern(allowedHosts, includeHosts) };
   }
   allowed.format = { type: 'string', enum: ['tsv', 'json'], description: 'Output format for extract_table' };
   if (!mcpGoalActionTypeError('history', allowedHosts)) allowed.go = { type: 'string', enum: ['reload'] };
   return allowed;
 }
 
-export function actionSchemaFor(scope, mcpAllowedHosts) {
+export function actionSchemaFor(scope, mcpAllowedHosts, { includeHosts = true } = {}) {
   const properties = {
-    ...(mcpAllowedHosts ? restrictMcpProperties(actionPropertiesFor(scope), mcpAllowedHosts) : actionPropertiesFor(scope)),
+    ...(mcpAllowedHosts ? restrictMcpProperties(actionPropertiesFor(scope), mcpAllowedHosts, includeHosts) : actionPropertiesFor(scope)),
     goalSummary: { type: 'string' },
     expectedHosts: { type: 'array', items: { type: 'string' } },
     estimatedSteps: { type: 'integer' },
@@ -1156,7 +1163,7 @@ export function actionSchemaFor(scope, mcpAllowedHosts) {
       maxItems: MAX_BATCH_ACTIONS,
       items: {
         type: 'object',
-        properties: mcpAllowedHosts ? restrictMcpProperties(batchItemPropertiesFor(scope), mcpAllowedHosts) : batchItemPropertiesFor(scope),
+        properties: mcpAllowedHosts ? restrictMcpProperties(batchItemPropertiesFor(scope), mcpAllowedHosts, includeHosts) : batchItemPropertiesFor(scope),
         required: ['action'],
       },
     };
