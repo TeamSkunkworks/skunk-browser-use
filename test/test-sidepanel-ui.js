@@ -2777,6 +2777,31 @@ run('사이드패널은 ?tabId로 받은 탭 번호를 포함한 포트 이름�
   }),
 );
 
+run('#2063: 백그라운드 포트가 끊기고 첫 재연결이 실패해도 다시 연결한다', () =>
+  openSidepanel({ controlClock: true }, async (page) => {
+    await page.waitForFunction(() => window.__agyPortObjects.length === 1);
+    await page.evaluate(() => {
+      const connect = chrome.runtime.connect;
+      let failed = false;
+      chrome.runtime.connect = (options) => {
+        if (!failed) {
+          failed = true;
+          throw new Error('Worker restarting');
+        }
+        return connect(options);
+      };
+      window.__agyPortObjects[0].onDisconnect.emit();
+    });
+    await page.clock.fastForward(1000);
+    assert.deepStrictEqual(await page.evaluate(() => window.__agyPorts), [`agy-sidepanel-${TAB_ID}`]);
+    await page.clock.fastForward(1000);
+    await page.waitForFunction(() => window.__agyPortObjects.length === 2);
+    assert.strictEqual(await page.evaluate(() => window.__agyScheduleResponses.filter(
+      ({ type }) => type === 'SCHEDULED_HISTORY_READY',
+    ).length), 2);
+  }),
+);
+
 run('예약 실행은 초안과 첨부를 보존하고 비활성 전용 탭에서 실행한다', () =>
   openSidepanel({ bridge: answerWith('예약 완료'), storage: { confirmRiskyActions: false } }, async (page) => {
     await waitForReady(page);

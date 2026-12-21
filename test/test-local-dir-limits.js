@@ -212,6 +212,123 @@ test('list_dir keeps the count and directories-first order of the first 200 entr
   }
 });
 
+test('read_file preserves malformed UTF-8 and CP949 boundaries across pages', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'read-file-pages-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  for (const { bytes, expected, firstCursor, cp949 = false, maxLength = 4 } of [
+    { bytes: Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x61, 0x62]), expected: 'caf\uFFFDab', firstCursor: 4 },
+    { bytes: Buffer.from('636166e2826162', 'hex'), expected: 'caf\uFFFDab', firstCursor: 5 },
+    { bytes: Buffer.from('636166e9c3a962', 'hex'), expected: 'caf\uFFFDéb', firstCursor: 4 },
+    { bytes: Buffer.from('caf\uFFFDab'), expected: 'caf\uFFFDab', firstCursor: 6 },
+    { bytes: Buffer.from('efbbbf636166f49081826162', 'hex'), expected: 'caf\uFFFD\uFFFD\uFFFD\uFFFDab', firstCursor: 7 },
+    { bytes: Buffer.from('c7d1c7d1c7d1c7206162c7d1c7d1c7d1', 'hex'), expected: '한한한\uFFFD ab한한한', firstCursor: 7, cp949: true },
+    { bytes: Buffer.from('c7d1c7d1c7d1c7206162c7d1c7d1c7d1', 'hex'), expected: '한한한\uFFFD ab한한한', firstCursor: 2, cp949: true, maxLength: 1 },
+  ]) {
+    const file = path.join(dir, `${bytes.toString('hex')}-${maxLength}.txt`);
+    fs.writeFileSync(file, bytes);
+    let cursor = 0;
+    let text = '';
+    for (;;) {
+      const page = await runLocalAction(
+        { action: 'read_file', path: file, cursor, maxLength, structuredRead: true },
+        { scope: 'full' },
+      );
+      assert.equal(page.suffix.includes('[decoded as CP949]'), cp949);
+      text += page.body;
+      if (!page.truncated) break;
+      const next = Number(page.suffix.match(/next cursor (\d+)\]/)?.[1]);
+      assert.ok(next > cursor && next < bytes.length, page.suffix);
+      if (cursor === 0) assert.equal(next, firstCursor);
+      cursor = next;
+    }
+    assert.equal(text, expected);
+  }
+});
+
+test('read_file aborts both encoding scan passes and bounds uncancelled scans', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'read-file-scan-'));
+  const open = fs.promises.open;
+  t.after(() => {
+    fs.promises.open = open;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const chunkSize = 256 * 1024;
+  const scanLimit = 4 * 1024 * 1024;
+  const size = 128 * 1024 * 1024;
+  for (const useFallback of [false, true]) {
+    const file = path.join(dir, `${useFallback}.txt`);
+    fs.writeFileSync(file, '');
+    fs.truncateSync(file, size);
+    const controller = new AbortController();
+    let abortRead = true;
+    let closed = 0;
+    let bytesRead = 0;
+    const offsets = [];
+    fs.promises.open = async (...args) => {
+      const handle = await open(...args);
+      if (args[0] !== file) return handle;
+      return {
+        async read(buffer, offset, length, position) {
+          offsets.push(position);
+          bytesRead += length;
+          assert.ok(bytesRead <= scanLimit, 'scan exceeded its byte budget for this fixture');
+          buffer.fill(0x61, offset, offset + length);
+          if (useFallback && position === 0) buffer[offset + 1] = 0xe9;
+          await new Promise((resolve) => setImmediate(resolve));
+          if (abortRead && position === chunkSize) controller.abort();
+          return { bytesRead: length };
+        },
+        async close() {
+          await handle.close();
+          closed += 1;
+        },
+      };
+    };
+
+    const action = { action: 'read_file', path: file, maxLength: 4, structuredRead: true };
+    await assert.rejects(runLocalAction(action, { scope: 'full', signal: controller.signal }), {
+      message: 'Operation aborted by user',
+    });
+    assert.deepEqual(offsets, [0, chunkSize]);
+    assert.equal(closed, 1);
+
+    abortRead = false;
+    offsets.length = 0;
+    bytesRead = 0;
+    const page = await runLocalAction(action, { scope: 'full' });
+    assert.equal(page.body, useFallback ? 'a\uFFFDaa' : 'aaaa');
+    assert.match(page.suffix, /next cursor 4\]/);
+    assert.equal(bytesRead, scanLimit);
+    assert.equal(closed, 2);
+  }
+});
+
+test('system_info stops before probing disk space if cancelled during lookup', async (t) => {
+  const controller = new AbortController();
+  const statfs = fs.promises.statfs;
+  t.after(() => { fs.promises.statfs = statfs; });
+  let lookups = 0;
+  let probes = 0;
+  fs.promises.statfs = async (...args) => {
+    probes += 1;
+    return statfs(...args);
+  };
+  const cancelLookup = () => {
+    lookups += 1;
+    controller.abort();
+  };
+  await assert.rejects(runLocalAction({ action: 'system_info' }, {
+    scope: 'local-read',
+    signal: controller.signal,
+    driveTypeOf: cancelLookup,
+    posixMountsOf: cancelLookup,
+  }), { message: 'Operation aborted by user' });
+  assert.equal(lookups, 1);
+  assert.equal(probes, 0);
+});
+
 test('already-aborted list_dir throws before stat', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'list-dir-aborted-'));
   const target = path.join(dir, 'target');

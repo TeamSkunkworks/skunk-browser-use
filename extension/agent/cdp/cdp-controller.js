@@ -1673,9 +1673,13 @@ export class CdpController extends CdpSessionManager {
     const key = `${tabId}:${sessionId || ''}`;
     if (!policy.owners.has(key)) {
       const owner = sessionId ? { tabId, sessionId } : { tabId };
-      policy.owners.set(key, this.sendCommand(owner, 'Fetch.enable', {
+      const enabling = this.sendCommand(owner, 'Fetch.enable', {
         patterns: [{ resourceType: 'Document' }],
-      }, this.commandTimeoutMs, { allowDuringDialog: true }));
+      }, this.commandTimeoutMs, { allowDuringDialog: true }).catch((error) => {
+        if (policy.owners.get(key) === enabling) policy.owners.delete(key);
+        throw error;
+      });
+      policy.owners.set(key, enabling);
     }
     return policy.owners.get(key);
   }

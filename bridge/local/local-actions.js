@@ -20,6 +20,7 @@ const nativeReadDir = fs.promises.readdir;
 const READ_CHARS_DEFAULT = 8000;
 const READ_CHARS_MAX = 20000;
 const READ_BYTES_LIMIT = 256 * 1024;
+const ENCODING_SCAN_BYTES_LIMIT = 4 * 1024 * 1024;
 const WRITE_BYTES_LIMIT = 1024 * 1024;
 const SHELL_OUTPUT_LIMIT = 8000;
 const SHELL_DECODE_BYTES = 256 * 1024;
@@ -59,10 +60,11 @@ function formatUptime(seconds) {
   return `${days}d ${hours}h ${minutes}m`;
 }
 
-async function driveLines(lookup) {
+async function driveLines(lookup, signal) {
   if (process.platform !== 'win32') {
     if (lookup) {
       const access = await posixPathAccess('/', lookup.posixMountsOf);
+      throwIfAborted(signal);
       if (access === 'remote') return ['  / remote share, not queried'];
       if (access !== 'local') return ['  not queried; filesystem type unknown'];
     }
@@ -77,8 +79,10 @@ async function driveLines(lookup) {
   const driveTypeOf = lookup ? (lookup.driveTypeOf || createDriveTypeLookup()) : null;
   const lines = [];
   for (const root of roots) {
+    throwIfAborted(signal);
     if (driveTypeOf) {
       const access = await driveLetterAccess(root[0], driveTypeOf);
+      throwIfAborted(signal);
       if (access === 'remote') {
         lines.push(`  ${root} remote share, not queried`);
         continue;
@@ -96,7 +100,10 @@ async function driveLines(lookup) {
   return lines.length > 0 ? lines : ['  (none)'];
 }
 
-async function systemInfo(lookup) {
+async function systemInfo(lookup, signal) {
+  throwIfAborted(signal);
+  const drives = await driveLines(lookup, signal);
+  throwIfAborted(signal);
   const cpus = os.cpus();
   return [
     `OS: ${os.type()} ${os.release()} (${os.arch()})`,
@@ -104,7 +111,7 @@ async function systemInfo(lookup) {
     `Memory: ${formatBytes(os.freemem())} free of ${formatBytes(os.totalmem())}`,
     `Uptime: ${formatUptime(os.uptime())}`,
     'Drives:',
-    ...(await driveLines(lookup)),
+    ...drives,
   ].join('\n');
 }
 
@@ -344,21 +351,25 @@ function cacheFileEncoding(key, value) {
   }
 }
 
-async function forEachFileChunk(handle, headBytes, fileSize, onChunk, shouldContinue = () => true) {
+async function forEachFileChunk(handle, headBytes, scanEnd, signal, onChunk, shouldContinue = () => true) {
+  throwIfAborted(signal);
   onChunk(headBytes);
   let offset = headBytes.length;
-  if (offset >= fileSize || !shouldContinue()) return;
-  const buffer = Buffer.alloc(Math.min(fileSize - offset, READ_BYTES_LIMIT));
-  while (offset < fileSize && shouldContinue()) {
-    const readLength = Math.min(fileSize - offset, buffer.length);
+  if (offset >= scanEnd || !shouldContinue()) return;
+  const buffer = Buffer.alloc(Math.min(scanEnd - offset, READ_BYTES_LIMIT));
+  while (offset < scanEnd && shouldContinue()) {
+    const readLength = Math.min(scanEnd - offset, buffer.length);
     const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
+    throwIfAborted(signal);
     if (bytesRead === 0) break;
     onChunk(buffer.subarray(0, bytesRead));
     offset += bytesRead;
   }
 }
 
-async function scanFileEncoding(handle, headBytes, fileSize) {
+async function scanFileEncoding(handle, headBytes, fileSize, signal) {
+  throwIfAborted(signal);
+  const scanEnd = Math.min(fileSize, ENCODING_SCAN_BYTES_LIMIT);
   const bom = bomEncoding(headBytes);
   if (bom) {
     return { encoding: bom.encoding, bomLength: bom.mark.length };
@@ -369,7 +380,8 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
   await forEachFileChunk(
     handle,
     headBytes,
-    fileSize,
+    scanEnd,
+    signal,
     (bytes) => {
       try {
         utf8Decoder.decode(bytes, { stream: true });
@@ -379,19 +391,23 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
     },
     () => utf8Valid,
   );
-  if (utf8Valid) {
+  throwIfAborted(signal);
+  if (utf8Valid && scanEnd === fileSize) {
     try {
       utf8Decoder.decode();
     } catch {
       utf8Valid = false;
     }
   }
-  if (utf8Valid) return { encoding: 'utf-8', bomLength: 0 };
+  if (utf8Valid) return { encoding: 'utf-8', bomLength: 0, alignUtf8: scanEnd === fileSize };
   const headCp949 = new TextDecoder('euc-kr').decode(headBytes);
   const headUtf8 = new TextDecoder('utf-8').decode(headBytes);
+  const headUtf8NonTextCount = headUtf8.match(NON_TEXT_CHARS)?.length ?? 0;
+  const singleUtf8Replacement = headUtf8.length >= 6 && headUtf8NonTextCount === 1 && headUtf8.includes('\uFFFD');
   if (
+    !singleUtf8Replacement &&
     !isCleanText(headCp949.match(NON_TEXT_CHARS)?.length ?? 0, headCp949.length) &&
-    !isCleanText(headUtf8.match(NON_TEXT_CHARS)?.length ?? 0, headUtf8.length)
+    !isCleanText(headUtf8NonTextCount, headUtf8.length)
   ) {
     throw new Error(BINARY_ERROR);
   }
@@ -415,13 +431,14 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
     utf8ReplacementCount += utf8Text.match(REPLACEMENT_CHARS)?.length ?? 0;
     utf8LatinCount += utf8Text.match(UTF8_LATIN_CHARS)?.length ?? 0;
   };
-  await forEachFileChunk(handle, headBytes, fileSize, (bytes) => {
+  await forEachFileChunk(handle, headBytes, scanEnd, signal, (bytes) => {
     account(
       cp949Decoder.decode(bytes, { stream: true }),
       utf8LossyDecoder.decode(bytes, { stream: true }),
     );
   });
-  account(cp949Decoder.decode(), utf8LossyDecoder.decode());
+  throwIfAborted(signal);
+  if (scanEnd === fileSize) account(cp949Decoder.decode(), utf8LossyDecoder.decode());
   const cp949Clean = isCleanText(cp949NonTextCount, cp949TextLength);
   const utf8Clean = isCleanText(utf8NonTextCount, utf8TextLength);
   const cp949LooksPlausible = cp949Clean && (cp949EvidenceCount > 0 || cp949ReplacementCount === 0);
@@ -433,7 +450,7 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
   return { encoding: 'utf-8', bomLength: 0 };
 }
 
-async function detectFileEncoding(file, handle, headBytes, stats) {
+async function detectFileEncoding(file, handle, headBytes, stats, signal) {
   const key = JSON.stringify([path.resolve(file), stats.size, stats.mtimeMs, stats.ctimeMs, stats.dev, stats.ino]);
   const cached = encodingCache.get(key);
   if (cached) {
@@ -444,7 +461,7 @@ async function detectFileEncoding(file, handle, headBytes, stats) {
   }
   let detected;
   try {
-    detected = await scanFileEncoding(handle, headBytes, stats.size);
+    detected = await scanFileEncoding(handle, headBytes, stats.size, signal);
   } catch (err) {
     if (err?.message === BINARY_ERROR) cacheFileEncoding(key, { binary: true });
     throw err;
@@ -474,12 +491,17 @@ function bytesConsumedFor(chunk, body, text, encoding, isEof) {
       low = mid + 1;
     }
   }
+  if (body.endsWith('\uFFFD') && ans > 0 &&
+      decodeChunk(chunk.subarray(0, ans), encoding, false) !== body &&
+      decodeChunk(chunk.subarray(0, ans - 1), encoding, false) === body) {
+    return ans - 1;
+  }
   return ans;
 }
 
-function alignChunkStart(chunk, startOffset, encoding, bomLength) {
+function alignChunkStart(chunk, startOffset, { encoding, bomLength, alignUtf8 }) {
   if (chunk.length === 0) return { chunk, startOffset };
-  if (encoding === 'utf-8') {
+  if (alignUtf8) {
     let skip = 0;
     while (skip < chunk.length && (chunk[skip] & 0xc0) === 0x80) {
       skip++;
@@ -521,14 +543,18 @@ function decodeChunk(chunk, encoding, stream) {
   return new TextDecoder(encoding, { ignoreBOM: true }).decode(chunk, { stream });
 }
 
-async function readFile(action, lookup) {
+async function readFile(action, signal, lookup) {
+  throwIfAborted(signal);
   const file = requireAbsolute(action.path);
   if (lookup) await assertLocalLookupPath(file, lookup);
+  throwIfAborted(signal);
   if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
+  throwIfAborted(signal);
   const limit = clampInt(action.maxLength, 1, READ_CHARS_MAX, READ_CHARS_DEFAULT);
   const cursor = parseCursor(action.cursor);
   const empty = action.structuredRead ? { body: '(empty file)', suffix: '', continued: false, truncated: false } : '(empty file)';
   const stats = await fs.promises.stat(file);
+  throwIfAborted(signal);
   if (!stats.isFile()) throw new Error('path is not a file');
   if (cursor > stats.size) throw new Error('cursor exceeds file size');
   if (cursor === stats.size || stats.size === 0) return empty;
@@ -541,11 +567,14 @@ async function readFile(action, lookup) {
   let rawChunk;
   let isEof = false;
   try {
+    throwIfAborted(signal);
     const headLength = Math.min(stats.size, READ_BYTES_LIMIT);
     const headBuffer = Buffer.alloc(headLength);
     const { bytesRead: headRead } = await handle.read(headBuffer, 0, headLength, 0);
+    throwIfAborted(signal);
     const headBytes = headBuffer.subarray(0, headRead);
-    const detected = await detectFileEncoding(file, handle, headBytes, stats);
+    const detected = await detectFileEncoding(file, handle, headBytes, stats, signal);
+    throwIfAborted(signal);
     encoding = detected.encoding;
     bomLength = detected.bomLength;
     note = detected.note;
@@ -565,9 +594,10 @@ async function readFile(action, lookup) {
       const readLength = Math.min(stats.size - startOffset, READ_BYTES_LIMIT);
       const chunkBuffer = Buffer.alloc(readLength);
       const { bytesRead: chunkRead } = await handle.read(chunkBuffer, 0, readLength, startOffset);
+      throwIfAborted(signal);
       rawChunk = chunkBuffer.subarray(0, chunkRead);
     }
-    const aligned = alignChunkStart(rawChunk, startOffset, encoding, bomLength);
+    const aligned = alignChunkStart(rawChunk, startOffset, detected);
     startOffset = aligned.startOffset;
     rawChunk = aligned.chunk;
     isEof = startOffset + rawChunk.length >= stats.size;
@@ -575,6 +605,7 @@ async function readFile(action, lookup) {
   } finally {
     await handle.close();
   }
+  throwIfAborted(signal);
   let body = clipText(text, limit);
   if (!body && text.length > 0) {
     const firstCodePointLength = (text.codePointAt(0) > 0xFFFF) ? 2 : 1;
@@ -978,9 +1009,9 @@ async function runShell(action, signal) {
 }
 
 const HANDLERS = {
-  system_info: (_action, _signal, lookup) => systemInfo(lookup),
+  system_info: (_action, signal, lookup) => systemInfo(lookup, signal),
   list_dir: (action, signal, lookup) => listDir(action, signal, lookup),
-  read_file: (action, _signal, lookup) => readFile(action, lookup),
+  read_file: (action, signal, lookup) => readFile(action, signal, lookup),
   write_file: (action, signal) => writeFile(action, signal),
   shell: (action, signal) => runShell(action, signal),
 };
