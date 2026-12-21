@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { CliSession } from '../bridge/backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { spawnCliProcess, stopCliGroup } from '../bridge/backends/cli-process-group.js';
+import { REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from '../bridge/backends/cli-output-limits.js';
 import { createGrokBackend, grokBackend } from '../bridge/backends/grok-backend.js';
 
 const SESSION = 'grok-session-1';
@@ -493,6 +494,76 @@ test('Grok status uses the API key only through the process environment without 
   assert.deepEqual(frames.map(({ method }) => method), ['initialize', 'authenticate', 'session/new']);
   assert.deepEqual(frames[1].params, { methodId: 'xai.api_key', _meta: { headless: true } });
   assert.equal(killed, true);
+});
+
+test('Grok uses cached auth with an API key present when key authentication is disabled', async (t) => {
+  const { cli, launches, home } = await fixture(t, {
+    apiKey: 'fake-api-key', authMethods: [{ id: 'xai.api_key' }, { id: 'cached_token' }],
+  });
+  cli.env.GROK_DISABLE_API_KEY_AUTH = '1';
+  for (const authPath of [undefined, path.join(home, 'custom-auth.json')]) {
+    if (authPath) cli.env.GROK_AUTH_PATH = authPath;
+    assert.equal((await verifiedBackend.checkStatus({ cli })).loggedIn, true);
+    const { options, frames } = launches.at(-1);
+    assert.equal(options.env.GROK_AUTH_PATH, authPath ?? path.join(home, 'auth.json'));
+    assert.notEqual(options.env.GROK_HOME, home);
+    assert.equal(frames[1].params.methodId, 'cached_token');
+  }
+});
+
+test('Grok rejects oversized ACP records and oversized accumulated reply text', async (t) => {
+  for (const [size, count, code] of [
+    [STREAM_LINE_LIMIT, 1, 'lineLimitExceeded'],
+    [STREAM_LINE_LIMIT / 2, 3, 'outputLimitExceeded'],
+  ]) {
+    const { cli, launches } = await fixture(t, {
+      onPrompt({ emit, frame }) {
+        emit(...Array.from({ length: count }, () => chunk('x'.repeat(size))),
+          { id: frame.id, result: { stopReason: 'end_turn' } }, complete(frame.id));
+      },
+    });
+    const transport = verifiedBackend.createTransport({ cli });
+    t.after(() => transport.close());
+    await assert.rejects(transport.request('prompt'), { code });
+    assert.equal(launches[0].killed, true);
+  }
+});
+
+test('Grok caps accumulated reasoning without losing reply text or carrying reasoning to the next turn', async (t) => {
+  const thought = 'r'.repeat(REASONING_TURN_LIMIT / 2);
+  const { cli } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      if (frame.params.prompt[0].text === 'first') {
+        emit(chunk(thought, 'agent_thought_chunk'), chunk(thought, 'agent_thought_chunk'),
+          chunk('discarded', 'agent_thought_chunk'));
+      }
+      emit(chunk('reply'), { id: frame.id, result: { stopReason: 'end_turn' } }, complete(frame.id));
+    },
+  });
+  const transport = verifiedBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  assert.deepEqual(await transport.request('first'), { text: 'reply', reasoning: thought + thought });
+  assert.deepEqual(await transport.request('second'), { text: 'reply' });
+});
+
+test('Grok reports the bounded UTF-8 stderr tail on process exit', async (t) => {
+  const { cli, launches } = await fixture(t, {
+    onPrompt({ exit }) {
+      const { proc } = launches[0];
+      proc.stderr.write('old diagnostic ' + 'x'.repeat(8192));
+      proc.emit('exit', 1, null);
+      const detail = Buffer.from('마지막 오류');
+      proc.stderr.write(detail.subarray(0, 1));
+      proc.stderr.write(detail.subarray(1));
+      exit(1);
+    },
+  });
+  const transport = verifiedBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  await assert.rejects(transport.request('prompt'), {
+    code: 'sessionEnded',
+    message: `Grok ACP process exited (1): ${'x'.repeat(4096 - '마지막 오류'.length)}마지막 오류`,
+  });
 });
 
 test('Grok reports a rejected cached login and never asks for interactive authentication', { timeout: 5000 }, async (t) => {

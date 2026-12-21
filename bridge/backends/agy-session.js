@@ -6,6 +6,7 @@ import {
   actionFromResultEvent,
   planFromResultEvent,
   actionSchemaFor,
+  agyProcessEnvironment,
   BRIDGE_AGENT_NAME,
   bridgeAgentDefinition,
   buildObservation,
@@ -44,6 +45,7 @@ import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../../ext
 import { normalizeUserInstructions } from '../../extension/settings/user-instructions.js';
 import { normalizeSiteNotePayload } from '../../extension/settings/site-notes.js';
 
+const SCHEMA_ARG_LIMIT = 32 * 1024;
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
@@ -942,11 +944,15 @@ export class AgySession extends AgentSession {
   args() {
     const { model, effort } = resolveModelAndEffort(cachedAvailableModels, this.model, this.effort);
     this.resolvedModelAndEffort = { model, effort };
-    const schema = actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: process.platform !== 'win32' });
+    const includeHosts = process.platform !== 'win32';
+    let schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts }));
+    if (includeHosts && Buffer.byteLength(schema) > SCHEMA_ARG_LIMIT) {
+      schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: false }));
+    }
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', JSON.stringify(schema), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
+      '--json-schema', schema, // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
       '--disable-slash-commands',
       '--effort', effort,
       '--agent', BRIDGE_AGENT_NAME,
@@ -975,10 +981,10 @@ export class AgySession extends AgentSession {
         windowsHide: true,
       });
       const proc = this.proc;
+      let stdinError;
       proc.stdin.on('error', (err) => {
-        if (this.proc !== proc || this.dead) return;
-        this.dead = true;
-        this.rejectWaiters(this.processFailure(err.message, true));
+        stdinError ??= err;
+        if (this.proc === proc) this.dead = true;
       });
       proc.stdout.on('data', (data) => {
         if (this.proc === proc) this.onData(data);
@@ -1002,7 +1008,7 @@ export class AgySession extends AgentSession {
         this.#exitedProc = proc;
         this.proc = null;
         while (this.waiters[0]?.result) this.waiters[0].finish();
-        this.rejectWaiters(this.processFailure('agy session ended', isNonZeroExitCode(code)));
+        this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
       this.spawnedAt = Date.now();
     } catch (err) {
@@ -1012,10 +1018,20 @@ export class AgySession extends AgentSession {
   }
 
   spawnEnv() {
-    if (!this.isolateHome) return process.env;
+    const env = agyProcessEnvironment();
+    if (!this.isolateHome) return env;
     const home = path.join(this.dir, 'home');
     fs.mkdirSync(home, { recursive: true });
-    return { ...process.env, HOME: home, USERPROFILE: home };
+    delete env.HOMEDRIVE;
+    delete env.HOMEPATH;
+    return Object.assign(env, {
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      APPDATA: path.join(home, 'AppData', 'Roaming'),
+      LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    });
   }
 
   writeAgentDefinition() {
@@ -1207,7 +1223,7 @@ export class AgySession extends AgentSession {
         written = true;
         waiter.finishIfReady();
       }).catch((err) => {
-        if (!settled && this.proc === proc && !this.dead) this.rejectWaiters(err);
+        if (!settled && this.proc === proc && !this.dead && err.code !== 'EPIPE') this.rejectWaiters(err);
       });
     });
   }

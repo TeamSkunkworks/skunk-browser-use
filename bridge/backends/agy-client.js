@@ -165,15 +165,28 @@ export function agyLaunch(agyPath, args, platform = process.platform) {
   };
 }
 
+const AGY_PROCESS_ENV = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+  'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+]);
+
+export function agyProcessEnvironment() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const name = process.platform === 'win32' ? key.toUpperCase() : key;
+    if (AGY_PROCESS_ENV.has(name)) env[name] = value;
+  }
+  return env;
+}
+
 export function spawnAgy(agyPath, args, options = {}) {
   const spec = agyLaunch(agyPath, args);
-  const { env, ...rest } = options;
-  const childEnv = spec.envPatch
-    ? { ...(env || process.env), ...spec.envPatch }
-    : env;
+  const { env = agyProcessEnvironment(), ...rest } = options;
   return spawnCliProcess(spec.command, spec.args, {
     ...rest,
-    ...(childEnv ? { env: childEnv } : {}),
+    env: spec.envPatch ? { ...env, ...spec.envPatch } : env,
     shell: false,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
   });
@@ -186,7 +199,7 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
     timeout,
     shell: false,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
-    ...(spec.envPatch ? { env: { ...process.env, ...spec.envPatch } } : {}),
+    env: { ...agyProcessEnvironment(), ...spec.envPatch },
   });
   return result.stdout?.trim() || null;
 }

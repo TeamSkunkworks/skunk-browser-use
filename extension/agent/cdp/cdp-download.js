@@ -15,12 +15,12 @@ export function formatDownloadDetail(downloads) {
   return downloads.slice(-10).map(formatDownloadRow).join('\n');
 }
 
-export function recordDownloadEvent(downloads, method, params) {
+export function recordDownloadEvent(downloads, method, params, redact) {
   if (method === 'Page.downloadWillBegin') {
     addDownload(downloads, {
       guid: params?.guid || '',
       filename: params?.suggestedFilename || 'download',
-      url: redactNetUrl(params?.url || ''),
+      url: redactNetUrl(params?.url || '', redact),
       state: 'inProgress',
     });
     return;
@@ -115,7 +115,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       const blob = new Blob([bytes], { type: 'application/pdf' });
       if (!saveBlobToFile(blob, safeName)) return failedPdf('download_failed');
 
-      const redactedUrl = redactNetUrl(targetUrl);
+      const redactedUrl = targetUrl ? redactNetUrl(targetUrl, (text) => controller.secretVault.redact(text)) : '';
       const pageText = pages === 1 ? '1 page' : `${pages} pages`;
       const downloadEntry = {
         guid: `pdf-${Date.now()}`,
@@ -164,7 +164,7 @@ export async function saveDownload(controller, tabId, { content, format, filenam
   const downloadEntry = {
     guid: `download-${Date.now()}`,
     filename: safeName,
-    url: redactNetUrl(tab?.url || ''),
+    url: tab?.url ? redactNetUrl(tab.url, (text) => controller.secretVault.redact(text)) : '',
     state: 'unconfirmed',
     received: 0,
     total: byteLength,
