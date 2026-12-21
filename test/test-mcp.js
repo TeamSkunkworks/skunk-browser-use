@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import childProcess, { spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -494,6 +495,50 @@ test('restrictTokenFile removes group and other permissions on POSIX', { skip: p
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restrictTokenFile refuses POSIX symlinks and files owned by another user', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-owner-'));
+  const file = path.join(dir, 'secret.token');
+  const link = path.join(dir, 'token.link');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(file, 'token fixture');
+  fs.chmodSync(file, 0o644);
+  fs.symlinkSync(file, link);
+
+  assert.equal(restrictTokenFile(link), false);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o644);
+  const otherUid = fs.statSync(file).uid + 1;
+  t.mock.method(process, 'getuid', () => otherUid);
+  assert.equal(restrictTokenFile(file), false);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o644);
+});
+
+test('restrictTokenFile removes a Windows ACL grant for a same-name user in another domain', (t) => {
+  const file = 'C:\\fixtures\\secret.token';
+  const extra = 'OTHER\\fixture';
+  let extras = [extra];
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.mock.method(os, 'userInfo', () => ({ username: 'fixture' }));
+  t.mock.method(childProcess, 'spawnSync', (command, args) => {
+    if (command === 'whoami') return { status: 0, stdout: 'DOMAIN\\fixture\r\n' };
+    assert.equal(command, 'icacls');
+    assert.equal(args[0], file);
+    if (args[1] === '/remove') extras = extras.filter((principal) => principal !== args[2]);
+    const stdout = ['domain\\FIXTURE', 'NT AUTHORITY\\SYSTEM', ...extras]
+      .map((principal) => `${file} ${principal}:(F)`).join('\r\n');
+    return { status: 0, stdout };
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(restrictTokenFile(file), true);
+    assert.deepEqual(extras, []);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, 'platform', platform);
   }
 });
 

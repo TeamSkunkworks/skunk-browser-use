@@ -5,13 +5,13 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
+import { getSharedTokenFile } from '../core/auth.js';
 import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/agy-client.js';
 import { clampInt, clipText } from '../../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, driveLetterAccess, linkPointsToRemoteShare, posixPathAccess } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'secret.token');
-const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
 const SECRET_FILE_ERROR = 'path is a protected bridge file';
 const LIST_ENTRY_LIMIT = 200;
 const LIST_CLASSIFY_CONCURRENCY = 8;
@@ -114,9 +114,12 @@ function requireAbsolute(value, field = 'path') {
   return target;
 }
 
+function pathKey(value) {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
 function samePath(a, b) {
-  const [left, right] = [path.resolve(a), path.resolve(b)];
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+  return pathKey(path.resolve(a)) === pathKey(path.resolve(b));
 }
 
 async function fileId(file) {
@@ -140,13 +143,51 @@ async function sameFile(a, b) {
   }
 }
 
-async function isSecretFile(file) {
-  return sameFile(file, SECRET_TOKEN_FILE);
+function protectedTokenFiles() {
+  const shared = getSharedTokenFile();
+  const defaults = [SECRET_TOKEN_FILE, `${SECRET_TOKEN_FILE}.lock`];
+  return samePath(shared, SECRET_TOKEN_FILE) ? defaults : [...defaults, shared, `${shared}.lock`];
 }
 
-function isSecretTokenName(name) {
-  const secretName = path.basename(SECRET_TOKEN_FILE);
-  return process.platform === 'win32' ? name.toLowerCase() === secretName.toLowerCase() : name === secretName;
+async function resolveWriteTarget(file, links = 0) {
+  try {
+    return await fs.promises.realpath(file);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  let stats;
+  try {
+    stats = await fs.promises.lstat(file);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const parent = path.dirname(file);
+  if (parent === file) return file;
+  if (stats?.isSymbolicLink()) {
+    if (links >= 40) throw new Error('Too many symbolic links');
+    const destination = await fs.promises.readlink(file);
+    if (process.platform !== 'win32' && path.isAbsolute(destination)) {
+      return resolveWriteTarget(destination, links + 1);
+    }
+    const realParent = await resolveWriteTarget(parent, links);
+    const target = process.platform === 'win32'
+      ? path.resolve(realParent, destination)
+      : `${realParent}/${destination}`;
+    return resolveWriteTarget(target, links + 1);
+  }
+  return path.join(await resolveWriteTarget(parent, links), path.basename(file));
+}
+
+async function isSecretFile(file, writing = false) {
+  const protectedFiles = protectedTokenFiles();
+  if (protectedFiles.some((token) => samePath(file, token))) return true;
+  if ((await Promise.all(protectedFiles.map((token) => sameFile(file, token)))).some(Boolean)) return true;
+  if (!writing) return false;
+  const target = await resolveWriteTarget(file);
+  for (const token of protectedFiles) {
+    if (samePath(target, token) || samePath(target, await resolveWriteTarget(token))) return true;
+  }
+  return false;
 }
 
 async function isDirectoryEntry(dir, entry, lookup) {
@@ -221,7 +262,19 @@ async function listDir(action, signal, lookup) {
   const dir = requireAbsolute(action.path);
   if (lookup) await assertLocalLookupPath(dir, lookup);
   throwIfAborted(signal);
-  const hidesSecret = await sameFile(dir, SECRET_TOKEN_DIR);
+  const tokenDirs = new Map();
+  for (const file of protectedTokenFiles()) {
+    if (samePath(dir, file)) throw new Error(SECRET_FILE_ERROR);
+    const parent = path.dirname(file);
+    if (!tokenDirs.has(parent)) tokenDirs.set(parent, []);
+    tokenDirs.get(parent).push(pathKey(path.basename(file)));
+  }
+  const hiddenNames = new Set();
+  await Promise.all([...tokenDirs].map(async ([parent, names]) => {
+    if (await sameFile(dir, parent)) {
+      for (const name of names) hiddenNames.add(name);
+    }
+  }));
   throwIfAborted(signal);
   const top = [];
   let count = 0;
@@ -229,7 +282,7 @@ async function listDir(action, signal, lookup) {
   try {
     for await (const entry of iterateDirectory(dir, signal)) {
       throwIfAborted(signal);
-      if (hidesSecret && isSecretTokenName(entry.name)) continue;
+      if (hiddenNames.has(pathKey(entry.name))) continue;
       count += 1;
       const name = entry.name;
       const order = count;
@@ -541,7 +594,7 @@ async function readFile(action, lookup) {
 async function writeFile(action, signal) {
   throwIfAborted(signal);
   const file = requireAbsolute(action.path);
-  if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
+  if (await isSecretFile(file, true)) throw new Error(SECRET_FILE_ERROR);
   throwIfAborted(signal);
   const content = String(action.content ?? '');
   const size = Buffer.byteLength(content, 'utf8');
