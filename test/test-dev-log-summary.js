@@ -194,6 +194,7 @@ test('preserves explicit cumulative usage in support logs and only differences i
     write(step, 'action', { data: { action: 'click' }, usageUnit: 'cumulative', usage: { totalTokens } });
   }
 
+  await flushDevLog();
   const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
   const entries = lines.map((line) => JSON.parse(line));
   assert.deepEqual(entries.map((entry) => entry.usageUnit), [undefined, undefined, 'cumulative', undefined, 'cumulative']);
@@ -277,6 +278,144 @@ test('dev log moves the file to one previous generation once it passes its byte 
     assert.ok(fs.statSync(`${logPath}.1`).size <= 700);
     assert.match(fs.readFileSync(logPath, 'utf8'), /"step":6/);
   } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log computes and caches versions only when preparing its first entry', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-versions-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const manifest = fileURLToPath(new URL('../extension/manifest.json', import.meta.url));
+  const statSync = fs.statSync;
+  let manifestStats = 0;
+  t.mock.method(fs, 'statSync', (name, ...args) => {
+    if (name === manifest) manifestStats += 1;
+    return statSync(name, ...args);
+  });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const logger = await import('../bridge/core/dev-log.js?test-lazy-versions');
+  assert.equal(manifestStats, 0);
+  const context = { kind: 'action', toConsole: false };
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  logger.devLog(context, '', undefined, { ...env, AGY_BRIDGE_DEV: '0' });
+  logger.devLog(context, '', undefined, { AGY_BRIDGE_DEV: '1' });
+  assert.equal(manifestStats, 0);
+
+  logger.devLog(context, '', undefined, env);
+  assert.equal(manifestStats, 1);
+  logger.devLog(context, '', undefined, env);
+  await logger.flushDevLog();
+  assert.equal(manifestStats, 1);
+
+  const [first, second] = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.match(first.versions.extensionSource, /^[a-f0-9]{12}$/);
+  assert.deepEqual(second.versions, first.versions);
+});
+
+test('support log preparation failure does not report a drop on the next drain', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-prepare-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const context = { kind: 'action', toConsole: false };
+  const warnings = t.mock.method(console, 'warn', () => {});
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const usage = { get incomplete() { throw new Error('invalid usage'); } };
+  devLog({ ...context, step: 1, usage }, '', undefined, env);
+  assert.match(warnings.mock.calls[0]?.arguments[0] ?? '', /Failed to prepare support log.*invalid usage/);
+
+  devLog({ ...context, step: 2 }, '', undefined, env);
+  await flushDevLog();
+  const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(entries.map(({ step }) => step), [2]);
+  assert.equal(warnings.mock.calls.length, 1);
+});
+
+for (const [suffix, code] of [['', 'ENOENT'], ['.1', 'EACCES']]) {
+  test(`support log keeps the queued entry when reading dev.jsonl${suffix} fails with ${code}`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-read-fail-'));
+    const file = path.join(dir, 'dev.jsonl');
+    const unreadable = `${file}${suffix}`;
+    const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+    resetDevLog();
+    t.after(() => {
+      resetDevLog();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    fs.writeFileSync(unreadable, '');
+    const readFile = fs.promises.readFile;
+    t.mock.method(fs.promises, 'readFile', async (name, ...args) => {
+      if (name !== unreadable) return readFile(name, ...args);
+      if (code === 'ENOENT') fs.unlinkSync(name);
+      throw Object.assign(new Error('support log read failed'), { code });
+    });
+    const warnings = t.mock.method(console, 'warn', () => {});
+
+    devLog({ kind: 'action', step: 1, toConsole: false }, '', undefined, env);
+    await flushDevLog();
+
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).step, 1);
+    assert.deepEqual(warnings.mock.calls, []);
+  });
+}
+
+test('support log drains in order after slow rotation and reports dropped lines', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-queue-'));
+  const file = path.join(dir, 'nested', 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const log = (step, maxBytes, body) => devLog(
+    { kind: 'stdin.preamble', step, toConsole: false }, body, undefined,
+    { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: maxBytes },
+  );
+  const unreadBody = { toString() { throw new Error('support logging must not read preamble bodies'); } };
+  const rotationStarted = Promise.withResolvers();
+  const releaseRotation = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs.promises, 'rename', async (...args) => {
+    rotationStarted.resolve();
+    await releaseRotation.promise;
+    return rename(...args);
+  });
+  resetDevLog();
+  try {
+    const oversizedKind = 'x'.repeat(4 * 1024 * 1024);
+    const logOversized = () => devLog({ kind: oversizedKind, toConsole: false }, '', undefined, env);
+    logOversized();
+    assert.equal(warnings.mock.calls[0]?.arguments[0], '[Bridge][dev] Dropped 1 support log line (write queue byte limit)');
+    log(0, '100000', unreadBody);
+    await flushDevLog();
+    log(1, '1', unreadBody);
+    await rotationStarted.promise;
+    logOversized();
+    logOversized();
+    for (let step = 2; step <= 130; step += 1) log(step, '100000', unreadBody);
+    let flushed = false;
+    const flush = flushDevLog().then(() => { flushed = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(flushed, false);
+    releaseRotation.resolve();
+    await flush;
+
+    const entries = (name) => fs.readFileSync(name, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(entries(`${file}.1`).map(({ step }) => step), [0]);
+    const current = entries(file);
+    assert.deepEqual(current.map(({ step }) => step), Array.from({ length: 128 }, (_, index) => index + 1));
+    assert.ok(current.every((entry) => !('hash' in entry) && !('text' in entry)));
+    assert.deepEqual(warnings.mock.calls.slice(1).map(({ arguments: args }) => args[0]), [
+      '[Bridge][dev] Dropped 2 support log lines (queue full or write failed)',
+      '[Bridge][dev] Dropped 2 support log lines (write queue byte limit)',
+    ]);
+  } finally {
+    releaseRotation.resolve();
+    await flushDevLog();
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -386,6 +525,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   write('action', 'query.start', { phase: 'action' });
   attempt('action', 1, 0, 20, false);
   attempt('action', 2, 0, null, false);
+  await flushDevLog();
   fs.renameSync(file, `${file}.1`);
   attempt('action', 2, 0, null, false);
   attempt('action', 1, 1, 30, false, 'codex', 'gpt-5.4', 15);

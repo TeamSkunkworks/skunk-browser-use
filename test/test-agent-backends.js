@@ -645,6 +645,16 @@ test('isolated done candidates keep run resources until completion or cancellati
   process.env.AGY_BRIDGE_DEV_LOG = logPath;
   delete process.env.AGY_BRIDGE_DEV_RAW;
   resetDevLog();
+  const append = fs.promises.appendFile;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  t.mock.method(fs.promises, 'appendFile', async (file, ...args) => {
+    if (file === logPath) {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+    }
+    return append(file, ...args);
+  });
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -740,6 +750,9 @@ test('isolated done candidates keep run resources until completion or cancellati
       assert.ok(closes.includes(corrected.session));
     }
     assert.equal(sessions.length, 4);
+    await writeStarted.promise;
+    assert.equal(fs.existsSync(logPath), false);
+    releaseWrite.resolve();
     await flushDevLog();
     const events = fs.readFileSync(logPath, 'utf8').trim().split(/\n/).map((line) => JSON.parse(line));
     assert.deepEqual(
@@ -747,7 +760,9 @@ test('isolated done candidates keep run resources until completion or cancellati
       ['action', 'correction'],
     );
   } finally {
+    releaseWrite.resolve();
     ws.terminate();
+    await flushDevLog();
     await closeAllSessions();
     await new Promise((resolve) => bridge.server.close(resolve));
     resetSessionFactory();
