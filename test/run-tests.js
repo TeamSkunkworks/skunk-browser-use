@@ -18590,7 +18590,7 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
       bridgeClient: bridgeLimited,
     });
     assert.strictEqual(limitedRes.success, false);
-    assert.strictEqual(limitedReads, 3);
+    assert.strictEqual(limitedReads, 4);
     assert.ok(limitedRes.reason.includes('읽기 청크가 3회'));
     assert.ok(limitedRes.reason.includes('작업을 중단했습니다'));
     assert.ok(!limitedRes.reason.includes('페이지 변화'));

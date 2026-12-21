@@ -29,7 +29,14 @@ const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 const STABLE_DOCUMENT_POLLS = 10;
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
-const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
+const READ_CHUNK_ACTIONS = new Set(['read', 'extract_table']);
+const READ_RESULT_ACTIONS = new Set([...READ_CHUNK_ACTIONS, 'get_read_result']);
+const PARTIAL_READ_NOTICE = '읽기 한도에 도달해 본문이나 표를 끝까지 읽지 못했습니다.';
+
+function requestsMoreReadChunks(action) {
+  const type = action?.action?.toLowerCase();
+  return READ_CHUNK_ACTIONS.has(type) || (type === 'save_download' && action.all === true);
+}
 
 function redactStructuredValue(vault, value) {
   if (Array.isArray(value)) return value.map((item) => redactStructuredValue(vault, item));
@@ -274,6 +281,7 @@ export class AgentLoop {
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
+    this.lastReadChunkPartial = false;
     this.lastSignature = '';
     this.lastExactSignature = '';
     this.stallActionKeys = [];
@@ -831,6 +839,7 @@ export class AgentLoop {
     this.stallActionKeys = backup.stallActionKeys;
     this.consecutiveUnchangedSignatures = backup.consecutiveUnchangedSignatures;
     this.consecutiveReadChunks = backup.consecutiveReadChunks;
+    this.lastReadChunkPartial = backup.lastReadChunkPartial;
     this.repeatState = backup.repeatState;
     this.observeFailures = backup.observeFailures;
     this.observeFailureReason = backup.observeFailureReason;
@@ -1133,6 +1142,7 @@ export class AgentLoop {
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
+    this.lastReadChunkPartial = false;
     this.lastSignature = '';
     this.lastExactSignature = '';
     this.stallActionKeys = [];
@@ -1207,6 +1217,7 @@ export class AgentLoop {
           stallActionKeys: [...this.stallActionKeys],
           consecutiveUnchangedSignatures: this.consecutiveUnchangedSignatures,
           consecutiveReadChunks: this.consecutiveReadChunks,
+          lastReadChunkPartial: this.lastReadChunkPartial,
           repeatState: this.repeatState,
           observeFailures: this.observeFailures,
           observeFailureReason: this.observeFailureReason,
@@ -1376,11 +1387,8 @@ export class AgentLoop {
           this.lastSignature = signature;
           this.lastExactSignature = exactSignature;
           this.stallActionKeys = [];
-        } else if (lastActionType === 'read' || lastActionType === 'extract_table') {
-          this.consecutiveReadChunks += 1;
-          this.lastExactSignature = exactSignature;
         } else if (READ_ONLY_ACTIONS.has(lastActionType) || lastActionYielded) {
-          this.consecutiveReadChunks = 0;
+          if (!READ_CHUNK_ACTIONS.has(lastActionType) && !this.readChunkLimitReached()) this.consecutiveReadChunks = 0;
           this.lastExactSignature = exactSignature;
         } else {
           const step = applyUnchangedStallStep({
@@ -1390,26 +1398,9 @@ export class AgentLoop {
             seenActionKeys: this.stallActionKeys,
           });
           this.consecutiveUnchangedSignatures = step.unchangedStreak;
-          this.consecutiveReadChunks = 0;
+          if (!this.readChunkLimitReached()) this.consecutiveReadChunks = 0;
           this.lastExactSignature = exactSignature;
           this.stallActionKeys = step.seenActionKeys;
-        }
-
-        if (this.maxReadChunks && this.consecutiveReadChunks >= this.maxReadChunks) {
-          const reason = this.isScheduled
-            ? `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달하여 작업을 중단했습니다.`
-            : `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달했습니다.${this.formatProgressSummary()}`;
-          this.onStepLog({
-            step: this.currentStep,
-            url: snapshot.url,
-            action: 'read_limit',
-            reason,
-            badge: 'blocked',
-            status: '읽기 한도',
-          });
-          this.onStatusChange({ status: 'error', text: reason });
-          this.stop();
-          return { success: false, outcome: LIMIT_OUTCOME.READ_CHUNKS, reason };
         }
 
         if (this.maxUnchangedSteps && this.consecutiveUnchangedSignatures >= this.maxUnchangedSteps) {
@@ -1758,8 +1749,9 @@ export class AgentLoop {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             continue;
           }
-          const schemaNotice = leftNotice && this.resultSchema ? leftNotice : '';
-          const finalAnswer = leftNotice && !this.resultSchema ? `${answer}\n\n${leftNotice}` : answer;
+          const notice = [leftNotice, this.readChunkLimitReached() && this.lastReadChunkPartial ? PARTIAL_READ_NOTICE : ''].filter(Boolean).join('\n\n');
+          const schemaNotice = this.resultSchema ? notice : '';
+          const finalAnswer = notice && !this.resultSchema ? `${answer}\n\n${notice}` : answer;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
@@ -1795,6 +1787,12 @@ export class AgentLoop {
         if (budgetReason) {
           skip('budget_limit');
           return this.stopForTokenBudget(snapshot, budgetReason);
+        }
+
+        if (this.readChunkLimitReached() && requestsMoreReadChunks(action)) {
+          skip('blocked');
+          const limit = this.stopForReadChunkLimit(snapshot);
+          return { success: false, outcome: limit.outcome, reason: limit.reason };
         }
 
         if (this.observeFailureReason && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
@@ -1961,6 +1959,28 @@ export class AgentLoop {
     }
   }
 
+  readChunkLimitReached() {
+    return this.maxReadChunks > 0 && this.consecutiveReadChunks >= this.maxReadChunks;
+  }
+
+  stopForReadChunkLimit(snapshot) {
+    const limitReason = this.isScheduled
+      ? `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달하여 작업을 중단했습니다.`
+      : `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달했습니다.${this.formatProgressSummary()}`;
+    const reason = this.lastReadChunkPartial ? `${limitReason}\n\n${PARTIAL_READ_NOTICE}` : limitReason;
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot.url,
+      action: 'read_limit',
+      reason,
+      badge: 'blocked',
+      status: '읽기 한도',
+    });
+    this.onStatusChange({ status: 'error', text: reason });
+    this.stop();
+    return { aborted: true, outcome: LIMIT_OUTCOME.READ_CHUNKS, reason };
+  }
+
   stopForRunTimeLimit() {
     const reason = this.isScheduled
       ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
@@ -2018,6 +2038,10 @@ export class AgentLoop {
       this.assertRunTimeRemaining();
 
       const sub = subActions[i];
+      if (this.readChunkLimitReached() && requestsMoreReadChunks(sub)) {
+        skip?.('blocked', i);
+        return this.stopForReadChunkLimit(snapshot);
+      }
       let targetElement = null;
       if (sub?.ref && snapshot?.interactiveElements) {
         targetElement = snapshot.interactiveElements.find((el) => String(el.ref) === String(sub.ref)) || null;
@@ -2194,6 +2218,10 @@ export class AgentLoop {
     const actionType = action?.action?.toLowerCase() || '';
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     const yielded = this.yieldsNewResult(action, outcome?.detail);
+    if (READ_CHUNK_ACTIONS.has(actionType) && outcome?.ok) {
+      this.consecutiveReadChunks += 1;
+      this.lastReadChunkPartial = !outcome.download?.exact || Boolean(outcome.download.nextCursor);
+    }
     if (outcome?.detail) {
       this.lastResults.push({
         action: actionType,
@@ -2509,7 +2537,9 @@ export class AgentLoop {
       consoleText: logs.consoleText,
       networkText: logs.networkText,
       downloadText: snapshot.downloadText || '',
-      repeatNote: repeatNote || '',
+      repeatNote: this.readChunkLimitReached()
+        ? [repeatNote, `The read chunk limit for this page has been reached. Do not request more reads, table extraction, or save_download with all=true. Use the results already collected to answer or save a complete cached result.${this.lastReadChunkPartial ? ' Tell the user that the read result is partial.' : ''}`].filter(Boolean).join('\n')
+        : repeatNote || '',
       controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
       dialogType: snapshot.dialogType || '',
       siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
