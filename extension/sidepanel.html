@@ -355,15 +355,17 @@
                 <label class="row-label" for="drawerMaxStepsInput" data-i18n="settings.maxSteps">최대 스텝</label>
                 <span class="row-hint" data-i18n="settings.maxStepsHint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
               </div>
-              <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500">
+              <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500" aria-describedby="drawerMaxStepsInputError">
             </div>
+            <p class="form-error row-error hidden" id="drawerMaxStepsInputError" role="alert" data-i18n="settings.maxStepsError">1~500 사이의 정수를 입력하거나 비워 두세요.</p>
             <div class="row">
               <div class="row-text">
                 <label class="row-label" for="drawerMaxMinutesInput" data-i18n="settings.maxMinutes">최대 실행 시간(분)</label>
                 <span class="row-hint" data-i18n="settings.maxMinutesHint">대화형 실행 1회의 최대 시간</span>
               </div>
-              <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180">
+              <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180" aria-describedby="drawerMaxMinutesInputError">
             </div>
+            <p class="form-error row-error hidden" id="drawerMaxMinutesInputError" role="alert" data-i18n="settings.maxMinutesError">1~180 사이의 정수를 입력하거나 비워 두세요.</p>
             <div class="row">
               <div class="row-text">
                 <label class="row-label" for="drawerMaxTokensInput" data-i18n="settings.maxTokens">토큰 예산</label>

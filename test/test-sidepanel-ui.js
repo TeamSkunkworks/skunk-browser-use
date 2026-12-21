@@ -3643,7 +3643,7 @@ run('#2067: 같은 토큰과 포트를 저장해도 재연결하고 소켓마다
 });
 
 run('#2067: 실행 한도를 정수와 상한으로 검증하고 다른 패널에서 바꾼 한도를 표시한다', () =>
-  openSidepanel({ bridge: answerWith('완료') }, async (page) => {
+  openSidepanel({ bridge: answerWith('완료'), storage: { uiLocale: 'ko' } }, async (page) => {
     await waitForReady(page);
     await page.click('#btnOpenSettings');
     for (const [id, key, max] of [
@@ -3651,14 +3651,25 @@ run('#2067: 실행 한도를 정수와 상한으로 검증하고 다른 패널�
       ['drawerMaxMinutesInput', 'interactiveMaxMinutes', 180],
     ]) {
       const input = page.locator(`#${id}`);
+      const error = page.locator(`#${id}Error`);
+      assert.strictEqual(await input.getAttribute('aria-describedby'), `${id}Error`);
       const getStored = () => page.evaluate(async (name) => (await chrome.storage.local.get(name))[name], key);
       for (const value of [max, max + 1, 1.5, 0, '']) {
         await input.fill(String(value));
-        await input.dispatchEvent('change');
         const invalid = value !== '' && (!Number.isInteger(value) || value < 1 || value > max);
         assert.strictEqual(await input.getAttribute('aria-invalid'), String(invalid));
+        assert.strictEqual(await error.isVisible(), invalid);
+        if (invalid) assert.strictEqual(await error.textContent(), `1~${max} 사이의 정수를 입력하거나 비워 두세요.`);
+        await input.dispatchEvent('change');
         assert.strictEqual(await getStored(), value === '' ? undefined : max);
       }
+      await input.fill(String(max + 1));
+    }
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    for (const [id, max] of [['drawerMaxStepsInput', 500], ['drawerMaxMinutesInput', 180]]) {
+      const error = page.locator(`#${id}Error`);
+      await error.waitFor({ state: 'visible' });
+      assert.strictEqual(await error.textContent(), `Enter a whole number from 1 to ${max} or leave the field blank.`);
     }
     const limits = {
       interactiveMaxSteps: 23, interactiveMaxMinutes: 7, interactiveMaxTokens: 431,

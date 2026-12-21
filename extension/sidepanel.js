@@ -4755,9 +4755,7 @@ function validateInteractiveLimit(input) {
   const value = readBudgetInput(input);
   const invalid = Number.isNaN(value);
   input.setAttribute('aria-invalid', String(invalid));
-  if (input === drawerMaxTokensInput) {
-    document.getElementById('drawerMaxTokensInputError').classList.toggle('hidden', !invalid);
-  }
+  document.getElementById(input.getAttribute('aria-describedby')).classList.toggle('hidden', !invalid);
   return value;
 }
 
