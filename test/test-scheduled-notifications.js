@@ -6,10 +6,11 @@ function fakeChrome(storedSetting) {
   const store = storedSetting === undefined ? {} : { scheduledNotificationsEnabled: storedSetting };
   const created = [];
   const cleared = [];
-  return {
+  const api = {
     store,
     created,
     cleared,
+    foreground: [],
     storage: {
       local: {
         async get(keys) {
@@ -31,6 +32,15 @@ function fakeChrome(storedSetting) {
       async query() {
         return [{ id: 42 }];
       },
+      async update(tabId, changes) {
+        api.foreground.push(['tab', tabId, changes]);
+        return { windowId: tabId === 7 ? 3 : 8 };
+      },
+    },
+    windows: {
+      async update(windowId, changes) {
+        api.foreground.push(['window', windowId, changes]);
+      },
     },
     notifications: {
       async create(id, options) {
@@ -46,6 +56,7 @@ function fakeChrome(storedSetting) {
       getURL: (path) => `chrome-extension://test/${path}`,
     },
   };
+  return api;
 }
 
 function makeNotifier(chromeApi, overrides = {}) {
@@ -177,7 +188,7 @@ test('watch errors show a safe reason without exposing arbitrary details', async
   }
   assert.deepEqual(chromeApi.created.map(({ options }) => options.message), [
     '작업 · 페이지 로딩 시간 초과',
-    '작업 · 다른 호스트로 이동',
+    '작업 · 등록한 사이트와 다른 주소로 이동',
     '작업 · 페이지 본문 읽기 실패',
     '작업 · 감시 대상에서 숫자를 읽지 못해 기준 이하인지 확인할 수 없습니다',
     '작업 · 감시 대상에서 숫자를 읽지 못해 기준 이상인지 확인할 수 없습니다',
@@ -308,6 +319,7 @@ test('click opens the owning tab synchronously and delivers history once the pan
   const pending = notifier.onNotificationClicked(chromeApi.created[0].id);
   assert.deepEqual(opened, [42]);
   assert.equal(await pending, true);
+  assert.deepEqual(chromeApi.foreground, [['tab', 42, { active: true }], ['window', 8, { focused: true }]]);
   assert.equal(posted.length, 0);
 
   panelReady = true;
@@ -331,7 +343,8 @@ test('pending click routes to the shortcut list', async () => {
   });
 
   await notifier.notifyPending({ id: 'daily', title: '데일리 요약', occurrenceTimestamp: 1000 });
-  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.equal(await notifier.onNotificationClicked(chromeApi.created[0].id), true);
+  assert.deepEqual(chromeApi.foreground, [['tab', 42, { active: true }], ['window', 8, { focused: true }]]);
 
   assert.deepEqual(posted, [{
     tabId: 42,
@@ -629,7 +642,8 @@ test('interactive completion click reuses the history target', async () => {
     threadId: 'thread-9',
     answer: 'PRIVATE',
   });
-  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.equal(await notifier.onNotificationClicked(chromeApi.created[0].id), true);
+  assert.deepEqual(chromeApi.foreground, [['tab', 7, { active: true }], ['window', 3, { focused: true }]]);
   assert.equal(chromeApi.created[0].options.title, '대화형 실행에 오류가 발생했습니다');
   assert.ok(!JSON.stringify(chromeApi.created[0].options).includes('PRIVATE'));
   assert.deepEqual(posted, [{
@@ -660,7 +674,8 @@ test('interactive waiting notification opens the panel without a history thread'
   assert.equal(chromeApi.created[0].options.title, '대화형 실행에 확인이 필요합니다');
   assert.equal(chromeApi.created[0].options.message, '패널에서 확인을 기다리고 있어요');
   assert.ok(!JSON.stringify(chromeApi.created[0].options).includes('do not leak'));
-  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.equal(await notifier.onNotificationClicked(chromeApi.created[0].id), true);
+  assert.deepEqual(chromeApi.foreground, [['tab', 42, { active: true }], ['window', 8, { focused: true }]]);
   assert.deepEqual(posted, [{
     tabId: 42,
     message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'chat', confirmationId: 'live-confirmation' },

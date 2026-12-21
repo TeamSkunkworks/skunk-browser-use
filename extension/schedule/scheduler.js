@@ -116,7 +116,7 @@ function advanceScheduledCursor(shortcuts, record, timestamp) {
   const shortcut = shortcuts.find((item) => item.id === record.id);
   if (!shortcut?.schedule
     || (record.shortcutCreatedAt != null && shortcut.createdAt !== record.shortcutCreatedAt)
-    || (record.shortcutUpdatedAt != null && shortcut.updatedAt !== record.shortcutUpdatedAt)) return false;
+    || (shortcut.updatedAt ?? null) !== (record.shortcutUpdatedAt ?? null)) return false;
   const lastRun = Number.isFinite(shortcut.schedule.lastRunTimestamp) ? shortcut.schedule.lastRunTimestamp : -Infinity;
   if (timestamp > lastRun) shortcut.schedule.lastRunTimestamp = timestamp;
   if (shortcut.schedule.type === 'once') shortcut.schedule.enabled = false;

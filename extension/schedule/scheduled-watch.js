@@ -84,9 +84,11 @@ export async function readWatchedSnapshot({
     return removeCreatedTabPromise;
   };
   const work = (async () => {
-    const expectedHost = new URL(url).host;
-    const checkHost = (host) => {
-      if (host !== expectedHost) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${host})로 이동했습니다.`), { watchReason: 'redirect' });
+    const expectedUrl = new URL(url);
+    const checkOrigin = (actualUrl) => {
+      if (actualUrl.origin !== expectedUrl.origin || actualUrl.protocol !== expectedUrl.protocol) {
+        throw Object.assign(new Error('감시 페이지가 등록한 사이트와 다른 주소로 이동했습니다.'), { watchReason: 'redirect' });
+      }
     };
     createdTab = createTab ? await createTab(url) : await tabs.create({ url, active: false });
     if (controller.signal.aborted) {
@@ -101,7 +103,7 @@ export async function readWatchedSnapshot({
       throw error;
     }
     if (controller.signal.aborted) throw watchTimeoutError();
-    checkHost(new URL(loaded.url).host);
+    checkOrigin(new URL(loaded.url));
     let snapshot;
     try {
       snapshot = await readText(createdTab.id, selector, { signal: controller.signal });
@@ -117,7 +119,7 @@ export async function readWatchedSnapshot({
     } catch {
       throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
     }
-    checkHost(snapshotUrl.host);
+    checkOrigin(snapshotUrl);
     const { text } = snapshot;
     if (selector && text === null) throw Object.assign(new Error('감시 영역 선택자와 맞는 요소가 없습니다.'), { watchReason: 'selector' });
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
