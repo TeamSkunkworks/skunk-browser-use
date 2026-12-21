@@ -5,7 +5,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
-import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
+import { CliSession, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
+import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
@@ -49,6 +50,46 @@ test('the unset default keeps agy; explicit settings override the bridge default
   assert.equal(resolveAgentBackend('', { AGENT_BACKEND: 'grok' }), 'grok');
   assert.equal(resolveAgentBackend('agy', { AGENT_BACKEND: 'grok' }), 'agy');
   assert.throws(() => resolveAgentBackend('constructor'), /Agent backend/);
+});
+
+test('invalidating agent status discards the queued refresh from the old entry', async (t) => {
+  invalidateAgentStatus('codex');
+  t.after(() => invalidateAgentStatus('codex'));
+  const initialProbe = Promise.withResolvers();
+  const replacementProbe = Promise.withResolvers();
+  const probes = [initialProbe.promise, replacementProbe.promise];
+  const check = t.mock.method(codexBackend, 'checkStatus', () => probes.shift() ?? { reason: 'unexpected probe' });
+
+  const initial = getAgentStatus('codex');
+  const queued = getAgentStatus('codex', { force: true });
+  invalidateAgentStatus('codex');
+  const replacement = getAgentStatus('codex');
+
+  initialProbe.resolve({ loggedIn: false });
+  await initial;
+  replacementProbe.resolve({ loggedIn: true });
+  await queued;
+  assert.equal((await replacement).loggedIn, true);
+  assert.equal((await getAgentStatus('codex')).loggedIn, true);
+  assert.equal(check.mock.callCount(), 2);
+});
+
+test('a status caller between probe completion and queued refresh gets the refreshed result', async (t) => {
+  invalidateAgentStatus('codex');
+  t.after(() => invalidateAgentStatus('codex'));
+  const initialProbe = Promise.withResolvers();
+  t.mock.method(codexBackend, 'checkStatus', ({ force }) => force ? { loggedIn: true } : initialProbe.promise);
+
+  const initial = getAgentStatus('codex');
+  const queued = getAgentStatus('codex', { force: true });
+  initialProbe.resolve({ loggedIn: false });
+  await Promise.resolve();
+  await Promise.resolve();
+  const overlapping = getAgentStatus('codex');
+
+  assert.equal((await initial).loggedIn, false);
+  assert.equal((await queued).loggedIn, true);
+  assert.equal((await overlapping).loggedIn, true);
 });
 
 test('an explicit executable receives multiline UTF-8 prompts over stdin and returns stream lines', { timeout: 5000 }, async () => {

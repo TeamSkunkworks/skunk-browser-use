@@ -34,10 +34,14 @@ export async function getAgentStatus(backend, { force = false } = {}) {
   }
   if (backend === 'agy') return { ...(await getAgyStatus({ force })), backend, supportsImages: true };
   const cached = statusCache.get(backend);
+  if (cached?.refresh) return cached.refresh;
   if (cached?.pending) {
-    if (cached.refresh) return cached.refresh;
     if (!force) return cached.promise;
-    const refresh = () => getAgentStatus(backend, { force: true });
+    const refresh = () => {
+      if (statusCache.get(backend) !== cached) return cached.promise;
+      cached.refresh = undefined;
+      return getAgentStatus(backend, { force: true });
+    };
     cached.refresh = cached.promise.then(refresh, refresh);
     return cached.refresh;
   }
