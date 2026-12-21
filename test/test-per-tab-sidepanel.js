@@ -547,6 +547,67 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   assert.strictEqual(runs, 1);
 });
 
+test('a resent refusal makes a once schedule dispatch again in the same worker', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 6, 9) });
+  chromeMock.runtime.getContexts = async () => [{ contextType: 'SIDE_PANEL' }];
+  const storage = chromeMock.storage.local;
+  const set = storage.set.bind(storage);
+  let refusalStorageUnavailable = true;
+  storage.set = async (values) => {
+    if (refusalStorageUnavailable && values.scheduledRunRecords?.some(({ status }) => status === 'refused')) {
+      throw new Error('storage unavailable');
+    }
+    await set(values);
+  };
+
+  const scheduler = new SchedulerManager();
+  await scheduler.saveShortcut({
+    id: 'once-retry', command: '/once-retry', prompt: 'retry',
+    schedule: { enabled: true, type: 'once', date: '2026-11-06', time: '09:00' },
+  }, new Date(2026, 10, 6, 8));
+  await import(`${BACKGROUND_URL}?once-refusal-retry`);
+  const port = createPort('agy-sidepanel-101');
+  let refusal;
+  port.postMessage = (message) => {
+    port.posted.push(message);
+    if (message.type !== 'TRIGGER_SCHEDULED_RUN') return;
+    const { id: shortcutId, occurrenceTimestamp, attempts } = message.shortcut;
+    const occurrence = { shortcutId, occurrenceTimestamp, attempts };
+    if (attempts === 1) {
+      refusal = { type: 'SCHEDULED_RUN_RESPONSE', ...occurrence, accepted: false };
+      void port.onMessage.dispatch({ type: 'SCHEDULED_RUN_ACTIVE', ...occurrence });
+      void port.onMessage.dispatch(refusal);
+    } else {
+      void port.onMessage.dispatch({ type: 'SCHEDULED_RUN_RESPONSE', ...occurrence, accepted: true });
+    }
+  };
+  const triggers = () => port.posted.filter(({ type }) => type === 'TRIGGER_SCHEDULED_RUN');
+  const check = () => new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await chromeMock.runtime.onConnect.dispatch(port);
+  await port.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.equal(triggers().length, 1);
+  assert.equal(port.posted.at(-1).type, 'SCHEDULED_RUN_REFUSAL_FAILED');
+
+  await check();
+  assert.equal(triggers().length, 1);
+
+  refusalStorageUnavailable = false;
+  await port.onMessage.dispatch(refusal);
+  await new Promise(setImmediate);
+  assert.equal(port.posted.at(-1).type, 'SCHEDULED_RUN_REFUSAL_ACK');
+  await port.onMessage.dispatch({ ...refusal, type: 'SCHEDULED_RUN_SETTLED' });
+  await check();
+  await check();
+
+  assert.deepStrictEqual(triggers().map(({ shortcut }) => shortcut.attempts), [1, 2]);
+  assert.equal((await scheduler.getScheduledRunRecords())[0].status, 'accepted');
+});
+
 for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence']) {
   test(`background handles a dispatch timeout with panel inventory: ${resolution}`, async (t) => {
     const previous = globalThis.chrome;

@@ -570,10 +570,15 @@ test('recording failure retains the pending reservation to prevent duplicate run
         throw new Error('quota exceeded');
       },
     });
-    dispatcher.addPanel(panel((_message, reply) => reply({ accepted: true })));
+    let sends = 0;
+    dispatcher.addPanel(panel((_message, reply) => {
+      sends += 1;
+      reply({ accepted: true });
+    }));
     const item = { id: 'fail-record', prompt: 'run' };
     await assert.rejects(async () => dispatcher.dispatch(item), /quota exceeded/);
     assert.equal(await dispatcher.dispatch(item), false);
+    assert.equal(sends, 1);
     assert.equal(warnings.some((msg) => msg.includes('quota exceeded')), true);
   } finally {
     console.warn = originalWarn;
