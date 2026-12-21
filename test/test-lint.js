@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -8,21 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MAX_ESLINT_SUPPRESSIONS = 16;
 
-test('eslint-suppressions.json has no no-unused-vars entries and stays within cap', () => {
-  const suppressions = JSON.parse(readFileSync(path.join(root, 'eslint-suppressions.json'), 'utf8'));
-  let total = 0;
-  for (const [file, rules] of Object.entries(suppressions)) {
-    assert.equal(rules['no-unused-vars'], undefined, `${file} must not suppress no-unused-vars`);
-    for (const entry of Object.values(rules)) {
-      total += entry.count || 0;
-    }
-  }
-  assert.ok(total <= MAX_ESLINT_SUPPRESSIONS, `eslint-suppressions.json total (${total}) exceeds cap (${MAX_ESLINT_SUPPRESSIONS})`);
-});
-
-test('lint rejects unimported files with syntax errors or unused bindings and prunes stale suppressions', () => {
+test('npm run lint checks unimported files and the config using their runtime environments', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'lint-regression-'));
   try {
     copyFileSync(path.join(root, 'package.json'), path.join(directory, 'package.json'));
@@ -37,7 +24,12 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
     const syntaxErrorFile = path.join(directory, 'scripts', 'syntax-error.js');
     const unusedBindingFile = path.join(directory, 'scripts', 'unused-binding.js');
     const undefinedFile = path.join(directory, 'extension', 'undefined.js');
-    writeFileSync(undefinedFile, 'missingFn(window.location, chrome.runtime);\n');
+    writeFileSync(undefinedFile, 'console.log(window.location, chrome.runtime, Buffer, process);\n');
+    writeFileSync(path.join(directory, 'extension', 'bare.js'), "import 'fs';\n");
+    writeFileSync(path.join(directory, 'bridge', 'window-typos.js'), 'console.log(process.pid, name, status, event, origin, location);\n');
+    writeFileSync(path.join(directory, 'scripts', 'window-typo.js'), 'console.log(location);\n');
+    writeFileSync(path.join(directory, 'scripts', 'duplicate.js'), 'console.log({ key: 1, key: 2 });\n');
+    writeFileSync(path.join(directory, 'eslint.config.js'), '\nexport const regressionProbe = () => missingConfigBinding;\n', { flag: 'a' });
     writeFileSync(syntaxErrorFile, 'const broken = ;\n');
     writeFileSync(unusedBindingFile, 'const unusedRegressionBinding = 1;\n');
 
@@ -46,29 +38,15 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
     assert.match(result.stdout, /syntax-error\.js[\s\S]*Parsing error/);
     assert.match(result.stdout, /unused-binding\.js[\s\S]*unusedRegressionBinding.*no-unused-vars/);
 
-    assert.match(result.stdout, /undefined\.js[\s\S]*missingFn.*no-undef/);
-    assert.doesNotMatch(result.stdout, /'window' is not defined|'chrome' is not defined/);
-    unlinkSync(undefinedFile);
-    unlinkSync(syntaxErrorFile);
-    const suppressionsPath = path.join(directory, 'eslint-suppressions.json');
-    writeFileSync(suppressionsPath, JSON.stringify({
-      'scripts/unused-binding.js': {
-        'no-unused-vars': { count: 2 },
-      },
-    }, null, 2));
-
-    const pruneResult = spawnSync('npx eslint --prune-suppressions bridge extension scripts test', {
-      cwd: directory,
-      encoding: 'utf8',
-      shell: true,
-    });
-    assert.equal(pruneResult.status, 0, pruneResult.stderr);
-    const pruned = JSON.parse(readFileSync(suppressionsPath, 'utf8'));
-    assert.deepEqual(pruned, {
-      'scripts/unused-binding.js': {
-        'no-unused-vars': { count: 1 },
-      },
-    });
+    assert.match(result.stdout, /bare\.js[^\n]*\n[^\n]*no-restricted-imports/);
+    assert.match(result.stdout, /duplicate\.js[^\n]*\n[^\n]*no-dupe-keys/);
+    assert.match(result.stdout, /eslint\.config\.js[^\n]*\n[^\n]*missingConfigBinding.*no-undef/);
+    assert.match(result.stdout, /window-typo\.js[^\n]*\n[^\n]*'location' is not defined/);
+    const extensionErrors = result.stdout.match(/undefined\.js[^\n]*\r?\n((?:[ \t]+[^\r\n]+\r?\n)+)/)?.[1];
+    const bridgeErrors = result.stdout.match(/window-typos\.js[^\n]*\r?\n((?:[ \t]+[^\r\n]+\r?\n)+)/)?.[1];
+    const undefinedNames = (errors = '') => [...errors.matchAll(/'([^']+)' is not defined/g)].map(([, name]) => name);
+    assert.deepEqual(undefinedNames(extensionErrors), ['Buffer', 'process']);
+    assert.deepEqual(undefinedNames(bridgeErrors), ['name', 'status', 'event', 'origin', 'location']);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -83,6 +61,12 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['extension/shared/module.js', "import '../../bridge/server.js';", 'no-restricted-imports'],
     ['extension/module.js', "import 'node:fs';", 'no-restricted-imports'],
     ['extension/shared/module.js', "import 'node:fs';", 'no-restricted-imports'],
+    ['extension/module.js', "import 'crypto';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "export * from 'ws';", 'no-restricted-imports'],
+    ['extension/shared/module.js', "await import('/absolute.js');", 'no-restricted-syntax'],
+    ['extension/module.js', "await import('.hidden');", 'no-restricted-syntax'],
+    ['extension/ui/module.js', 'await import(`ws`);', 'no-restricted-syntax'],
+    ['extension/build-identity.js', "await import('fs');", 'no-restricted-syntax'],
     ['extension/agent/module.js', "await import('../../bridge/server.js');", 'no-restricted-syntax'],
     ['extension/module.js', 'await import(`node:fs`);', 'no-restricted-syntax'],
     ['extension/build-identity.js', "import 'node:fs';", 'no-restricted-imports'],

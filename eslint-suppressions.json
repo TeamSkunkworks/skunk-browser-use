@@ -1,7 +1,0 @@
-{
-  "extension/agent/snapshot/dom-snapshot.js": {
-    "no-undef": {
-      "count": 16
-    }
-  }
-}

@@ -3,10 +3,10 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { parse } from 'espree';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCANNED_DIRS = ['bridge', 'extension'];
-const COMMENT_LINE = /^\s*(\/\/|\/\*|\*)/;
 
 function listJsFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -16,23 +16,30 @@ function listJsFiles(dir) {
   });
 }
 
-function findExplanatoryComments(file) {
-  return fs.readFileSync(file, 'utf8')
-    .split(/\r?\n/)
-    .map((text, index) => ({ line: index + 1, text }))
-    .filter(({ text }) => COMMENT_LINE.test(text) && !text.includes('TODO'))
-    .map(({ line, text }) => `${path.relative(ROOT, file)}:${line}: ${text.trim()}`);
+function findExplanatoryComments(source) {
+  const { comments } = parse(source, { ecmaVersion: 'latest', sourceType: 'module', comment: true, loc: true });
+  return comments.filter(({ type, value }) => type !== 'Hashbang' && !/^\s*\*?\s*TODO\b/.test(value));
 }
 
-function testNoExplanatoryComments() {
-  console.log('\n[TEST] production code has no explanatory comments...');
-  const violations = SCANNED_DIRS
-    .flatMap((dir) => listJsFiles(path.join(ROOT, dir)))
-    .flatMap(findExplanatoryComments);
-  assert.deepStrictEqual(violations, [], `AGENTS.md forbids explanatory comments (TODO only):\n${violations.join('\n')}`);
-  console.log('  OK no comment-only lines in bridge/ or extension/ except TODO');
-}
+test('comment policy finds inline comments without mistaking JavaScript literals for comments', () => {
+  const source = [
+    '#!/usr/bin/env node',
+    'const url = "https://example.com"; // inline line comment',
+    'const pattern = /https?:\\/\\//; /* inline block comment */',
+    '// standalone comment',
+    'const template = `// literal ${1 /* inside substitution */}`;',
+    'const pending = 0; // TODO: replace this',
+  ].join('\n');
+  assert.deepEqual(
+    findExplanatoryComments(source).map(({ loc }) => loc.start.line),
+    [2, 3, 4, 5],
+  );
+});
 
 test('production code has no explanatory comments', () => {
-  testNoExplanatoryComments();
+  const violations = SCANNED_DIRS
+    .flatMap((dir) => listJsFiles(path.join(ROOT, dir)))
+    .flatMap((file) => findExplanatoryComments(fs.readFileSync(file, 'utf8'))
+      .map(({ loc, value }) => `${path.relative(ROOT, file)}:${loc.start.line}: ${value.trim()}`));
+  assert.deepStrictEqual(violations, [], `AGENTS.md forbids explanatory comments (TODO only):\n${violations.join('\n')}`);
 });

@@ -678,10 +678,6 @@ export function getFrameContextScript() {
 
 export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], customRoleSource = 'new WeakMap()', frameContext = null, storedSecretValues = [] } = {}) {
   return `(function () {
-  const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
-  const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
-  const REF_BASES = ${JSON.stringify(refBases)};
-  const FRAME_CONTEXT = ${JSON.stringify(frameContext)};
   const createAncestorClipping = ${createAncestorClipping.toString()};
   ${labelHelpersSource(storedSecretValues)}
   const createInteractionScope = ${createInteractionScope.toString()};
@@ -693,16 +689,14 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
-  const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
   ${customRolePagePrelude()}
-  const customElementRoles = ${customRoleSource};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
   const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
   const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
   const COLLAPSED_ELEMENTS_NOTE = ${JSON.stringify(COLLAPSED_ELEMENTS_NOTE)};
-  return (${function inPageSnapshot() {
+  return (${function inPageSnapshot({ STABLE_REFS, REF_BASE, REF_BASES, FRAME_CONTEXT, interactiveQuery, customElementRoles }) {
     function viewportSize() {
       return FRAME_CONTEXT?.viewport || { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
     }
@@ -1462,6 +1456,13 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       pdfViewer: document.contentType === 'application/pdf',
       timestamp: Date.now(),
     };
-  }})();
+  }})({
+    STABLE_REFS: ${stableRefs ? 'true' : 'false'},
+    REF_BASE: ${Math.max(0, Math.floor(Number(refBase)) || 0)},
+    REF_BASES: ${JSON.stringify(refBases)},
+    FRAME_CONTEXT: ${JSON.stringify(frameContext)},
+    interactiveQuery: ${JSON.stringify(INTERACTIVE_QUERY)},
+    customElementRoles: (${customRoleSource}),
+  });
 })()`;
 }

@@ -40,7 +40,7 @@ jobs:
           merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           while IFS= read -r -d '' file; do
             case "$file" in
-              bridge/*|extension/*|scripts/*|test/*|eslint.config.js|eslint-suppressions.json|package.json|package-lock.json|.github/workflows/ci.yml)
+              bridge/*|extension/*|scripts/*|test/*|eslint.config.js|package.json|package-lock.json|.github/workflows/ci.yml)
                 code=true
                 ;;
               *)
@@ -139,13 +139,12 @@ jobs:
         continue-on-error: true
         run: npm audit
 
-      - name: Lint JavaScript and verify suppressions
+      - name: Lint JavaScript
         env:
           REPO_ID: ${{ github.repository_id }}
         run: |
           mkdir -p "$HOME/.cache"
-          npm run lint -- --prune-suppressions --cache --cache-location "$HOME/.cache/eslint-${REPO_ID}" --cache-strategy content
-          git diff --exit-code eslint-suppressions.json
+          npm run lint -- --cache --cache-location "$HOME/.cache/eslint-${REPO_ID}" --cache-strategy content
 
       - name: Verify lint and coverage reporting
         run: node --test test/test-lint.js test/test-coverage-report.js

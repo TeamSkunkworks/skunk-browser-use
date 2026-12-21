@@ -14,7 +14,7 @@
 - 본문에 해결하는 이슈를 연결합니다. 예: `Closes #<이슈번호>`
 - 관련 라벨(`bug`, `enhancement`, `documentation` 등)을 지정합니다.
 - 변경 범위에 맞는 검사를 실행합니다.
-  - `npm run lint` (기존 미사용 바인딩은 `eslint-suppressions.json`에 기록되어 있으며 새 문제는 수정하고, 기존 미사용 바인딩을 정리한 경우 `npx eslint --prune-suppressions bridge extension scripts test`로 기준선을 갱신합니다)
+  - `npm run lint`
   - `npm test`
   - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
   - 마크다운만 바꾼 경우 `node scripts/check-docs.js`

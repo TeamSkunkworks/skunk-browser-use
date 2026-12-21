@@ -1,3 +1,4 @@
+import js from '@eslint/js';
 import globals from 'globals';
 import security from 'eslint-plugin-security';
 import { BRIDGE_SHARED_SOURCES } from './extension/build-constants.js';
@@ -9,9 +10,9 @@ const extensionBridge = {
   regex: `${relative}bridge(?:/|$)`,
   message: 'Chrome MV3 extensions cannot import files from bridge/.',
 };
-const extensionNode = {
-  regex: '^node:',
-  message: 'Chrome MV3 extensions cannot import Node.js built-ins.',
+const extensionNonRelative = {
+  regex: String.raw`^(?!\.\.?/)`,
+  message: 'Chrome MV3 extensions must use relative imports.',
 };
 const extensionEntrypoints = {
   regex: `${parentRelative}(?:background|sidepanel)\\.js$`,
@@ -49,16 +50,19 @@ function restrictImports(...patterns) {
 
 export default [
   {
-    files: ['bridge/**/*.js', 'extension/**/*.js', 'scripts/**/*.js', 'test/**/*.js'],
-    languageOptions: {
-      globals: { ...globals.browser, ...globals.node, chrome: 'readonly' },
-    },
+    files: ['eslint.config.js', 'bridge/**/*.js', 'extension/**/*.js', 'scripts/**/*.js', 'test/**/*.js'],
     plugins: {
       security,
     },
     rules: {
-      'no-unused-vars': 'error',
-      'no-undef': 'error',
+      ...js.configs.recommended.rules,
+      'no-empty': ['error', { allowEmptyCatch: true }],
+      'no-control-regex': 'off',
+      'no-extra-boolean-cast': 'off',
+      'no-regex-spaces': 'off',
+      'no-useless-assignment': 'off',
+      'no-useless-escape': 'off',
+      'preserve-caught-error': 'off',
       'security/detect-bidi-characters': 'error',
       'security/detect-buffer-noassert': 'error',
       'security/detect-child-process': 'error',
@@ -77,35 +81,41 @@ export default [
     },
   },
   {
+    files: ['eslint.config.js', 'bridge/**/*.js', 'scripts/**/*.js'],
+    languageOptions: { globals: globals.node },
+  },
+  {
     files: ['test/**/*.js'],
+    languageOptions: { globals: { ...globals.browser, ...globals.node, chrome: 'readonly' } },
     rules: {
       'security/detect-eval-with-expression': 'off',
     },
   },
   {
     files: ['extension/**/*.js'],
-    rules: restrictImports(extensionBridge, extensionNode),
+    languageOptions: { globals: { ...globals.browser, chrome: 'readonly' } },
+    rules: restrictImports(extensionBridge, extensionNonRelative),
   },
   {
     files: ['extension/build-identity.js'],
     rules: {
       'no-restricted-syntax': restrictDynamicImports(extensionBridge, {
-        ...extensionNode,
-        regex: '^node:(?!(?:crypto|fs|path|url)$)',
+        ...extensionNonRelative,
+        regex: String.raw`^(?!\.\.?/|node:(?:crypto|fs|path|url)$)`,
       }),
     },
   },
   {
     files: ['extension/{connection,history,locales,mcp,schedule,settings,ui}/**/*.js'],
-    rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints),
+    rules: restrictImports(extensionBridge, extensionNonRelative, extensionEntrypoints),
   },
   {
     files: ['extension/agent/**/*.js'],
-    rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints, agentLayer),
+    rules: restrictImports(extensionBridge, extensionNonRelative, extensionEntrypoints, agentLayer),
   },
   {
     files: ['extension/shared/**/*.js'],
-    rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints, sharedLayer),
+    rules: restrictImports(extensionBridge, extensionNonRelative, extensionEntrypoints, sharedLayer),
   },
   {
     files: ['bridge/**/*.js'],

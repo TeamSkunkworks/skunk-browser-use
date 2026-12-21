@@ -2745,7 +2745,7 @@ export class AgentLoop {
         this.buildActionQuery(snapshot, logs, repeatNote, {
           attachments: this.pendingAttachments.length > 0 ? this.pendingAttachments : undefined,
           lastResults: this.lastResults,
-          screenshot: undefined, // Reserve the model's per-run screen frames for action turns.
+          screenshot: undefined,
           userNote: normalizeUserNote(this.secretVault.redact(this.pendingUserNote)),
           planOnly: true,
         }),

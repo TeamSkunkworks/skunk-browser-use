@@ -966,7 +966,7 @@ export class AgySession extends AgentSession {
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', schema, // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
+      '--json-schema', schema,
       '--disable-slash-commands',
       '--effort', effort,
       '--agent', BRIDGE_AGENT_NAME,
