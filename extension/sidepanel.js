@@ -39,7 +39,7 @@ import { USER_IMAGE_MAX_COUNT } from './settings/user-images.js';
 import { prepareUserImage } from './settings/user-image-input.js';
 import { modelScreenAllowed } from './agent/media/screen-capture.js';
 import { createMcpRunController } from './mcp/mcp-panel.js';
-import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './settings/user-instructions.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun } from './settings/user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport } from './settings/settings-transfer.js';
 import { createSettingsTransferUi } from './settings/settings-transfer-ui.js';
 import { createSidepanelMcp, getFocusedMcpTabId } from './mcp/sidepanel-mcp.js';
@@ -113,6 +113,10 @@ const composerScopeChip = document.getElementById('composerScopeChip');
 const btnPause = document.getElementById('btnPause');
 const btnResume = document.getElementById('btnResume');
 const btnSend = document.getElementById('btnSend');
+const btnSteer = document.getElementById('btnSteer');
+const submitQueuePanel = document.getElementById('submitQueuePanel');
+const submitQueueStatus = document.getElementById('submitQueueStatus');
+const submitQueueList = document.getElementById('submitQueueList');
 const btnStop = document.getElementById('btnStop');
 
 const settingsDrawer = document.getElementById('settingsDrawer');
@@ -585,6 +589,10 @@ function maybePrepareSession() {
 let agentState = { installed: false, loggedIn: false };
 let agentCheckPending = null;
 let activeSubmit = null;
+const submitQueue = [];
+let queueHeld = false;
+let queueEdit = null;
+let steering = false;
 let promptRevision = 0;
 let currentTurnElements = null;
 let pendingImages = [];
@@ -833,7 +841,7 @@ function setConnectionState(state) {
   const config = states[state] || states.error;
   globalStatusDot.className = `status-dot ${config.dot}`;
   globalStatusDot.title = config.title;
-  btnSend.disabled = state !== 'ready';
+  renderSubmitControls();
   if (state === 'token' && advancedConnection) advancedConnection.open = true;
 
   const banner = config.banner;
@@ -893,7 +901,9 @@ let sendKey = 'enter';
 
 function renderSendKeyHints() {
   const shortcut = sendKey === 'mod-enter' ? modifiedEnterLabel : 'Enter';
-  btnSend.title = t('composer.sendTitle', { shortcut });
+  const busy = submitBusy();
+  btnSend.title = t(busy ? (currentAgentLoop?.isPaused ? 'queue.send' : 'queue.sendTitle') : 'composer.sendTitle', { shortcut });
+  btnSend.setAttribute('aria-label', t(busy ? 'queue.send' : 'composer.send'));
   btnResume.title = t('composer.resumeTitle', { shortcut });
 }
 
@@ -1655,8 +1665,6 @@ async function validateSubmitPrerequisites(goal, options, request) {
 }
 
 function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}) {
-  btnSend.classList.toggle('hidden', running);
-  btnStop.classList.toggle('hidden', !running);
   const showPause = running && !isScheduled && pauseState !== 'paused';
   const showResume = running && !isScheduled && pauseState === 'paused';
   if (btnPause) {
@@ -1677,6 +1685,7 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
   if (pauseState === 'paused' && runningUiState.pauseState !== 'paused') pausedDraftSnapshot = promptInput.value;
   else if (pauseState !== 'paused') pausedDraftSnapshot = null;
   runningUiState = { running, isScheduled, pauseState };
+  renderSubmitControls();
   renderPromptPlaceholder();
   historyView.syncRetryState();
 }
@@ -1902,6 +1911,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       } : options.onExecutionStarted,
     });
     request.preparedScheduledTabId = null;
+    renderSubmitControls();
     if (loop.runId) {
       runsById.set(loop.runId, loop);
       if (runsById.size > 32) {
@@ -1946,6 +1956,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(mcp ? { ...reply, agent: options.agent } : reply);
+    request.completedNormally = reply.ok === true && !submitStopped(request, options);
     return result.executionStarted;
   } catch (err) {
     captureCompletion();
@@ -1963,9 +1974,9 @@ async function executeAgentTurn(goal, turn, options, request) {
     runActive = false;
     if (!separateRun) preparedStandby = false;
     if (bridgeSettingsDeferred) applyBridgeSettings({});
+    if (!submitQueue.length) releaseSubmit(request);
     if (activeBatch) setRunningUI(true);
     else setRunningUI(false);
-    releaseSubmit(request);
     turn.card.classList.remove('is-paused');
     showExtractSaveTool(turn, loop);
     finishTurn(turn);
@@ -2114,6 +2125,7 @@ function releaseSubmit(request) {
   if (activeSubmit !== request) return;
   if (request.ownsGate) submitGate.leave();
   activeSubmit = null;
+  renderSubmitControls();
 }
 
 function submitStopped(request, options) {
@@ -2126,6 +2138,209 @@ function ensureSubmitNotStopped(request, options) {
   }
 }
 
+function submitBusy() {
+  return Boolean(activeSubmit || runActive || activeBatch || currentAgentLoop?.isRunning);
+}
+
+function canSteer() {
+  const loop = currentAgentLoop;
+  return Boolean(loop?.isRunning && !loop.isStopped && !loop.isPaused && !loop.pauseRequested
+    && !loop.isScheduled && !activeBatch && !activeSubmit?.mcp && !activeSubmit?.cancelled);
+}
+
+function renderSubmitControls() {
+  const busy = submitBusy();
+  renderSendKeyHints();
+  btnSend.disabled = !busy && currentConnectionState !== 'ready';
+  btnStop.classList.toggle('hidden', !busy);
+  btnSteer.classList.toggle('hidden', !canSteer());
+  renderSubmitQueue();
+}
+
+function removeQueuedSubmit(entry) {
+  const index = submitQueue.indexOf(entry);
+  if (index < 0) return;
+  submitQueue.splice(index, 1);
+  if (queueEdit?.entry === entry) queueEdit = null;
+  if (!submitQueue.length) queueHeld = false;
+}
+
+function renderSubmitQueue() {
+  const focused = document.activeElement;
+  const restoreEditor = focused?.tagName === 'TEXTAREA' && submitQueuePanel.contains(focused);
+  let queuedEditor;
+  submitQueuePanel.classList.toggle('hidden', !submitQueue.length);
+  submitQueueStatus.textContent = submitQueue.length
+    ? t(queueHeld ? 'queue.held' : 'queue.count', { count: submitQueue.length }) : '';
+  const rows = submitQueue.map((entry, index) => {
+    const row = document.createElement('li');
+    const addAction = (key, action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-secondary btn-sm';
+      button.textContent = t(key);
+      button.setAttribute('aria-label', t('queue.itemAction', { action: t(key), index: index + 1 }));
+      button.onclick = action;
+      row.append(button);
+      return button;
+    };
+    if (queueEdit?.entry === entry) {
+      const editor = document.createElement('textarea');
+      editor.className = 'field';
+      editor.rows = 2;
+      editor.value = queueEdit.text;
+      queuedEditor = editor;
+      editor.setAttribute('aria-label', t('queue.itemAction', { action: t('queue.edit'), index: index + 1 }));
+      editor.oninput = () => {
+        queueEdit.text = editor.value;
+        save.disabled = !editor.value.trim();
+      };
+      row.append(editor);
+      const save = addAction('queue.save', () => {
+        if (!editor.value.trim()) return;
+        entry.draft = { ...entry.draft, prompt: editor.value.trim(), retry: null, shortcut: null };
+        queueEdit = null;
+        renderSubmitQueue();
+        promptInput.focus();
+      });
+      save.disabled = !editor.value.trim();
+      addAction('queue.cancelEdit', () => {
+        queueEdit = null;
+        renderSubmitQueue();
+        promptInput.focus();
+      });
+      return row;
+    }
+    const text = document.createElement('p');
+    text.textContent = secretVault.redact(entry.draft.prompt);
+    if (entry.draft.images.length) text.textContent += ` · ${t('queue.images', { count: entry.draft.images.length })}`;
+    row.append(text);
+    if (entry.starting) return row;
+    addAction('queue.edit', () => {
+      queueEdit = { entry, text: entry.draft.prompt };
+      renderSubmitQueue();
+      submitQueueList.querySelector('textarea')?.focus();
+    });
+    addAction('queue.delete', () => {
+      removeQueuedSubmit(entry);
+      renderSubmitQueue();
+      promptInput.focus();
+    });
+    if (canSteer() && !entry.draft.images.length) {
+      addAction('queue.steer', async () => {
+        const draft = entry.draft;
+        if (await steerCurrentExecution(draft.prompt) && entry.draft === draft) {
+          removeQueuedSubmit(entry);
+          renderSubmitQueue();
+          promptInput.focus();
+        }
+      });
+    }
+    if (!submitBusy() && index === 0) {
+      addAction('queue.run', () => {
+        promptInput.focus();
+        void runQueuedSubmit(true);
+      }).disabled = currentConnectionState !== 'ready';
+    }
+    return row;
+  });
+  submitQueueList.replaceChildren(...rows);
+  if (restoreEditor && queuedEditor) {
+    queuedEditor.focus({ preventScroll: true });
+    queuedEditor.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+  }
+}
+
+async function runQueuedSubmit(manual = false) {
+  const entry = submitQueue[0];
+  if (!entry || submitBusy() || (!manual && queueHeld)) return;
+  if (queueEdit?.entry === entry || currentConnectionState !== 'ready') {
+    queueHeld = true;
+    renderSubmitQueue();
+    return;
+  }
+  queueHeld = false;
+  setAttachmentHint('');
+  const initialHint = attachmentHint.textContent;
+  entry.starting = true;
+  entry.cancelled = false;
+  let started;
+  try {
+    started = await handleUserSubmit(entry.draft.prompt, { queueEntry: entry, silentRefusal: true });
+  } catch {
+    started = false;
+  } finally {
+    entry.starting = false;
+    renderSubmitQueue();
+    if (!started && submitQueue.includes(entry) && !entry.cancelled && attachmentHint.textContent === initialHint) {
+      setAttachmentHint(t('queue.startFailed'));
+    }
+  }
+}
+
+function composerDraft() {
+  return {
+    prompt: promptInput.value,
+    revision: promptRevision,
+    images: pendingImages,
+    retry: composerRetry,
+    shortcut: composerShortcut,
+    hosts: allowedHostsInput?.value ?? '',
+  };
+}
+
+function enqueueSubmit({ prompt, revision = 0, images = [], retry = null, shortcut = null, hosts = '' }) {
+  const targetTabId = selectedTargetTabId ?? boundTabId;
+  submitQueue.push({
+    draft: { prompt, revision, images, retry, shortcut, hosts },
+    targetTabId,
+    activeTab: targetTabId ? null : chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null),
+  });
+  renderSubmitQueue();
+}
+
+function clearQueuedComposerDraft() {
+  promptInput.value = '';
+  promptRevision += 1;
+  composerShortcut = null;
+  clearComposerRetry();
+  clearPendingImages();
+  if (allowedHostsInput && !allowedHostsInput.disabled) allowedHostsInput.value = '';
+  resizePromptInput();
+  hideSlashPopup();
+}
+
+async function steerCurrentExecution(note) {
+  const fromComposer = note === undefined;
+  const prompt = note ?? promptInput.value;
+  const revision = promptRevision;
+  const text = prompt.trim();
+  if (!text || steering || !canSteer()) return false;
+  if (fromComposer && (pendingImages.length || preparingImageCount)) {
+    setAttachmentHint(t('queue.textOnly'));
+    return false;
+  }
+  const loop = currentAgentLoop;
+  steering = true;
+  let result;
+  try {
+    result = await loop.steer(text);
+  } finally {
+    steering = false;
+  }
+  if (currentAgentLoop !== loop) return false;
+  if (result !== 'accepted') {
+    setAttachmentHint(result === 'limitExceeded'
+      ? t('queue.steerLimitExceeded', { limit: USER_NOTE_LIMIT })
+      : t('queue.steerUnavailable'));
+    return false;
+  }
+  if (fromComposer && revision === promptRevision && prompt === promptInput.value
+    && !pendingImages.length && !preparingImageCount) clearQueuedComposerDraft();
+  else setAttachmentHint('');
+  return true;
+}
+
 async function handleUserSubmit(promptText, options = {}) {
   const fromComposer = promptText === undefined;
   const rawGoal = (promptText ?? promptInput.value).trim();
@@ -2133,32 +2348,40 @@ async function handleUserSubmit(promptText, options = {}) {
     options.onRefused?.('stopped');
     return false;
   }
-  if (activeSubmit || (activeBatch && !options.batchMeta)) {
-    if (fromComposer && activeBatch) setAttachmentHint(t('refuse.busy'));
-    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
-    options.onRefused?.('busy');
-    return false;
-  }
   if (fromComposer && preparingImageCount > 0) {
     setAttachmentHint(t('attach.preparing'));
     return false;
   }
+  const entry = options.queueEntry;
+  const draft = fromComposer ? composerDraft() : entry?.draft ?? null;
+  if (fromComposer && !rawGoal) {
+    if (draft.images.length) setAttachmentHint(t('attach.needGoal'));
+    return false;
+  }
+  if (activeSubmit || runActive || currentAgentLoop?.isRunning || (activeBatch && !options.batchMeta)) {
+    if (fromComposer) {
+      if (activeSubmit?.draft?.revision === draft.revision && activeSubmit.draft.prompt === draft.prompt
+        && activeSubmit.draft.images === draft.images) return false;
+      enqueueSubmit(draft);
+      clearQueuedComposerDraft();
+      return true;
+    }
+    if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
+    options.onRefused?.('busy');
+    return false;
+  }
 
-  const draft = fromComposer ? {
-    prompt: promptInput.value,
-    revision: promptRevision,
-    images: pendingImages,
-    retry: composerRetry,
-    shortcut: composerShortcut,
-    hosts: allowedHostsInput?.value,
-  } : null;
-  const selectedTabId = !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
+  const selectedTabId = !entry && !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
     ? selectedTargetTabId : null;
-  const targetTabId = options.mcpTargetTabId ?? options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
+  const targetTabId = entry ? entry.targetTabId
+    : options.mcpTargetTabId ?? options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
   const request = {
     conversationId,
+    draft: fromComposer ? draft : null,
+    queueEntry: entry,
+    mcp: Boolean(options.mcp),
     targetTabId,
-    activeTab: !targetTabId && !options.isScheduled && !options.resumeFrom
+    activeTab: entry ? entry.activeTab : !targetTabId && !options.isScheduled && !options.resumeFrom
       ? chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null)
       : null,
     cancelled: false,
@@ -2167,11 +2390,16 @@ async function handleUserSubmit(promptText, options = {}) {
   };
   activeSubmit = request;
   try {
+    renderSubmitControls();
     return await prepareAgentSubmit(rawGoal, draft, selectedTabId, { ...options }, request);
   } finally {
-    releaseSubmit(request);
     if (request.preparedScheduledTabId !== null) {
       await chrome.tabs.remove(request.preparedScheduledTabId).catch(() => {});
+    }
+    if (activeSubmit === request) {
+      if (submitQueue.length && !options.batchMeta && !request.completedNormally) queueHeld = true;
+      releaseSubmit(request);
+      if (request.completedNormally && !request.cancelled && !options.batchMeta) void runQueuedSubmit();
     }
   }
 }
@@ -2250,9 +2478,9 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   const replayInputs = replayPath && draft ? collectReplayInputs(replayPath, shortcut?.replayInputs) : options.replayInputs || {};
   if (replayInputs === null) return false;
 
-  const consumeDraft = draft && draft.prompt === promptInput.value && draft.revision === promptRevision
+  const consumeDraft = request.draft && draft.prompt === promptInput.value && draft.revision === promptRevision
     && draft.images === pendingImages && draft.retry === composerRetry && draft.shortcut === composerShortcut
-    && draft.hosts === allowedHostsInput?.value && preparingImageCount === 0;
+    && draft.hosts === (allowedHostsInput?.value ?? '') && preparingImageCount === 0;
   if (consumeDraft) {
     composerShortcut = null;
     clearComposerRetry();
@@ -2265,6 +2493,9 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
   await options?.onStarted?.();
   if (submitStopped(request, options)) return false;
+  if (options.queueEntry) removeQueuedSubmit(options.queueEntry);
+  request.draft = null;
+  request.queueEntry = null;
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
   const executionStarted = await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
@@ -2295,19 +2526,28 @@ function stopAgentExecution(loop) {
 }
 
 function stopCurrentExecution() {
+  if (submitQueue.length) queueHeld = true;
+  if (activeSubmit) {
+    activeSubmit.cancelled = true;
+    if (activeSubmit.queueEntry) activeSubmit.queueEntry.cancelled = true;
+  }
   clearReadContinuation();
   if (activeBatch) activeBatch.cancelled = true;
-  if (mcpRuns.cancel().status !== 'not_running') return;
+  if (mcpRuns.cancel().status !== 'not_running') {
+    renderSubmitControls();
+    return;
+  }
   if (activeSubmit && !currentAgentLoop) {
-    activeSubmit.cancelled = true;
     if (runActive) setTurnStatus(currentTurnElements, t('turn.stopping'));
     else {
       releaseSubmit(activeSubmit);
       setAttachmentHint('');
     }
+    renderSubmitControls();
     return;
   }
   stopAgentExecution(currentAgentLoop);
+  renderSubmitControls();
 }
 
 function startNewChat() {
@@ -2316,6 +2556,10 @@ function startNewChat() {
     activeSubmit.cancelled = true;
     releaseSubmit(activeSubmit);
   }
+  submitQueue.length = 0;
+  queueHeld = false;
+  queueEdit = null;
+  renderSubmitControls();
   chatGeneration += 1;
   preparingImageCount = 0;
   bridgeClient.endConversation(conversationId);
@@ -3769,7 +4013,7 @@ function resetSlashPopup() {
 }
 
 async function runBatchShortcut(item, rows, options = {}) {
-  if (activeBatch || runActive || currentAgentLoop?.isRunning) return;
+  if (submitBusy()) return;
   let allowedHosts = options.allowedHosts;
   if (allowedHosts === undefined && confirmRiskyActions && allowedHostsInput) {
     try {
@@ -3881,7 +4125,8 @@ async function runBatchShortcut(item, rows, options = {}) {
             if (!started) {
               return {
                 ok: false,
-                outcome: refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
                 text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
                 threadId: null,
                 abortBatch: true,
@@ -3923,7 +4168,9 @@ async function runBatchShortcut(item, rows, options = {}) {
     chrome.tabs.onRemoved.removeListener(onBatchTabRemoved);
     if (activeBatch === batchState) {
       activeBatch = null;
+      if (submitQueue.length && (batchOutcome !== 'done' || batchState.cancelled)) queueHeld = true;
       setRunningUI(false);
+      if (batchOutcome === 'done' && !batchState.cancelled) void runQueuedSubmit();
     }
     if (batchOutcome && batchStartedAt) {
       notifyInteractiveRun({
@@ -4805,6 +5052,7 @@ function setupPromptListeners() {
   if (btnPause) btnPause.onclick = pauseCurrentExecution;
   if (btnResume) btnResume.onclick = resumeCurrentExecution;
   btnSend.onclick = () => handleUserSubmit();
+  btnSteer.onclick = () => steerCurrentExecution();
   btnStop.onclick = stopCurrentExecution;
   btnNewChat.onclick = startNewChat;
   btnOpenHistory.onclick = (event) => historyView.open({ trigger: event.currentTarget });
@@ -4816,7 +5064,11 @@ function setupPromptListeners() {
   if (composerScopeSelect) composerScopeSelect.onchange = handleScopeChange;
 
   document.querySelectorAll('.suggestion').forEach((chip) => {
-    chip.onclick = () => handleUserSubmit(chip.getAttribute('data-prompt'));
+    chip.onclick = () => {
+      const prompt = chip.getAttribute('data-prompt')?.trim();
+      if (prompt && submitBusy()) enqueueSubmit({ prompt, images: [] });
+      else if (prompt) handleUserSubmit(prompt);
+    };
   });
 
   document.addEventListener('click', (e) => {

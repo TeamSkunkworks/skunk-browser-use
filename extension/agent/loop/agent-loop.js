@@ -419,23 +419,41 @@ export class AgentLoop {
     if (this.runStartedAt) this.runStartedAt += Date.now() - pausedAt;
     if (this.isStopped || !this.isRunning) return;
     await this.refreshSecretVault();
-    const nextNote = normalizeUserNote(this.secretVault.redact(rawNote));
-    const previousNote = this.pendingUserNote ? normalizeUserNote(this.secretVault.redact(this.pendingUserNote)) : '';
-    if (nextNote) {
-      this.pendingUserNote = previousNote ? normalizeUserNote(`${previousNote}\n${nextNote}`) : nextNote;
-      this.onStepLog({
-        step: this.currentStep,
-        url: '',
-        action: 'user_note',
-        reason: nextNote,
-        badge: 'ok',
-        status: '안내 추가',
-      });
-    } else {
-      this.pendingUserNote = previousNote;
-    }
+    if (this.isStopped || !this.isRunning) return;
+    this.#appendUserNote(rawNote, false);
     this.onPauseStateChange('none');
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+  }
+
+  async steer(note) {
+    const canSteer = () => this.isRunning && !this.isStopped && !this.isScheduled && !this.isPaused && !this.pauseRequested;
+    if (!canSteer() || !String(note ?? '').trim()) return 'unavailable';
+    try {
+      await this.refreshSecretVault();
+    } catch {
+      return 'unavailable';
+    }
+    if (!canSteer()) return 'unavailable';
+    return this.#appendUserNote(note, true);
+  }
+
+  #appendUserNote(note, requireWholeNote) {
+    const text = this.secretVault.redact(String(note ?? '')).replace(/\r\n/g, '\n').trim();
+    if (!text) return 'unavailable';
+    const combined = this.pendingUserNote ? `${this.pendingUserNote}\n${text}` : text;
+    const bounded = normalizeUserNote(combined);
+    if (requireWholeNote && bounded !== combined) return 'limitExceeded';
+    this.pendingUserNote = bounded;
+    this.replayRecordingInvalid = true;
+    this.onStepLog({
+      step: this.currentStep,
+      url: '',
+      action: 'user_note',
+      reason: normalizeUserNote(text),
+      badge: 'ok',
+      status: '안내 추가',
+    });
+    return 'accepted';
   }
 
   stop(reason = '', outcome = 'stopped') {
@@ -900,7 +918,7 @@ export class AgentLoop {
     this.lastElements = backup.lastElements;
     if (lastResults !== undefined) this.lastResults = lastResults;
     if (attachments?.length) this.pendingAttachments = attachments;
-    if (userNote) this.pendingUserNote = userNote;
+    if (userNote) this.pendingUserNote = normalizeUserNote([userNote, this.pendingUserNote].filter(Boolean).join('\n'));
     this.emitMetrics();
     this.syncFinalMetrics();
   }
@@ -1585,6 +1603,8 @@ export class AgentLoop {
         if (this.needsPlanApproval) {
           const budgetReason = this.tokenBudgetReason();
           if (budgetReason) return this.stopForTokenBudget(snapshot, budgetReason);
+          discardedObservations = 0;
+          stabilizedDiscardedObservations = 0;
           const planFailure = await this.requestPlanApproval(snapshot, logs, repeat.repeatNote);
           if (this.isStopped) break;
           if (planFailure?.budgetReason) return this.stopForTokenBudget(snapshot, planFailure.budgetReason);
@@ -1751,7 +1771,7 @@ export class AgentLoop {
           }
           if (await discardObservation()) return this.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON);
           if (this.isStopped) break;
-          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: this.pendingUserNote ? undefined : currentUserNote });
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
         if (this.isStopped) break;
@@ -1768,6 +1788,12 @@ export class AgentLoop {
             this.stop();
             return { success: false, reason: failure.reason };
           }
+          continue;
+        }
+
+        if (actionType === 'done' && this.pendingUserNote) {
+          skip('user_note');
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults });
           continue;
         }
 
@@ -1848,6 +1874,12 @@ export class AgentLoop {
           const leftNotice = goalAchieved ? await this.withRunTimeLimit(() => this.tabs.openedTabsLeftNotice()) : '';
           if (this.pauseRequested) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+            continue;
+          }
+          if (this.isStopped) break;
+          if (this.pendingUserNote) {
+            skip('user_note');
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults });
             continue;
           }
           const notice = [leftNotice, this.readChunkLimitReached() && this.lastReadChunkPartial ? PARTIAL_READ_NOTICE : ''].filter(Boolean).join('\n\n');

@@ -1031,7 +1031,7 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
     await assertAccessibleConfirmationCard(page, 'stop');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true]);
     await assertConfirmationFocusReturn(page, () => page.click('.confirm-card [data-decision="approve"]'));
-    await page.waitForSelector('#btnSend', { timeout: WAIT_MS });
+    await page.waitForSelector('#btnStop', { state: 'hidden', timeout: WAIT_MS });
     assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
     await assertConfirmationNoticesCleared(page, 2);
@@ -1534,11 +1534,11 @@ run('지표 표의 토큰 상세는 갱신되어도 펼친 상태와 최신 값�
     });
   }));
 
-run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 실행한다', () => {
+run('추천 칩: 탭을 확인하는 동안 누른 요청은 대기열에 넣는다', () => {
   const received = [];
   return openSidepanel({ bridge: recordAnswer(received, '추천 요청 답변') }, async (page) => {
     await waitForReady(page);
-    const goal = await page.evaluate(async () => {
+    const { goals, queued } = await page.evaluate(async () => {
       const getTab = chrome.tabs.get;
       let releaseTab;
       let tabRequested;
@@ -1553,48 +1553,184 @@ run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 �
       try {
         chips[0].click();
         await requested;
-        chips[0].click();
         chips[1].click();
+        return {
+          goals: [chips[0], chips[1]].map((chip) => chip.getAttribute('data-prompt')),
+          queued: document.querySelector('#submitQueueList li p')?.textContent,
+        };
       } finally {
         chrome.tabs.get = getTab;
         releaseTab();
       }
-      return chips[0].getAttribute('data-prompt');
     });
-    await waitForText(page, '.turn-answer', '추천 요청 답변');
-    assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
+    assert.equal(queued, goals[1]);
+    await page.waitForFunction(() => document.querySelectorAll('.turn-answer').length === 2);
+    assert.deepStrictEqual(received.map(({ goal }) => goal), goals);
     assert.strictEqual(await page.locator('.turn-error').count(), 0);
-    assert.strictEqual(received.length, 1);
-    await page.click('#btnNewChat');
-    await page.locator('.suggestion').first().click();
-    await waitForText(page, '.turn-answer', '추천 요청 답변');
-    assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
-    assert.strictEqual(received.length, 2);
   });
 });
 
-run('에이전트 실행 중 추천 칩 제출은 진행 중 안내를 유지한다', () => {
+run('대기열: 실행 중 추천 칩과 입력을 모아 수정·삭제한 뒤 순서대로 실행한다', () => {
   const received = [];
-  let finishTurn;
-  return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
+  const first = Promise.withResolvers();
+  const secret = 'sk-queued-test-secret';
+  const storage = { secretValues: [{ name: 'apiKey', value: secret, domains: [] }] };
+  return openSidepanel({ storage, bridge: bridgeHandler((ws, msg) => {
     received.push(msg);
-    finishTurn = () => ws.send(JSON.stringify({
+    const finish = () => ws.send(JSON.stringify({
       type: 'action_result', id: msg.id, success: true,
       action: { action: 'done', message: '실행 완료' },
+      usage: { totalTokens: 1 },
     }));
+    if (received.length === 1) first.resolve(finish);
+    else finish();
   }) }, async (page) => {
     await waitForReady(page);
     await page.locator('.suggestion').first().click();
-    await page.waitForFunction(() => document.getElementById('btnSend').classList.contains('hidden'));
-    while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 10));
-    try {
-      await page.evaluate(() => document.querySelectorAll('.suggestion')[1].click());
-      await waitForText(page, '.turn-error', '이미 작업이 진행 중입니다');
-      assert.strictEqual(received.length, 1);
-    } finally {
-      finishTurn();
+    const finish = await first.promise;
+    const rows = page.locator('#submitQueueList li');
+    const nextGoal = await page.evaluate(() => {
+      const chip = document.querySelectorAll('.suggestion')[1];
+      chip.click();
+      return chip.getAttribute('data-prompt');
+    });
+    await submitGoal(page, `수정 전 요청 ${secret}`);
+    await page.fill('#promptInput', '삭제할 요청');
+    await page.click('#btnSend');
+    assert.strictEqual(await rows.count(), 3);
+    await rows.nth(2).getByRole('button', { name: '3번 요청: 삭제' }).click();
+    assert.equal(await rows.nth(1).locator('p').textContent(), '수정 전 요청 {{secret:apiKey}}');
+    await rows.nth(1).getByRole('button', { name: '2번 요청: 수정' }).click();
+    const editor = rows.nth(1).getByRole('textbox');
+    const original = await editor.inputValue();
+    assert.equal(original, `수정 전 요청 ${secret}`);
+    await editor.fill('  ');
+    assert.equal(await rows.nth(1).getByRole('button', { name: '2번 요청: 저장' }).isDisabled(), true);
+    await editor.fill(original.replace('수정 전', '수정한'));
+    await rows.nth(1).getByRole('button', { name: '2번 요청: 저장' }).click();
+    assert.equal(await rows.nth(1).locator('p').textContent(), '수정한 요청 {{secret:apiKey}}');
+    await rows.nth(1).getByRole('button', { name: '2번 요청: 수정' }).click();
+    assert.equal(await editor.inputValue(), `수정한 요청 ${secret}`);
+    await rows.nth(1).getByRole('button', { name: '2번 요청: 수정 취소' }).click();
+    assert.strictEqual(await page.locator('.turn-error').count(), 0);
+    assert.strictEqual(received.length, 1);
+    finish();
+    await page.waitForFunction(() => document.querySelectorAll('.turn-answer').length === 3);
+    assert.deepStrictEqual(received.slice(1).map(({ goal }) => goal), [nextGoal, '수정한 요청 {{secret:apiKey}}']);
+    assert.equal(await rows.count(), 0);
+  });
+});
+
+for (const renderError of [false, true]) run(`대기열 시작 실패: ${renderError ? '예외가 나도 수정·삭제할 수 있다' : '잘못된 허용 호스트를 안내한다'}`, () => {
+  const first = Promise.withResolvers();
+  return openSidepanel({ storage: { confirmRiskyActions: true }, bridge: bridgeHandler((ws, msg) => {
+    first.resolve(() => ws.send(JSON.stringify({
+      type: 'action_result', id: msg.id, success: true,
+      action: { action: 'done', message: '실행 완료' },
+    })));
+  }) }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, '첫 요청');
+    const finish = await first.promise;
+    if (!renderError) {
+      await page.locator('#allowedHostsInput').evaluate((input) => { input.value = 'bad/host'; });
     }
+    await submitGoal(page, '대기 요청');
+    const row = page.locator('#submitQueueList li');
+    await row.getByText('대기 요청', { exact: true }).waitFor();
+    if (renderError) {
+      await page.evaluate(() => {
+        const list = document.getElementById('submitQueueList');
+        const replaceChildren = list.replaceChildren;
+        list.replaceChildren = (...rows) => {
+          replaceChildren.apply(list, rows);
+          if (rows.length !== 1 || rows[0].querySelector('button')) return;
+          delete list.replaceChildren;
+          throw new Error('Queue render failed');
+        };
+      });
+    }
+    finish();
+    const expected = renderError
+      ? await page.evaluate(async () => (await import('/shared/i18n.js')).t('queue.startFailed'))
+      : '호스트 "bad/host" 형식이 올바르지 않습니다';
+    await waitForText(page, '#attachmentHint', expected);
+    await row.getByRole('button', { name: '1번 요청: 수정' }).waitFor();
+    await row.getByRole('button', { name: '1번 요청: 삭제' }).click();
+    await row.waitFor({ state: 'detached' });
+  });
+});
+
+run('대기열: 바로 안내를 보내면 현재 턴에만 표시한다', () => {
+  const received = [];
+  const first = Promise.withResolvers();
+  return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
+    received.push(msg);
+    const finish = () => ws.send(JSON.stringify({
+      type: 'action_result', id: msg.id, success: true,
+      action: { action: 'done', message: msg.userNote ? '안내 반영 완료' : '이전 응답' },
+      usage: { totalTokens: 1 },
+    }));
+    if (received.length === 1) first.resolve(finish);
+    else finish();
+  }) }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    const finish = await first.promise;
+    await page.fill('#promptInput', '직접 추가');
+    await page.click('#btnSteer');
+    await submitGoal(page, '대기열에서 추가');
+    const overLimit = 'x'.repeat(495);
+    await page.fill('#promptInput', overLimit);
+    await page.click('#btnSteer');
+    await waitForText(page, '#attachmentHint', '아직 반영하지 않은 안내와 합치면 500자를 넘어요.');
+    assert.equal(await page.inputValue('#promptInput'), overLimit);
+    await page.getByRole('button', { name: '1번 요청: 현재 작업에 안내 추가' }).click();
+    await page.locator('#submitQueueList li').waitFor({ state: 'detached' });
+    assert.equal(await isHidden(page, 'attachmentHint'), true);
+    finish();
+    await waitForText(page, '.turn-answer', '안내 반영 완료');
+    assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [GOAL]);
+    assert.equal(await page.locator('.turn-error').count(), 0);
+    assert.equal(received[1].userNote, '직접 추가\n대기열에서 추가');
+    const trace = page.locator('.step-list').first();
+    assert.match(await trace.textContent(), /직접 추가/);
+    assert.match(await trace.textContent(), /대기열에서 추가/);
+  });
+});
+
+run('대기열: 이전 실행의 안내 실패를 새 대화에 표시하지 않는다', () => {
+  const first = Promise.withResolvers();
+  return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
+    first.resolve(() => ws.send(JSON.stringify({
+      type: 'action_result', id: msg.id, success: true,
+      action: { action: 'done', message: '실행 완료' },
+    })));
+  }) }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    const finish = await first.promise;
+    await page.fill('#promptInput', '직접 추가');
+    const pending = await page.evaluateHandle(async () => {
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      const { promise, resolve } = Promise.withResolvers();
+      const steer = AgentLoop.prototype.steer;
+      AgentLoop.prototype.steer = () => promise;
+      try {
+        return { result: document.getElementById('btnSteer').onclick(), resolve };
+      } finally {
+        AgentLoop.prototype.steer = steer;
+      }
+    });
+    finish();
     await waitForText(page, '.turn-answer', '실행 완료');
+    await page.click('#btnNewChat');
+    assert.equal(await page.locator('.user-msg').count(), 0);
+    await pending.evaluate(async ({ resolve, result }) => {
+      resolve('unavailable');
+      await result;
+    });
+    assert.equal(await isHidden(page, 'attachmentHint'), true);
   });
 });
 
@@ -1623,7 +1759,6 @@ for (const trigger of ['enter', 'send']) {
           await requested;
           submit();
           submit();
-          document.querySelectorAll('.suggestion')[1].click();
         } finally {
           chrome.tabs.get = getTab;
           releaseTab();
@@ -4941,7 +5076,7 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     await page.press('#promptInput', 'ControlOrMeta+Enter');
     await page.waitForFunction(() => !document.getElementById('btnPause').classList.contains('hidden'), null, { timeout: WAIT_MS });
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
-    assert.strictEqual(await isHidden(page, 'btnSend'), true);
+    assert.strictEqual(await isHidden(page, 'btnSend'), false);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
     while (!messages.some((m) => m.type === 'query_action')) await new Promise((r) => setTimeout(r, 10));
 
@@ -4951,7 +5086,8 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     assert.strictEqual(await page.getAttribute('#btnResume', 'title'), `계속 (${keyLabel})`);
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
-    assert.strictEqual(await isHidden(page, 'btnSend'), true);
+    assert.strictEqual(await isHidden(page, 'btnSend'), false);
+    assert.strictEqual(await isHidden(page, 'btnSteer'), true);
     assert.ok(messages.some((m) => m.type === 'abort_query'), '일시정지 시 abort_query를 보냅니다');
     assert.ok(!messages.some((m) => m.type === 'stop'), '일시정지 시 stop을 보내지 않습니다');
 
@@ -5161,7 +5297,7 @@ run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저
     await page.selectOption('#drawerLocaleSelect', 'en');
     await waitForText(page, '#settingsTitle', 'Settings');
     assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
-    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Pause to add guidance, or follow up once it finishes');
+    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Queue a follow-up or add guidance to the current run');
     assert.strictEqual(await page.getAttribute('.tool-copy', 'aria-label'), 'Copy answer');
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('uiLocale')).uiLocale), 'en');
@@ -5169,6 +5305,7 @@ run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저
     await page.waitForFunction((count) => document.querySelectorAll('.step').length > count, stepsBefore, { timeout: WAIT_MS });
     await page.selectOption('#drawerLocaleSelect', 'ko');
     await waitForText(page, '#settingsTitle', '설정');
+    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), '다음 요청을 보내거나 현재 작업에 안내를 추가하세요');
     await page.click('#btnCloseSettings');
     await page.click('#btnStop');
     await waitForText(page, '.turn-status-text', '중지됨');
@@ -6074,12 +6211,14 @@ run('단축키 일괄 실행: 첫 행이 탭 없음으로 거절되면 현재 �
   });
 });
 
-run('단축키 일괄 실행: 행 사이 저장 중에도 실행 UI를 유지하고 Enter/전송 버튼 일반 전송을 차단한다', () => {
+run('대기열: 일괄 실행의 행 사이에 보낸 요청은 마지막 행이 끝난 뒤 실행한다', () => {
+  const goals = [];
   return openSidepanel({
     storage: {
       savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
     },
     bridge: bridgeHandler((ws, msg) => {
+      goals.push(msg.goal);
       ws.send(JSON.stringify({
         type: 'action_result',
         id: msg.id,
@@ -6112,24 +6251,19 @@ run('단축키 일괄 실행: 행 사이 저장 중에도 실행 UI를 유지하
     await page.click('.slash-fill button[type="submit"]');
 
     await page.waitForFunction(() => typeof window.__releaseRowSave === 'function', null, { timeout: WAIT_MS });
-    assert.strictEqual(await isHidden(page, 'btnSend'), true);
+    assert.strictEqual(await isHidden(page, 'btnSend'), false);
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
-
-    await page.fill('#promptInput', '중간 입력');
-    await page.press('#promptInput', 'Enter');
-    await waitForText(page, '#attachmentHint', '이미 작업이 진행 중입니다');
-    assert.strictEqual(await page.inputValue('#promptInput'), '중간 입력');
-
-    await page.evaluate(() => {
-      document.getElementById('attachmentHint').textContent = '';
-      document.getElementById('btnSend').click();
-    });
-    await waitForText(page, '#attachmentHint', '이미 작업이 진행 중입니다');
-    assert.strictEqual(await page.inputValue('#promptInput'), '중간 입력');
+    assert.strictEqual(await isHidden(page, 'btnSteer'), true);
+    await submitGoal(page, 'Enter로 추가');
+    await page.fill('#promptInput', '버튼으로 추가');
+    await page.click('#btnSend');
+    await waitForText(page, '#submitQueueStatus', '대기 중인 요청 2개');
+    assert.strictEqual(await page.inputValue('#promptInput'), '');
+    assert.deepStrictEqual(goals, ['row1 확인']);
 
     await page.evaluate(() => window.__releaseRowSave?.());
-    await waitForText(page, '.turn-answer', '완료: row2 확인');
-    await page.waitForFunction(() => !document.getElementById('btnSend').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await waitForText(page, 'main', '완료: 버튼으로 추가');
+    assert.deepStrictEqual(goals, ['row1 확인', 'row2 확인', 'Enter로 추가', '버튼으로 추가']);
   });
 });
 

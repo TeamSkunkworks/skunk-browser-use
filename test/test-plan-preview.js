@@ -233,6 +233,134 @@ test('AgentLoop shares page context with planning and excludes approval wait fro
   }
 });
 
+test('AgentLoop delivers live notes in order before accepting an in-flight done response', async (t) => {
+  t.after(installChromeStub());
+  const entered = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const queries = [];
+  const logs = [];
+  const pauseStates = [];
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    onStepLog: (entry) => logs.push(entry),
+    onPauseStateChange: (state) => pauseStates.push(state),
+  });
+  const done = (message) => ({
+    success: true,
+    action: { action: 'done', message },
+    usage: { totalTokens: 1 },
+  });
+  const bridgeClient = {
+    queryAction(params) {
+      queries.push(params);
+      if (queries.length === 1) {
+        entered.resolve();
+        return response.promise;
+      }
+      return Promise.resolve(done(params.userNote ? 'Guidance applied' : 'Missing guidance'));
+    },
+  };
+
+  assert.equal(await loop.steer('before start'), 'unavailable');
+  const run = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+  await entered.promise;
+  assert.equal(await loop.steer('  '), 'unavailable');
+  assert.equal(await loop.steer('x'.repeat(501)), 'limitExceeded');
+  assert.equal(await loop.steer('  first note '), 'accepted');
+  assert.equal(await loop.steer('x'.repeat(490)), 'limitExceeded');
+  const secondNote = 'x'.repeat(489);
+  assert.equal(await loop.steer(secondNote), 'accepted');
+  response.resolve(done('Old answer'));
+
+  const result = await run;
+  assert.equal(result.message, 'Guidance applied');
+  assert.deepEqual(queries.map(({ userNote }) => userNote || ''), ['', `first note\n${secondNote}`]);
+  assert.deepEqual(logs.filter(({ action }) => action === 'user_note').map(({ reason }) => reason), ['first note', secondNote]);
+  assert.deepEqual(pauseStates.filter((state) => state !== 'none'), []);
+  assert.equal(await loop.steer('after completion'), 'unavailable');
+});
+
+test('AgentLoop masks a secret added mid-run before logging or delivering a live note', async (t) => {
+  t.after(installChromeStub());
+  let secretValues = [];
+  globalThis.chrome.storage = { local: { get: async () => ({ secretValues }) } };
+  const entered = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const notes = [];
+  const logs = [];
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    onStepLog: (entry) => { if (entry.action === 'user_note') logs.push(entry.reason); },
+  });
+  const done = { success: true, action: { action: 'done', message: 'Finished' } };
+  const run = loop.start({
+    goal: 'Test goal', targetTabId: 1,
+    bridgeClient: {
+      async queryAction({ userNote }) {
+        notes.push(userNote);
+        if (notes.length > 1) return done;
+        entered.resolve();
+        return response.promise;
+      },
+    },
+  });
+  await entered.promise;
+  const value = 'new-test-secret-value';
+  secretValues = [{ name: 'login', value }];
+  const result = await loop.steer(`Use ${value}`);
+  response.resolve(done);
+  await run;
+
+  assert.equal(result, 'accepted');
+  assert.deepEqual(logs, ['Use {{secret:login}}']);
+  assert.deepEqual(notes.slice(1), ['Use {{secret:login}}']);
+});
+
+test('AgentLoop does not consume a live note while pausing, paused, or scheduled', async (t) => {
+  t.after(installChromeStub());
+  const entered = Promise.withResolvers();
+  const paused = Promise.withResolvers();
+  const queries = [];
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    onPauseStateChange: (state) => { if (state === 'paused') paused.resolve(); },
+  });
+  const run = loop.start({
+    goal: 'Test goal', targetTabId: 1,
+    bridgeClient: {
+      queryAction(params) {
+        queries.push(params);
+        if (queries.length === 1) {
+          entered.resolve();
+          return new Promise(() => {});
+        }
+        return Promise.resolve({ success: true, action: { action: 'done', message: 'Finished' }, usage: { totalTokens: 1 } });
+      },
+    },
+  });
+  await entered.promise;
+  assert.equal(loop.pause(), true);
+  assert.equal(await loop.steer('while pausing'), 'unavailable');
+  await paused.promise;
+  assert.equal(await loop.steer('while paused'), 'unavailable');
+  assert.equal(loop.resume('resume note'), true);
+  assert.equal((await run).success, true);
+  assert.equal(queries[1].userNote, 'resume note');
+
+  const scheduled = new AgentLoop({ cdpController: createStubCdp() });
+  const scheduledResult = await scheduled.start({
+    goal: 'Scheduled goal', targetTabId: 1, isScheduled: true,
+    bridgeClient: {
+      async queryAction(params) {
+        assert.equal(await scheduled.steer('not for a scheduled run'), 'unavailable');
+        assert.ok(!params.userNote);
+        return { success: true, action: { action: 'done', message: 'Finished' }, usage: { totalTokens: 1 } };
+      },
+    },
+  });
+  assert.equal(scheduledResult.success, true);
+});
+
 test('AgentLoop requires a fresh plan before retrying a completed step', async (t) => {
   t.after(installChromeStub());
   const events = [];

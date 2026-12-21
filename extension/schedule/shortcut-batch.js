@@ -132,7 +132,7 @@ export async function runBatchSequentially({
     const record = {
       index: row.index,
       input: row.input,
-      status: rowStopped ? 'stopped' : outcomeInfo?.abortBatch ? 'not_started' : outcomeInfo?.ok ? 'done' : 'error',
+      status: rowStopped ? 'stopped' : outcomeInfo?.status ?? (outcomeInfo?.abortBatch ? 'not_started' : outcomeInfo?.ok ? 'done' : 'error'),
       outcome: rowStopped ? 'stopped' : outcomeInfo?.outcome || (outcomeInfo?.ok ? 'done' : 'error'),
       result: String(outcomeInfo?.text ?? ''),
       stepCount: Number(outcomeInfo?.stepCount) || 0,

@@ -402,6 +402,7 @@ test('batch completion notifications use visibility and duration from before the
   const batchEnd = source.indexOf('function openSlashFill(', batchStart);
   const notifyStart = source.indexOf('function notifyInteractiveRun(');
   const notifyEnd = source.indexOf('\n}', notifyStart) + 2;
+  const submitBusy = source.match(/^function submitBusy\(\) \{[\s\S]*?^\}/m)[0];
   const minimum = INTERACTIVE_NOTIFY_MIN_DURATION_MS;
 
   for (const { name, atCompletion, duringSave, durationMs, expected } of [
@@ -428,6 +429,9 @@ test('batch completion notifications use visibility and duration from before the
       try {
         const panel = vm.createContext({
           activeBatch: null,
+          activeSubmit: null,
+          submitQueue: [],
+          runQueuedSubmit: noop,
           runActive: false,
           currentAgentLoop: null,
           chatHistory: {},
@@ -465,7 +469,7 @@ test('batch completion notifications use visibility and duration from before the
             return true;
           },
         });
-        vm.runInContext(source.slice(batchStart, batchEnd) + source.slice(notifyStart, notifyEnd), panel);
+        vm.runInContext(`${submitBusy}\n${source.slice(batchStart, batchEnd)}\n${source.slice(notifyStart, notifyEnd)}`, panel);
 
         await panel.runBatchShortcut({ command: '/sum' }, [{ index: 1, input: 'alpha', prompt: 'Summarize alpha' }], { allowedHosts: [] });
 
@@ -482,6 +486,7 @@ test('batch rows respect history failures, cancellation, and when the selected t
   const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const start = source.indexOf('async function runBatchShortcut(');
   const end = source.indexOf('function openSlashFill(', start);
+  const submitBusy = source.match(/^function submitBusy\(\) \{[\s\S]*?^\}/m)[0];
   const rows = [
     { index: 1, input: 'alpha', prompt: 'Summarize alpha' },
     { index: 2, input: 'beta', prompt: 'Summarize beta' },
@@ -521,8 +526,13 @@ test('batch rows respect history failures, cancellation, and when the selected t
         const hints = [];
         const notifications = [];
         let historyBeforeDisable;
+        const runQueuedSubmit = mock.fn();
         const panel = vm.createContext({
           activeBatch: null,
+          activeSubmit: null,
+          submitQueue: [],
+          queueHeld: false,
+          runQueuedSubmit,
           runActive: false,
           currentAgentLoop: null,
           chatHistory: {},
@@ -552,6 +562,7 @@ test('batch rows respect history failures, cancellation, and when the selected t
             options.onTargetTabResolved(tabId);
             startedTabs.push(tabId);
             options.onAccepted();
+            if (rowIndex === 1) panel.submitQueue.push('queued prompt');
             panel.runActive = true;
             if (rowIndex === 1 && closeTab === 'running') onTabRemoved(tabId);
             const reply = executionStopped
@@ -575,7 +586,7 @@ test('batch rows respect history failures, cancellation, and when the selected t
             return true;
           },
         });
-        vm.runInContext(source.slice(start, end), panel);
+        vm.runInContext(`${submitBusy}\n${source.slice(start, end)}`, panel);
 
         const batch = panel.runBatchShortcut({ command: '/sum' }, rows, { allowedHosts: [] });
         if (closeTab === 'saving') {
@@ -589,8 +600,16 @@ test('batch rows respect history failures, cancellation, and when the selected t
         assert.equal(executionStopped, closeTab === 'running');
         assert.deepEqual(notifications.map((info) => info.outcome), [outcome]);
         assert.deepEqual(hints, hint ? [hint] : []);
+        assert.equal(panel.queueHeld, outcome !== 'done');
+        assert.equal(runQueuedSubmit.mock.callCount(), outcome === 'done' ? 1 : 0);
+        if (outcome !== 'done') assert.deepEqual(panel.submitQueue, ['queued prompt']);
         if (scenario === 'history disabled') {
           assert.deepEqual(await chrome.storage.local.get(null), { ...historyBeforeDisable, historyEnabled: false });
+        } else {
+          const [notification] = notifications;
+          const parent = await store.get(notification.threadId);
+          assert.equal(parent.batch.outcome, outcome);
+          assert.equal(parent.batch.rows[1].outcome, outcome);
         }
       } finally {
         globalThis.chrome = previousChrome;
