@@ -283,6 +283,7 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   const profileText = await readFile(profile, 'utf8');
   assert.match(profileText, /injectDefaultTools: false/);
   assert.match(profileText, /disallowedTools: \['GrokBuild:todo_write'\]/);
+  assert.match(profileText, /exactly one JSON object with a top-level "action" string, without Markdown or surrounding text/);
   assert.deepEqual(frames.slice(0, 3), [
     withRpc({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } }),
     withRpc({ id: 2, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } }),

@@ -14,6 +14,7 @@ import { pickDefaultModel } from '../../extension/shared/model-options.js';
 import { formatResultSchemaInstruction } from '../../extension/shared/result-schema.js';
 import { latinSkeletonStrings, latinSkeletons } from '../../extension/shared/confusables.js';
 import { mcpGoalActionTypeError } from '../../extension/mcp/mcp-policy.js';
+import { classifySupportError } from '../core/dev-log.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
 import {
   appendBoundedText,
@@ -1564,7 +1565,11 @@ function requireActionArgs(action, actionName) {
   for (const field of INTEGER_ARG_FIELDS) {
     const value = action[field];
     if (actionFieldIsEmpty(value)) continue;
-    const normalized = typeof value === 'string' ? value.trim() : value;
+    let normalized = typeof value === 'string' ? value.trim() : value;
+    if (field === 'tabId' && (actionName === 'switch_tab' || actionName === 'close_tab')
+      && typeof normalized === 'string' && /^#\d+$/.test(normalized)) {
+      normalized = normalized.slice(1);
+    }
     if (!isNonNegativeIntegerArg(normalized)) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
     }
@@ -1596,6 +1601,17 @@ function normalizeFollowups(value) {
   return items.length ? items : null;
 }
 
+function unwrapAction(value, allowed) {
+  const keys = Object.keys(value);
+  if (keys.length !== 1) return value;
+  const key = keys[0];
+  const action = key.trim().toLowerCase();
+  if (!allowed.has(action)) return value;
+  const args = value[key];
+  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.hasOwn(args, 'action')) return value;
+  return { ...args, action };
+}
+
 function normalizeAction(parsed, scope = 'browser') {
   if (Array.isArray(parsed)) {
     parsed = parsed.length > 1 ? { action: 'batch', actions: parsed } : parsed[0];
@@ -1617,12 +1633,13 @@ function normalizeAction(parsed, scope = 'browser') {
     throw new Error('Action must be a single JSON object, but received non-object');
   }
 
+  const allowed = allowedActionsFor(scope);
+  if (!Object.hasOwn(parsed, 'action')) parsed = unwrapAction(parsed, allowed);
   if (!parsed.action || typeof parsed.action !== 'string') {
     throw new Error('Missing "action" string field in action object');
   }
 
   const actionName = parsed.action.toLowerCase().trim();
-  const allowed = allowedActionsFor(scope);
 
   if (!allowed.has(actionName)) {
     throw new Error(`Action "${actionName}" is not allowed. Allowed actions are: ${Array.from(allowed).join(', ')}`);
@@ -1684,11 +1701,19 @@ function normalizeBatchItem(item, index, fallbackReason, scope) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) {
     throw new Error(`Batch action ${index + 1} must be a JSON object`);
   }
+  const allowed = batchActionsFor(scope);
+  if (!Object.hasOwn(item, 'action')) {
+    if (typeof item.type === 'string' && allowed.has(item.type.trim().toLowerCase())) {
+      const { type, ...args } = item;
+      item = { ...args, action: type };
+    } else {
+      item = unwrapAction(item, allowed);
+    }
+  }
   if (!item.action || typeof item.action !== 'string') {
     throw new Error(`Batch action ${index + 1} is missing the "action" string field`);
   }
   const actionName = item.action.toLowerCase().trim();
-  const allowed = batchActionsFor(scope);
   if (!allowed.has(actionName)) {
     throw new Error(`Action "${actionName}" is not allowed inside batch. Batch actions are: ${Array.from(allowed).join(', ')}`);
   }
@@ -1782,10 +1807,16 @@ const READ_ONLY_RESULT_ACTIONS = new Set(READ_ONLY_ACTIONS);
 
 const DONE_GOAL_RULE = '- With done, set goalAchieved to true only if you fully achieved the user goal, including read-only answers. If you are blocked, could not verify completion, or only achieved part of the goal, set goalAchieved to false and explain what remains and why in done.message, in the user’s language.';
 
+const ACTION_JSON_RULE = 'Reply with exactly one JSON object, without Markdown or surrounding text. Use a top-level "action" string and put arguments alongside it.';
+const SNAPSHOT_JSON_EXAMPLE = '{"action":"snapshot","reason":"Inspect the current page"}';
+const BATCH_JSON_RULE = 'Use an "action" string in each batch item, not "type".';
+const BATCH_JSON_EXAMPLE = '{"action":"batch","actions":[{"action":"form_input","ref":12,"text":"Example","reason":"Fill the field"},{"action":"click","ref":13,"reason":"Submit"}],"reason":"Fill and submit the form"}';
+
 function readOnlyActionRules() {
   const resultNames = BROWSER_RESULT_ACTIONS.filter((name) => READ_ONLY_RESULT_ACTIONS.has(name));
   const resultList = `${resultNames.slice(0, -1).join(', ')}, or ${resultNames.at(-1)}`;
   return `You control a Chrome tab through one JSON action object per turn.
+${ACTION_JSON_RULE} Example: ${SNAPSHOT_JSON_EXAMPLE}
 The run stays on the tab the user is already viewing.
 The text observation is the page. Do not call tools, do not read files, and do not use a browser. Decide from the elements and visible text only.
 Allowed actions:
@@ -1834,6 +1865,8 @@ function actionRules(scope, mcpAllowedHosts) {
   const resultNames = [...BROWSER_RESULT_ACTIONS, ...localActions].filter((type) => !mcp || !mcpGoalActionTypeError(type, mcpAllowedHosts));
   const resultList = `${resultNames.slice(0, -1).join(', ')}, or ${resultNames.at(-1)}`;
   return `You control a Chrome tab through one JSON action object per turn.
+${ACTION_JSON_RULE} Example: {"action":"click","ref":12,"reason":"Open the details"}
+${BATCH_JSON_RULE} Example: ${BATCH_JSON_EXAMPLE}
 ${mcp
     ? (tabChanges ? `Use only tabs owned by this run. Navigate or open tabs only at HTTP(S) hosts in this allowlist: ${mcpAllowedHosts.join(', ')}.` : 'Stay on the current tab. Do not navigate, reload, or open, switch, or close tabs.')
     : 'The run stays on the tab the user is already viewing. Navigate only when the goal needs a different page.'}
@@ -1854,7 +1887,7 @@ ${mcp ? '' : '- upload { ref, path } sets a file input, or delivers files via dr
 - hover { ref }
 ${tabChanges ? '- navigate { url } url must be an absolute URL (e.g. https://...)\n' : ''}- find { query } scrolls the first match into view. An interactive match is listed in the next observation tagged (found); click it by the ref shown there. Text-only matches are not listed.
 - list_tabs
-${tabChanges ? `- switch_tab { tabId }
+${tabChanges ? `- switch_tab { tabId } uses the numeric ID without the display prefix "#".
 - new_tab { url } url must be an absolute URL (e.g. https://...)
 - close_tab { tabId? } closes that tab, or the current tab when tabId is omitted
 ` : ''}${mcp ? '' : '- javascript { code } runs in the page. Put the value you need in a return statement. The code is the body of an async function.\n'}- read_console
@@ -1924,9 +1957,23 @@ export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, 
 }
 
 export function buildRetryPrompt(previousError, { planOnly = false } = {}) {
-  const corrected = planOnly
-    ? `Return one corrected plan: ${PLAN_RESPONSE_SHAPE}`
-    : 'Reply with one corrected action for the observation above.';
+  let corrected;
+  if (planOnly) {
+    corrected = `Return one corrected plan: ${PLAN_RESPONSE_SHAPE}`;
+  } else {
+    corrected = `Reply with one corrected action for the observation above. ${ACTION_JSON_RULE}`;
+    switch (classifySupportError(previousError)) {
+      case 'invalid_json':
+        corrected += ` Example of valid JSON: ${SNAPSHOT_JSON_EXAMPLE}`;
+        break;
+      case 'missing_action':
+        corrected += ` Do not use the action name as a wrapper key. Example: ${SNAPSHOT_JSON_EXAMPLE}`;
+        break;
+      case 'batch_invalid':
+        corrected += ` A batch requires 1–${MAX_BATCH_ACTIONS} items in "actions". ${BATCH_JSON_RULE} Example: ${BATCH_JSON_EXAMPLE}`;
+        break;
+    }
+  }
   return `Your previous response failed validation: ${previousError}\n${corrected}\n`;
 }
 
@@ -2567,8 +2614,9 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `\nRecent step results:\n${recentHistory.lines.join('')}`;
   }
   if (previousError) {
-    const corrected = planOnly ? 'Return one corrected plan.' : 'Return one corrected action.';
-    prompt += `\nYour previous response failed validation: ${previousError}\n${corrected}\n`;
+    prompt += planOnly
+      ? `\nYour previous response failed validation: ${previousError}\nReturn one corrected plan.\n`
+      : `\n${buildRetryPrompt(previousError)}`;
   }
   if (planOnly) {
     prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;

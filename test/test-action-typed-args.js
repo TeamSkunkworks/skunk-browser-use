@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { actionSchemaFor, extractAndValidateAction } from '../bridge/backends/agy-client.js';
+import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { test } from 'node:test';
 
 test('press_enter accepts only boolean values in every action input format', () => {
@@ -164,4 +164,73 @@ test('done with an object message and no reason does not copy the object into re
 
 test('unclosed JSON candidates are bounded', () => {
   assert.throws(() => extractAndValidateAction('['.repeat(100000)));
+});
+
+test('single-key action wrappers use the same scope and argument validation as flat actions', () => {
+  assert.deepEqual(extractAndValidateAction('{"click":{"ref":"48"}}'), {
+    action: 'click', ref: '48', reason: 'Perform click',
+  });
+  assert.equal(extractAndValidateAction('{"done":{"message":"안녕"}}', 'read-only').message, '안녕');
+  assert.equal(extractAndValidateAction('{"navigate":{"url":"https://example.com"}}').url, 'https://example.com');
+  assert.throws(() => extractAndValidateAction('{"click":{}}'), /needs/);
+  for (const raw of [
+    '{"click":{"ref":48},"done":{"message":"hi"}}',
+    '{"click":{"ref":48,"action":"done"}}',
+    '{"click":[{"ref":48}]}',
+  ]) {
+    assert.throws(() => extractAndValidateAction(raw), /Missing "action"/);
+  }
+  assert.throws(() => extractAndValidateAction('{"click":{"ref":48}}', 'read-only'), /Missing "action"/);
+});
+
+test('batch type aliases and wrappers preserve order and cannot bypass batch validation', () => {
+  const batch = extractAndValidateAction('{"action":"batch","actions":[{"type":"form_input","ref":"169","text":"DevOps"},{"click":{"ref":"170"}}]}');
+  assert.deepEqual(batch.actions, [
+    { action: 'form_input', ref: '169', text: 'DevOps', reason: 'Perform form_input' },
+    { action: 'click', ref: '170', reason: 'Perform click' },
+  ]);
+  assert.equal(extractAndValidateAction('{"action":"batch","actions":[{"type":"click","ref":170}]}').action, 'click');
+  for (const item of [{ type: 'done', message: 'hi' }, { shell: { command: 'dir' } }, { action: null, type: 'click', ref: 1 }]) {
+    assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [item] }), /Batch action 1/);
+  }
+  assert.throws(() => extractAndValidateAction('{"action":"batch","actions":[{"type":"click"}]}'), /needs/);
+});
+
+test('tab actions accept the displayed # prefix without relaxing integer validation', () => {
+  for (const action of ['switch_tab', 'close_tab']) {
+    assert.equal(extractAndValidateAction({ action, tabId: '#525323010' }).tabId, '525323010');
+    for (const tabId of ['##12', '#-1', '#12x', '#9007199254740992']) {
+      assert.throws(() => extractAndValidateAction({ action, tabId }), /non-negative integer/);
+    }
+  }
+  assert.throws(() => extractAndValidateAction('{"action":"click","ref":"#48"}'), /non-negative integer/);
+});
+
+test('preambles show parseable JSON examples permitted by their scopes', () => {
+  for (const [scope, expected] of [['browser', ['click', 'batch']], ['read-only', ['snapshot']]]) {
+    const prompt = buildSessionPreamble({ goal: 'Inspect the page', scope });
+    const examples = Array.from(prompt.matchAll(/^.* Example: (\{.*\})$/gm), ([, json]) => {
+      const example = JSON.parse(json);
+      if (example.action === 'batch') assert.ok(example.actions.every((item) => typeof item.action === 'string'));
+      return extractAndValidateAction(example, scope).action;
+    });
+    assert.deepEqual(examples, expected);
+  }
+});
+
+test('retry prompts explain the specific format rejected by the parser', () => {
+  for (const [input, guidance, exampleAction] of [
+    ['Plain text', /without Markdown or surrounding text/, 'snapshot'],
+    ['{"note":"Plain text"}', /not use the action name as a wrapper key/, 'snapshot'],
+    ['{"action":"batch","actions":[{}]}', /"action" string in each batch item, not "type"/, 'batch'],
+  ]) {
+    assert.throws(() => extractAndValidateAction(input), (error) => {
+      const retry = buildRetryPrompt(error.message);
+      assert.match(retry, guidance);
+      const example = JSON.parse(retry.match(/ Example(?: of valid JSON)?: (\{.*\})/)[1]);
+      assert.equal(example.action, exampleAction);
+      assert.equal(extractAndValidateAction(example).action, exampleAction);
+      return true;
+    });
+  }
 });
