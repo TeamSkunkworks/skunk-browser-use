@@ -10,7 +10,10 @@ import { checkTestRegistry } from '../scripts/check-test-registry.js';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SCRIPT = path.join(ROOT, 'scripts', 'check-test-registry.js');
 
-function fixture(t, groups, files, workflow = '        run: node scripts/run-tests.js special') {
+function fixture(t, groups, files, workflow = `        run: |
+          npm test
+          npm run test:chromium
+          node scripts/run-tests.js special`) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'test-registry-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.mkdirSync(path.join(cwd, 'test'));
@@ -44,6 +47,46 @@ test('CI checks may include files from another suite or their own files', (t) =>
   }, [unit, browser, special, helper]);
   assert.deepEqual(checkTestRegistry(cwd), []);
 });
+
+for (const { name, workflow, missing } of [
+  {
+    name: 'unit is missing despite similar commands and a step name',
+    workflow: `        run: |
+          # npm test
+          npm run test:coverage-extra
+          npm run test:chromium
+      - name: npm test
+        run: echo 'npm run test:coverage'`,
+    missing: 'unit',
+  },
+  {
+    name: 'chromium is missing despite a similarly named group',
+    workflow: `        run: |
+          npm run test:coverage 2>&1 | tee coverage.log
+          node scripts/run-tests.js chromium-extra`,
+    missing: 'chromium',
+  },
+  {
+    name: 'coverage and the direct chromium runner are present',
+    workflow: `        run: npm run test:coverage
+      - run: node ./scripts/run-tests.js chromium --test-concurrency=1`,
+  },
+  {
+    name: 'the direct unit runner and npm chromium script are present',
+    workflow: `        run: node scripts/run-tests.js unit
+      - run: npm run test:chromium`,
+  },
+]) {
+  test(`registry CLI checks primary CI run commands when ${name}`, (t) => {
+    const unit = 'test/test-unit.js';
+    const chromium = 'test/test-chromium.js';
+    const cwd = fixture(t, { unit: [unit], chromium: [chromium] }, [unit, chromium], workflow);
+    const result = spawnSync(process.execPath, [SCRIPT], { cwd, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, missing ? 1 : 0);
+    assert.equal(result.stderr.trim(), missing ? `${missing} test group not invoked in CI` : '');
+  });
+}
 
 test('registry CLI rejects separate groups without a CI run command', (t) => {
   const file = 'test/test-special.js';

@@ -25,8 +25,12 @@ function ciTestGroups(root) {
       }
     }
 
-    const invocation = /^(?:npm\s+run\s+test:|node\s+(?:\.\/)?scripts\/run-tests\.js\s+)([^\s;&|<>]+)/u.exec(command);
-    if (invocation) groups.add(invocation[1]);
+    if (/^(?:npm\s+test|npm\s+run\s+test(?::coverage)?|node\s+(?:\.\/)?scripts\/test-coverage\.js)(?=$|[\s;&|<>])/u.test(command)) {
+      groups.add('unit');
+    } else {
+      const invocation = /^(?:npm\s+run\s+test:|node\s+(?:\.\/)?scripts\/run-tests\.js\s+)([^\s;&|<>]+)/u.exec(command);
+      if (invocation) groups.add(invocation[1]);
+    }
   }
 
   return groups;
@@ -60,8 +64,10 @@ export function checkTestRegistry(root) {
     if (!executable.has(file) && !helpers.includes(file)) problems.push(`unregistered test file: ${file}`);
   }
   const separateGroups = Object.keys(separate);
-  if (separateGroups.length > 0) {
+  if (unit.length > 0 || chromium.length > 0 || separateGroups.length > 0) {
     const invokedGroups = ciTestGroups(root);
+    if (unit.length > 0 && !invokedGroups.has('unit')) problems.push('unit test group not invoked in CI');
+    if (chromium.length > 0 && !invokedGroups.has('chromium')) problems.push('chromium test group not invoked in CI');
     for (const group of separateGroups) {
       if (!invokedGroups.has(group)) problems.push(`separate test group not invoked in CI: ${group}`);
     }
