@@ -125,6 +125,8 @@ export function createAgentSession(backend, options) {
 }
 
 export class CliSession extends AgentSession {
+  #probeScope;
+
   constructor(options, adapter, cli = findAgentCli(options.backend)) {
     super(options);
     this.adapter = adapter;
@@ -147,7 +149,11 @@ export class CliSession extends AgentSession {
       this.prepareDirectory();
       this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
       const { model, effort } = this.modelSettings;
-      this.transport = this.adapter.createTransport({ cli: this.cli, cwd: this.dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts });
+      if (this.backend === 'grok') this.#probeScope = createAgentProcessScope(this.cli, this.dir, this.backend);
+      this.transport = this.adapter.createTransport({
+        cli: this.cli, cwd: this.dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts,
+        run: this.#probeScope?.run,
+      });
       this.dead = false;
     } catch (err) {
       await this.close();
@@ -238,12 +244,18 @@ export class CliSession extends AgentSession {
   }
 
   async close() {
-    this.turnController?.abort(new AgySessionError(`${this.backend} session ended`));
+    const reason = new AgySessionError(`${this.backend} session ended`);
+    this.turnController?.abort(reason);
     const transport = this.transport;
     this.dead = true;
     try {
-      await transport?.close();
+      try {
+        await this.#probeScope?.close(reason);
+      } finally {
+        await transport?.close();
+      }
     } finally {
+      this.#probeScope = null;
       await this.turnRequest?.catch(() => {});
       this.transport = null;
       await super.close();

@@ -302,7 +302,7 @@ export function cleanupStaleDirs() {
     const tmpRoot = os.tmpdir();
     const entries = fs.readdirSync(tmpRoot);
     for (const entry of entries) {
-      if (entry.startsWith('agy-browser-')) {
+      if (entry.startsWith('agy-browser-') || entry.startsWith('browser-bridge-grok-')) {
         const fullPath = path.join(tmpRoot, entry);
         if (activeSessionDirs.has(fullPath)) continue;
         const pidFile = path.join(fullPath, '.owner-pid');
@@ -838,6 +838,8 @@ export class AgentSession {
 
 export class AgySession extends AgentSession {
   #exitedProc;
+  #pathError;
+  #spawnError;
   #closing;
   #lineLimitStop;
 
@@ -849,7 +851,11 @@ export class AgySession extends AgentSession {
       maxLineLength = STREAM_LINE_LIMIT,
       maxReasoningLength = REASONING_TURN_LIMIT,
     } = options;
-    this.agyPath = agyPath || findAgyPath();
+    try {
+      this.agyPath = agyPath || findAgyPath();
+    } catch (err) {
+      this.#pathError = err;
+    }
     this.isolateHome = Boolean(isolateHome);
     this.maxLineLength = maxLineLength;
     this.maxReasoningLength = maxReasoningLength;
@@ -971,7 +977,9 @@ export class AgySession extends AgentSession {
 
   async start() {
     try {
+      if (this.#pathError) throw this.#pathError;
       this.#closing = null;
+      this.#spawnError = null;
       this.prepareDirectory();
       this.writeAgentDefinition();
       this.dead = false;
@@ -1003,7 +1011,10 @@ export class AgySession extends AgentSession {
       proc.on('error', (err) => {
         if (this.proc !== proc) return;
         this.dead = true;
-        this.rejectWaiters(this.processFailure(err.message, true));
+        this.#spawnError = err.code === 'ENOENT'
+          ? new AgySessionError(err.message, 'ENOENT')
+          : this.processFailure(err.message, true);
+        this.rejectWaiters(this.#spawnError);
       });
       proc.once('exit', () => {
         if (this.proc === proc) this.dead = true;
@@ -1238,6 +1249,7 @@ export class AgySession extends AgentSession {
 
   async sendTurn(parts, signal, onWritten, meta) {
     if (this.dead) {
+      if (this.#spawnError) throw this.#spawnError;
       const proc = this.proc ?? this.#exitedProc;
       throw this.processFailure('agy session ended', isNonZeroExitCode(proc?.exitCode));
     }

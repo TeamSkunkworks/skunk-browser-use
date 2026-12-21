@@ -86,9 +86,18 @@ const RESULT_TARGET_LENGTH = 200;
 export const THREAD_GOAL_LENGTH = 200;
 export const THREAD_RESULT_LENGTH = 500;
 
-function isFile(filePath) {
+function requireAgyExecutable(filePath) {
+  if (!fs.statSync(filePath).isFile()) {
+    throw Object.assign(new Error(`Not an agy executable: ${filePath}`), { code: 'EACCES' });
+  }
+  if (process.platform !== 'win32') fs.accessSync(filePath, fs.constants.X_OK);
+  return filePath;
+}
+
+function isAgyExecutable(filePath) {
   try {
-    return fs.statSync(filePath).isFile();
+    requireAgyExecutable(filePath);
+    return true;
   } catch {
     return false;
   }
@@ -97,39 +106,33 @@ function isFile(filePath) {
 function resolveAgyOnPath(pathEnv) {
   const win = process.platform === 'win32';
   const sep = win ? ';' : ':';
-  const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy', 'agy.cmd', 'agy.bat', 'agy.exe'];
+  const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy'];
   for (const rawDir of String(pathEnv || '').split(sep)) {
     const dir = win ? rawDir.trim().replace(/^"(.*)"$/, '$1') : rawDir;
     if (!dir) continue;
     const base = path.resolve(dir);
     for (const name of names) {
       const full = path.join(base, name);
-      if (isFile(full)) return full;
+      if (isAgyExecutable(full)) return full;
     }
   }
   return '';
 }
 
 export function findAgyPath(env = process.env) {
-  if (env.AGY_PATH) {
-    const configured = path.resolve(env.AGY_PATH);
-    if (isFile(configured)) return configured;
-  }
+  if (env.AGY_PATH) return requireAgyExecutable(path.resolve(env.AGY_PATH));
 
-  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  const winCandidate = path.resolve(localAppData, 'agy', 'bin', 'agy.exe');
-  if (isFile(winCandidate)) {
-    return winCandidate;
-  }
-
-  const candidates = [
-    path.join(os.homedir(), '.agy', 'bin', 'agy.exe'),
-    path.join(os.homedir(), '.agy', 'bin', 'agy'),
+  const home = os.homedir();
+  const userBin = path.join(home, '.agy', 'bin');
+  const candidates = process.platform === 'win32' ? [
+    path.resolve(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'),
+    path.join(userBin, 'agy.exe'),
+    path.join(userBin, 'agy'),
     'C:\\Program Files\\agy\\agy.exe',
-  ];
+  ] : [path.join(userBin, 'agy')];
 
-  for (const cand of candidates) {
-    if (isFile(cand)) return path.resolve(cand);
+  for (const candidate of candidates) {
+    if (isAgyExecutable(candidate)) return candidate;
   }
 
   return resolveAgyOnPath(env.PATH || env.Path) || 'agy';
@@ -197,6 +200,7 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
   const result = spawnSync(spec.command, spec.args, {
     encoding: 'utf8',
     timeout,
+    windowsHide: true,
     shell: false,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     env: { ...agyProcessEnvironment(), ...spec.envPatch },
@@ -289,7 +293,7 @@ const WINDOWS_PROCESS_WORKER_IDLE_MS = 15000;
 const WINDOWS_PROCESS_LIST_COMMAND = [
   'while (($line = [Console]::In.ReadLine()) -ne $null) {',
   '  try {',
-  '    Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate -ErrorAction Stop | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" };',
+  '    Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate -ErrorAction Stop | ForEach-Object { if ($null -ne $_.CreationDate) { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" } };',
   `    [Console]::Out.WriteLine('${WINDOWS_PROCESS_LIST_SENTINEL}')`,
   '  } catch {',
   '    [Console]::Error.WriteLine($_.Exception.Message);',
@@ -769,7 +773,15 @@ async function runAgyStatusCheck({
   maxModelLineLength = STATUS_MODEL_LINE_LIMIT,
   signal,
 } = {}, generation = statusGeneration) {
-  const agyPath = findAgyPath();
+  let agyPath;
+  try {
+    agyPath = findAgyPath();
+  } catch (err) {
+    return {
+      ...failedAgyStatus({ installed: false, reason: 'notInstalled', error: err.message }),
+      agyPath: path.resolve(process.env.AGY_PATH),
+    };
+  }
   const combinedSignal = signal
     ? AbortSignal.any([agyStatusController.signal, signal])
     : agyStatusController.signal;
@@ -861,7 +873,7 @@ async function runAgyStatusCheck({
     };
 
     try {
-      child = spawnAgy(agyPath, ['models']);
+      child = spawnAgy(agyPath, ['models'], { windowsHide: true });
     } catch (err) {
       return settle(failedAgyStatus({
         installed: false,

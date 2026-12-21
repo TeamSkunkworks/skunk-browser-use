@@ -149,6 +149,33 @@ async function fixture(t, {
   return { cli, launches, home };
 }
 
+test('closing a Grok session waits for its interrupted version probe to exit', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t);
+  const killed = Promise.withResolvers();
+  const proc = new EventEmitter();
+  proc.stdin = new PassThrough();
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  proc.kill = () => killed.resolve();
+  cli.spawn = (args) => {
+    assert.deepEqual(args, ['--version']);
+    return proc;
+  };
+  const session = new CliSession({ backend: 'grok' }, grokBackend, cli);
+  await session.start();
+  const start = assert.rejects(session.transportIdentity.start(), /grok session ended/);
+  let closed = false;
+  const close = session.close().then(() => { closed = true; });
+  try {
+    await Promise.race([killed.promise, close]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closed, false);
+  } finally {
+    proc.emit('close', 1);
+    await Promise.all([start, close]);
+  }
+});
+
 test('Grok rejects unverified CLI versions before starting the process', async () => {
   const cli = { spawn() { assert.fail('Unverified CLI process started'); } };
   const unverifiedBackend = createGrokBackend();
@@ -427,6 +454,7 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.notEqual(env.GROK_HOME, home);
   assert.equal(path.dirname(env.HOME), home);
   assert.equal(env.HOME, env.USERPROFILE);
+  assert.equal(await readFile(path.join(env.HOME, '.owner-pid'), 'utf8'), String(process.pid));
   assert.equal(env.GROK_AGENT, profile);
   assert.equal(env.GROK_CLAUDE_MCPS_ENABLED, '0');
   assert.equal(env.GROK_CURSOR_HOOKS_ENABLED, '0');

@@ -4,7 +4,6 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
 import test, { after, before, describe } from 'node:test';
 
@@ -144,6 +143,88 @@ test('createAgentProcessScope.waitForExits rejects without looping when cleanup 
   } finally {
     cliGroupCleanup.stop = originalStop;
   }
+});
+
+test('Windows pause reports cleanup failure and closes stdio even without a child close event', async () => {
+  const agyClientUrl = new URL('../bridge/backends/agy-client.js', import.meta.url).href;
+  const agentProcessUrl = new URL('../bridge/backends/agent-process.js', import.meta.url).href;
+  const result = await runNodeScript(`
+    import assert from 'node:assert/strict';
+    import { EventEmitter, once } from 'node:events';
+    import { registerHooks } from 'node:module';
+    import { PassThrough } from 'node:stream';
+    import { mock } from 'node:test';
+
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    let completeCleanup;
+    let scans = 0;
+    globalThis.stopTree = (proc) => proc.exitCode != null ? undefined
+      : new Promise((resolve) => { completeCleanup = resolve; });
+    globalThis.stopDescendants = async () => { scans += 1; return true; };
+    registerHooks({
+      load(url, context, nextLoad) {
+        if (url === ${JSON.stringify(agyClientUrl)}) {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: 'export const killProcessTree = (...args) => globalThis.stopTree(...args); export const killWindowsProcessDescendants = () => globalThis.stopDescendants();',
+          };
+        }
+        return nextLoad(url, context);
+      },
+    });
+
+    const { PAUSE_ABORT_REASON, runAgentProcess } = await import(${JSON.stringify(agentProcessUrl)});
+    mock.timers.enable({ apis: ['setTimeout'] });
+    for (const mode of ['confirmed', 'failed', 'deadline']) {
+      const proc = new EventEmitter();
+      proc.pid = 4200;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      const controller = new AbortController();
+      const pendingExits = new Set();
+      const streamClosed = once(proc.stderr, 'close');
+      const result = runAgentProcess({ env: {}, spawn: () => proc }, [], { signal: controller.signal, pendingExits });
+      const [exit] = pendingExits;
+      const rejected = mode === 'confirmed'
+        ? assert.rejects(result, (err) => err === PAUSE_ABORT_REASON)
+        : assert.rejects(result, { code: 'cliCleanupFailed' });
+      controller.abort(PAUSE_ABORT_REASON);
+      if (mode === 'deadline') mock.timers.tick(5000);
+      else completeCleanup(mode === 'confirmed');
+      await streamClosed;
+      assert.equal(proc.stdin.destroyed && proc.stdout.destroyed && proc.stderr.destroyed, true);
+      if (mode === 'confirmed') proc.emit('close', 0);
+      await rejected;
+      if (mode === 'deadline') completeCleanup(false);
+      if (mode === 'confirmed') await exit;
+      else await assert.rejects(exit, { code: 'cliCleanupFailed' });
+    }
+    mock.timers.reset();
+
+    const { createGrokBackend } = await import(${JSON.stringify(new URL('../bridge/backends/grok-backend.js', import.meta.url).href)});
+    const backend = createGrokBackend({ supportsCli: () => true, isTurnComplete: () => false });
+    const child = new EventEmitter();
+    child.pid = 4201;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const cli = { env: {}, spawn() {
+      setImmediate(() => {
+        child.exitCode = 1;
+        child.emit('close', 1);
+      });
+      return child;
+    } };
+    const before = scans;
+    const transport = backend.createTransport({ cli });
+    await assert.rejects(transport.start(), { code: 'sessionEnded' });
+    await transport.close();
+    assert.equal(scans - before, 1);
+  `, { timeout: 5000 });
+  assert.equal(result.error, undefined, result.stderr);
+  assert.equal(result.status, 0, result.stderr);
 });
 
 describe('status shutdown subprocess checks', { concurrency: process.platform === 'win32' ? 1 : 3 }, () => {
@@ -563,6 +644,8 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-agy-orphan-'));
   const pidFile = path.join(dir, 'child-pid.txt');
   const workerPath = path.join(dir, 'worker.mjs');
+  const cliPath = path.join(dir, 'agy.cmd');
+  fs.writeFileSync(cliPath, `@echo off\r\n"${process.execPath}" "${workerPath}" %*\r\n`);
   fs.writeFileSync(workerPath, [
     "import { spawn } from 'node:child_process';",
     "import fs from 'node:fs';",
@@ -586,7 +669,6 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
         }
       }
 
-      process.env.NODE_OPTIONS = ${JSON.stringify(`--import=${pathToFileURL(workerPath).href}`)};
       const status = await getAgentStatus('agy', { force: true });
       assert.equal(status.loggedIn, false);
       const deadline = Date.now() + 5000;
@@ -607,7 +689,7 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
     `;
     const child = await runNodeScript(script, {
       timeout: 15000,
-      env: { AGY_PATH: process.execPath, NODE_OPTIONS: '' },
+      env: { AGY_PATH: cliPath, NODE_OPTIONS: '' },
     });
     assert.equal(child.error, undefined, `${child.stdout}\n${child.stderr}`);
     assert.equal(child.status, 0, child.stderr);

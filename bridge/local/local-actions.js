@@ -687,25 +687,25 @@ function confirmNoLiveGroupMembers(pgid) {
 }
 
 async function killShell(child, spawnedAt) {
+  const rootPid = child.pid;
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return true;
   if (process.platform !== 'win32') {
     try {
-      process.kill(-child.pid, 'SIGKILL');
+      process.kill(-rootPid, 'SIGKILL');
     } catch (err) {
       return err?.code === 'ESRCH';
     }
     const deadline = performance.now() + 1500;
     while (true) {
       try {
-        process.kill(-child.pid, 0);
+        process.kill(-rootPid, 0);
       } catch (err) {
         return err?.code === 'ESRCH';
       }
-      if (performance.now() >= deadline) return confirmNoLiveGroupMembers(child.pid);
+      if (performance.now() >= deadline) return confirmNoLiveGroupMembers(rootPid);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
-  const rootPid = child.pid;
-  if (!Number.isInteger(rootPid) || rootPid <= 0) return false;
   const parentExited = child.exitCode != null || child.signalCode != null;
   const parentConfirmed = parentExited ? true : await killProcessTree(child) === true;
   if (!await killWindowsProcessDescendants(rootPid, spawnedAt)) return false;
@@ -888,7 +888,6 @@ async function runShell(action, signal) {
       });
       const stdoutCapture = createShellCapture();
       const stderrCapture = createShellCapture();
-      const kill = () => killShell(child, spawnedAt);
       let stdout = '';
       let stderr = '';
       let stdoutLength = 0;
@@ -909,6 +908,7 @@ async function runShell(action, signal) {
         child.stdout.destroy();
         child.stderr.destroy();
       };
+      const kill = () => killShell(child, spawnedAt).finally(closePipes);
       const takeCaptures = (cut) => {
         const out = stdoutCapture.finish(cut);
         const err = stderrCapture.finish(cut);
@@ -923,16 +923,19 @@ async function runShell(action, signal) {
         'shell cleanup was not confirmed',
         ...shellOutputLines({ stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949 }),
       ].join('\n'), { cause }), { code: 'localCleanupFailed' });
+      const failCleanup = (err) => {
+        takeCaptures(true);
+        finish(reject, cleanupFailure(err));
+      };
       let timer;
       const abort = () => {
         if (settled || stopping) return;
         stopping = true;
         clearTimeout(timer);
         void kill().then((confirmed) => {
-          closePipes();
           takeCaptures(true);
           finish(reject, confirmed ? new Error('Operation aborted by user') : cleanupFailure());
-        }).catch((err) => finish(reject, cleanupFailure(err)));
+        }, failCleanup);
       };
       timer = setTimeout(() => {
         if (signal?.aborted) {
@@ -943,14 +946,13 @@ async function runShell(action, signal) {
         stopping = true;
         timedOut = true;
         void kill().then((confirmed) => {
-          closePipes();
           takeCaptures(true);
           if (!confirmed) {
             finish(reject, cleanupFailure());
             return;
           }
           finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
-        }).catch((err) => finish(reject, cleanupFailure(err)));
+        }, failCleanup);
       }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
