@@ -243,7 +243,17 @@ function submitFixture() {
   const removed = [];
   const fixture = {
     activeSubmit: null,
+    submitQueue: [],
+    queueHeld: false,
+    queueEdit: null,
+    submitQueuePanel: makeElement(),
+    submitQueueStatus: makeElement(),
+    submitQueueList: makeElement(),
     activeBatch: null,
+    readContinuations: new Map(),
+    readContinuationGeneration: 0,
+    clearReadContinuation() {},
+    isLimitOutcome: () => false,
     currentAgentLoop: null,
     runActive: false,
     promptRevision: 0,
@@ -306,6 +316,7 @@ function submitFixture() {
     createAssistantTurn: () => ({ card: { classList: { remove() {} } } }),
     AgentLoop: class {
       observedHosts = [];
+      takeReadContinuation() {}
       start(options) {
         queries.push(options);
         return { ok: true, text: 'done' };
@@ -318,6 +329,7 @@ function submitFixture() {
       errors.push(outcome);
     },
     clearPendingImages: () => { fixture.pendingImages = []; },
+    renderSubmitControls: () => fixture.renderSubmitQueue(),
     clearComposerRetry() {},
     clearMessageArea() {},
     setAttachmentHint() {},
@@ -333,7 +345,7 @@ function submitFixture() {
     notifyInteractiveRun() {},
     notifyScheduledRunFinished() {},
     DEFAULT_EXEC_SCOPE: 'default',
-    document: { visibilityState: 'visible' },
+    document: { visibilityState: 'visible', createElement: () => makeElement() },
     finishRunGif: async () => {},
     refreshActiveTab: async () => {},
   };
@@ -341,11 +353,149 @@ function submitFixture() {
     'handleUserSubmit', 'prepareAgentSubmit', 'validateSubmitPrerequisites', 'prepareSubmitUI',
     'executeAgentTurn', 'redactReply', 'submitStopped', 'ensureSubmitNotStopped', 'releaseSubmit',
     'stopCurrentExecution', 'startNewChat', 'runBatchShortcut',
-    'isCurrentBridgeSettings',
+    'isCurrentBridgeSettings', 'submitBusy', 'canSteer', 'removeQueuedSubmit', 'renderSubmitQueue',
+    'runQueuedSubmit', 'composerDraft', 'enqueueSubmit', 'clearQueuedComposerDraft', 'steerCurrentExecution',
   ];
   loadPanelFunctions(fixture, names);
   return { fixture, queries, messages, errors, removed };
 }
+
+function controlledSubmit() {
+  const state = submitFixture();
+  const { fixture, queries } = state;
+  const entered = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const notes = [];
+  fixture.chrome.tabs.query = async () => [{ id: 2 }];
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    isRunning = true;
+    isPaused = false;
+    steer(note) {
+      notes.push(note);
+      return true;
+    }
+    async start(options) {
+      queries.push(options);
+      if (queries.length === 1) {
+        entered.resolve();
+        const result = await response.promise;
+        this.isRunning = false;
+        return result;
+      }
+      this.isRunning = false;
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.stopAgentExecution = (loop) => {
+    loop.isRunning = false;
+    response.resolve({ ok: false, outcome: 'stopped', text: 'stopped' });
+  };
+  return { ...state, entered: entered.promise, response, notes };
+}
+
+test('Queue accepts distinct drafts during preparation and drains FIFO without consuming a newer draft', async () => {
+  const { fixture, queries, messages, entered, response } = controlledSubmit();
+  const tab = Promise.withResolvers();
+  fixture.chrome.tabs.get = () => tab.promise;
+  const first = fixture.handleUserSubmit();
+  assert.equal(await fixture.handleUserSubmit(), false);
+  fixture.promptInput.value = 'second';
+  fixture.pendingImages = [{ mimeType: 'image/png', data: 'queued-image' }];
+  assert.equal(await fixture.handleUserSubmit(), true);
+  assert.equal(fixture.promptInput.value, '');
+  tab.resolve({ id: 2 });
+  await entered;
+
+  fixture.promptInput.value = 'third';
+  assert.equal(await fixture.handleUserSubmit(), true);
+  fixture.promptInput.value = 'unsent draft';
+  assert.deepEqual(messages, ['first goal']);
+  response.resolve({ ok: true, text: 'done' });
+  await first;
+  await new Promise(setImmediate);
+
+  assert.deepEqual(messages, ['first goal', 'second', 'third']);
+  assert.equal(queries[1].attachments[0].data, 'queued-image');
+  assert.equal(queries[2].conversationId, queries[0].conversationId);
+  assert.equal(fixture.promptInput.value, 'unsent draft');
+  assert.equal(fixture.submitQueue.length, 0);
+});
+
+for (const outcome of ['stopped', 'error']) {
+  test(`Queue holds follow-ups after ${outcome} until explicitly started`, async () => {
+    const { fixture, queries, entered, response } = controlledSubmit();
+    const first = fixture.handleUserSubmit();
+    await entered;
+    fixture.promptInput.value = 'follow-up';
+    await fixture.handleUserSubmit();
+    if (outcome === 'stopped') fixture.stopCurrentExecution();
+    else response.resolve({ ok: false, outcome, text: 'failed' });
+    await first;
+    await new Promise(setImmediate);
+
+    assert.equal(queries.length, 1);
+    assert.match(fixture.submitQueueStatus.textContent, /queue.held/);
+    await fixture.submitQueueList.firstElementChild.querySelectorAll().at(-1).onclick();
+    await new Promise(setImmediate);
+    assert.equal(queries[1].goal, 'follow-up');
+    assert.equal(fixture.submitQueue.length, 0);
+  });
+}
+
+test('starting a new chat cancels preparation and discards its queue', async () => {
+  const { fixture, queries } = controlledSubmit();
+  const tab = Promise.withResolvers();
+  fixture.chrome.tabs.get = () => tab.promise;
+  const first = fixture.handleUserSubmit();
+  fixture.promptInput.value = 'old follow-up';
+  await fixture.handleUserSubmit();
+  fixture.startNewChat();
+  tab.resolve({ id: 2 });
+  await first;
+  assert.equal(fixture.submitQueue.length, 0);
+  assert.deepEqual(queries, []);
+  fixture.AgentLoop = class {
+    observedHosts = [];
+    start(options) {
+      queries.push(options);
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.promptInput.value = 'new goal';
+  await fixture.handleUserSubmit();
+  assert.deepEqual(queries.map(({ goal, conversationId }) => [goal, conversationId]), [['new goal', 'next-chat']]);
+});
+
+test('Steer sends text without a new turn, keeps attachments intact and is unavailable while paused', async () => {
+  const { fixture, notes, messages, entered, response } = controlledSubmit();
+  const first = fixture.handleUserSubmit();
+  await entered;
+  fixture.promptInput.value = '  ';
+  assert.equal(await fixture.handleUserSubmit(), false);
+  assert.equal(fixture.steerCurrentExecution(), false);
+
+  fixture.promptInput.value = 'live note';
+  fixture.pendingImages = [{ mimeType: 'image/png', data: 'next-image' }];
+  assert.equal(fixture.steerCurrentExecution(), false);
+  assert.equal(fixture.pendingImages.length, 1);
+  fixture.pendingImages = [];
+  fixture.currentAgentLoop.isPaused = true;
+  assert.equal(fixture.steerCurrentExecution(), false);
+  assert.equal(fixture.promptInput.value, 'live note');
+  fixture.currentAgentLoop.isPaused = false;
+  assert.equal(fixture.steerCurrentExecution(), true);
+  assert.equal(fixture.promptInput.value, '');
+
+  fixture.promptInput.value = 'queued note';
+  await fixture.handleUserSubmit();
+  const steer = fixture.submitQueueList.firstElementChild.querySelectorAll().find((node) => node.textContent === 'queue.steer');
+  steer.onclick();
+  response.resolve({ ok: true, text: 'done' });
+  await first;
+  assert.deepEqual(notes, ['live note', 'queued note']);
+  assert.deepEqual(messages, ['first goal']);
+  assert.equal(fixture.submitQueue.length, 0);
+});
 
 function loadPanelFunctions(fixture, names) {
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]);
