@@ -1544,7 +1544,8 @@ function passingCiJobs() {
 }
 
 test('CI script changes cannot use green jobs as proof, including under bootstrap', () => {
-  for (const name of ['test', 'test:chromium', 'lint', 'pretest', 'posttest:chromium', 'prelint', 'prepare']) {
+  for (const name of ['test', 'test:chromium', 'lint', 'pretest', 'posttest:chromium', 'prelint', 'prepare',
+    'pretest:coverage', 'test:coverage', 'posttest:coverage']) {
     const { calls, client } = gateClient({
       files: () => [{ filename: 'package.json' }],
       file: (filePath, ref) => {

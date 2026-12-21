@@ -263,8 +263,13 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   const measurementGroups = single?.measurementGroups ?? (groups ? { request: groups, estimated: groups } : null);
   const medianGapMs = single?.medianGapMs ?? null;
   const comparisonMeasurement = single?.comparisonMeasurement ?? null;
-  const times = rows.map((row) => row.time);
-  const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
+  let earliest = Infinity;
+  let latest = -Infinity;
+  for (const { time } of rows) {
+    if (time < earliest) earliest = time;
+    if (time > latest) latest = time;
+  }
+  const period = rows.length ? { start: new Date(earliest).toISOString(), end: new Date(latest).toISOString() } : null;
   return { groups, measurementGroups, configGroups, backendGroups, causes, excluded, otherQueries, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, estimatedSteps, period, medianGapMs, comparisonMeasurement, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn', mixedUsage, unverifiedUsage };
 }
 
@@ -600,21 +605,26 @@ export function formatRunUsage({ runs, malformed, unmatchedLateReports, executio
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const argv = process.argv.slice(2);
-    const cumulativeUsage = argv.includes('--cumulative-usage');
-    const skipRotated = argv.includes('--skip-rotated');
-    const runUsage = argv.includes('--run-usage');
-    const args = argv.filter((arg) => !['--cumulative-usage', '--skip-rotated', '--run-usage'].includes(arg));
-    const sinceIndex = args.indexOf('--since');
+    let cumulativeUsage = false;
+    let skipRotated = false;
+    let runUsage = false;
     let since = -Infinity;
-    if (sinceIndex !== -1) {
-      since = Date.parse(args[sinceIndex + 1]);
-      if (!Number.isFinite(since)) throw new Error('Invalid --since timestamp');
-      args.splice(sinceIndex, 2);
+    let logPath;
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === '--cumulative-usage') cumulativeUsage = true;
+      else if (arg === '--skip-rotated') skipRotated = true;
+      else if (arg === '--run-usage') runUsage = true;
+      else if (arg === '--since' && since === -Infinity) {
+        const value = argv[++i];
+        since = Date.parse(value);
+        if (value?.startsWith('--') || !Number.isFinite(since)) throw new Error('Invalid --since timestamp');
+      } else if (logPath === undefined && !arg.startsWith('--')) logPath = arg;
+      else throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage | --run-usage] [--skip-rotated]');
     }
-    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage | --run-usage] [--skip-rotated]');
     if (runUsage && cumulativeUsage) throw new Error('--run-usage cannot be combined with --cumulative-usage');
-    const selection = args[0]
-      ? { configured: args[0], resolved: args[0], switched: false, files: await logFiles(args[0], { skipRotated }) }
+    const selection = logPath
+      ? { switched: false, files: await logFiles(logPath, { skipRotated }) }
       : await resolveDefaultLogFiles({ env: process.env, skipRotated });
     const { files } = selection;
     if (selection.switched) {

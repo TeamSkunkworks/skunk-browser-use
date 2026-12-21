@@ -16,6 +16,7 @@ const CI_PACKAGE_SCRIPTS = [
   'prelint', 'lint', 'postlint',
   'pretest', 'test', 'posttest',
   'pretest:chromium', 'test:chromium', 'posttest:chromium',
+  'pretest:coverage', 'test:coverage', 'posttest:coverage',
   'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
 ];
 const MAIN_REF = 'main';

@@ -33,12 +33,25 @@ const BASE_CI = [
   '      - run: npm run test:chromium',
 ].join('\n');
 
-test('coverage counts as a unit test execution path only without a file override', () => {
-  const packageJson = { scripts: { test: 'node --test test/test-unit.js' } };
-  const full = parseTestGroups(packageJson, 'run: npm run test:coverage 2>&1 | tee unit.log');
-  assert.deepEqual([...full.ciExecuted], ['test/test-unit.js']);
-  const targeted = parseTestGroups(packageJson, 'run: npm run test:coverage -- test/test-other.js');
-  assert.deepEqual([...targeted.ciExecuted], []);
+test('npm commands only count as full CI suites without appended arguments', () => {
+  const packageJson = { scripts: {
+    test: 'node --test test/test-unit.js',
+    'test:chromium': 'node --test test/test-browser.js',
+    'test:extra': 'node --test test/test-extra.js',
+  } };
+  for (const [command, file] of [
+    ['npm test', 'test/test-unit.js'],
+    ['npm run test:coverage', 'test/test-unit.js'],
+    ['npm run test:chromium', 'test/test-browser.js'],
+    ['npm run test:extra', 'test/test-extra.js'],
+  ]) {
+    for (const suffix of ['', ' 2>&1 | tee unit.log', ' && echo done', '; echo done']) {
+      assert.deepEqual([...parseTestGroups(packageJson, `run: ${command}${suffix}`).ciExecuted], [file]);
+    }
+    for (const suffix of [' -- test/test-other.js', ' test/test-other.js', '-other']) {
+      assert.deepEqual([...parseTestGroups(packageJson, `run: ${command}${suffix}`).ciExecuted], []);
+    }
+  }
 });
 
 test('repository test files all have a CI execution path or helper exception', () => {

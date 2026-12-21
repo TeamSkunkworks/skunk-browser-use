@@ -6,7 +6,7 @@ import { getSharedTokenFile, readSharedToken } from '../bridge/core/auth.js';
 import { MCP_RUN_TIMEOUT_MS } from '../bridge/mcp/mcp-hub.js';
 import { TASKS, judgeRun, percentile, startFixtureServer, summarizeRuns } from './evaluate-tasks.js';
 import { armMutation } from './evaluation-mutation.js';
-import { logFiles, logLines } from './summarize-dev-log.js';
+import { logFiles, logLines, resolveDefaultLogFiles } from './summarize-dev-log.js';
 
 const COHORTS = ['control', 'experiment'];
 const AGENT_KEYS = ['backend', 'model', 'effort'];
@@ -130,7 +130,7 @@ export function pairedRuns(runs) {
   }
   const paired = [];
   for (const pair of pairs.values()) {
-    if (COHORTS.every((name) => pair[name] && !pair[name].error)) {
+    if (COHORTS.every((name) => pair[name] && !pair[name].error && !pair[name].cancelled)) {
       for (const name of COHORTS) paired.push(pair[name]);
     }
   }
@@ -188,7 +188,7 @@ export async function collectComparison({ settings, repetitions, drivers, output
           }
           const mismatch = result && AGENT_KEYS.some((key) => result[key] !== settings[key]);
           if (mismatch) error = '패널의 백엔드·모델·effort가 비교 설정과 일치하지 않습니다.';
-          const cancelled = result?.outcome === 'stopped';
+          const cancelled = result?.outcome === 'stopped' || (!result && !error && signal.aborted);
           const claimedDone = result?.outcome === 'done';
           const verifiedDownloads = downloads.filter(({ filename, content }) => filename === `table-${runId}.tsv`
             && state.table.downloads.some((download) => download.content === content));
@@ -343,10 +343,21 @@ export async function compareLocally(configPath, output) {
   }
   for (const name of COHORTS) {
     const file = config[name].supportLog;
-    if (settings.backend === 'grok' && (typeof file !== 'string' || !file.trim())) {
+    if (file === undefined && settings.backend !== 'grok') continue;
+    if (typeof file !== 'string' || !file.trim()) {
       throw new Error(`${name}.supportLog에 브리지의 지원 로그 경로를 지정하세요.`);
     }
-    if (file) config[name].supportLog = path.resolve(path.dirname(configPath), file);
+    const configured = path.resolve(path.dirname(configPath), file);
+    try {
+      const { resolved, files } = await resolveDefaultLogFiles({ env: { AGY_BRIDGE_DEV_LOG: configured } });
+      for (const log of files) {
+        if (!(await fs.stat(log)).isFile()) throw new Error(`파일이 아닙니다: ${log}`);
+        await fs.access(log, fs.constants.R_OK);
+      }
+      config[name].supportLog = resolved;
+    } catch (error) {
+      throw new Error(`${name}.supportLog를 읽을 수 없습니다: ${error.message}`, { cause: error });
+    }
   }
   const token = process.env.AGY_BRIDGE_TOKEN?.trim() || readSharedToken(getSharedTokenFile()).token;
   if (!token) throw new Error('두 브리지의 공유 토큰을 설정하세요.');
