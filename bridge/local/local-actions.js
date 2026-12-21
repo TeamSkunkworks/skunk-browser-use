@@ -122,11 +122,13 @@ function samePath(a, b) {
   return pathKey(path.resolve(a)) === pathKey(path.resolve(b));
 }
 
+function statId(stats) {
+  return stats.ino === 0n ? null : `${stats.dev}:${stats.ino}`;
+}
+
 async function fileId(file) {
   try {
-    const stats = await fs.promises.stat(file, { bigint: true });
-    if (stats.ino === 0n || stats.ino === 0) return null;
-    return `${stats.dev}:${stats.ino}`;
+    return statId(await fs.promises.stat(file, { bigint: true }));
   } catch {
     return null;
   }
@@ -601,8 +603,33 @@ async function writeFile(action, signal) {
   if (size > WRITE_BYTES_LIMIT) throw new Error(`content is ${size} bytes, the limit is ${WRITE_BYTES_LIMIT}`);
   const dir = path.dirname(file);
   if (dir !== path.parse(file).root) await fs.promises.mkdir(dir, { recursive: true });
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = fs.constants;
+  const target = O_NOFOLLOW ? file : await resolveWriteTarget(file);
+  const flags = O_WRONLY | O_NONBLOCK | O_NOFOLLOW;
   throwIfAborted(signal);
-  await fs.promises.writeFile(file, content, 'utf8');
+  let handle;
+  try {
+    handle = await fs.promises.open(target, flags);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    if (await isSecretFile(target, true)) throw new Error(SECRET_FILE_ERROR);
+    throwIfAborted(signal);
+    handle = await fs.promises.open(target, flags | O_CREAT | O_EXCL);
+  }
+  try {
+    const stats = await handle.stat({ bigint: true });
+    if (!stats.isFile()) throw new Error('path is not a file');
+    const id = statId(stats);
+    const protectedIds = await Promise.all(protectedTokenFiles().map(fileId));
+    if ((id !== null && protectedIds.includes(id)) || await isSecretFile(target, true)) {
+      throw new Error(SECRET_FILE_ERROR);
+    }
+    throwIfAborted(signal);
+    await handle.truncate(0);
+    await handle.writeFile(content, 'utf8');
+  } finally {
+    await handle.close();
+  }
   return `wrote ${size} bytes to ${file}`;
 }
 
