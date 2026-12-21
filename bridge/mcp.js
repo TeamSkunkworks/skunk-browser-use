@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { randomBytes } from 'crypto';
 import http from 'http';
 import { isMainModule } from './core/main-module.js';
 import { getSharedTokenFile, readSharedToken, TOKEN_READY_WAIT_MS } from './core/auth.js';
@@ -323,6 +324,8 @@ export function takeStdioMessages(buffer, {
 
 export function postRpc(token, message, onNotification = () => {}, {
   protocolVersion,
+  signal,
+  stdioScope,
   timeoutMs = CONNECT_TIMEOUT_MS + (message?.method === 'tools/call'
     && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut')
     ? MCP_RUN_TIMEOUT_MS : MCP_READ_TIMEOUT_MS),
@@ -346,7 +349,13 @@ export function postRpc(token, message, onNotification = () => {}, {
   const port = bridgePort();
   return new Promise((resolve) => {
     let req;
+    const cancel = () => {
+      void postRpc(token, {
+        jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: message.id },
+      }, undefined, { protocolVersion, stdioScope });
+    };
     const finish = (response) => {
+      signal?.removeEventListener('abort', cancel);
       clearTimeout(connectTimer);
       clearTimeout(requestTimer);
       resolve(response);
@@ -367,9 +376,12 @@ export function postRpc(token, message, onNotification = () => {}, {
           accept: 'application/json, text/event-stream',
           authorization: `Bearer ${token}`,
           ...(protocolVersion === undefined ? {} : { 'mcp-protocol-version': protocolVersion }),
+          ...(stdioScope === undefined ? {} : { 'x-mcp-stdio-request': stdioScope }),
         },
       }, (res) => {
         if (String(res.headers['content-type'] || '').split(';')[0].trim() === 'text/event-stream') {
+          if (signal?.aborted) cancel();
+          else signal?.addEventListener('abort', cancel, { once: true });
           res.setEncoding('utf8');
           let buffer = '';
           let response = null;
@@ -467,31 +479,41 @@ export async function runMcpStdio({
       write(rpcError(null, -32600, 'Invalid Request'));
       return;
     }
-    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
-      const active = activeRequests.get(message.params.requestId);
-      if (active) active.cancelled = true;
+    if (message.method === 'notifications/cancelled' && !expectsResponse(message)) {
+      activeRequests.get(message.params?.requestId)?.abort();
+      return;
     }
-    const active = expectsResponse(message) ? { cancelled: false } : null;
+    if (expectsResponse(message) && activeRequests.has(message.id)) {
+      write(rpcError(null, -32600, 'Request ID already in use'));
+      return;
+    }
+    const active = expectsResponse(message) ? new AbortController() : null;
+    const execution = message.method === 'tools/call'
+      && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut');
     if (active) activeRequests.set(message.id, active);
     let answered = false;
     const task = Promise.resolve().then(async () => {
+      if (execution && active?.signal.aborted) return;
       const response = await post(message, (notification) => {
         const token = message.params?._meta?.progressToken;
-        if (expectsResponse(message) && token !== undefined && !active.cancelled
+        if (active && token !== undefined && !active.signal.aborted
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
           && notification.params?.progressToken === token) write(notification);
-      }, { protocolVersion: message.method === 'initialize' ? undefined : protocolVersion });
+      }, {
+        protocolVersion: message.method === 'initialize' ? undefined : protocolVersion,
+        ...(execution && active ? { signal: active.signal, stdioScope: randomBytes(16).toString('hex') } : {}),
+      });
       if (message.method === 'initialize' && expectsResponse(message)
         && typeof response?.result?.protocolVersion === 'string') {
         protocolVersion = response.result.protocolVersion;
       }
-      if (active?.cancelled) return;
+      if (active?.signal.aborted) return;
       if (expectsResponse(message)) {
         answered = true;
         write(response || rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.'));
       }
     }).catch((err) => {
-      if (!answered && !active?.cancelled && expectsResponse(message)) {
+      if (!answered && active && !active.signal.aborted) {
         answered = true;
         const invalidHeader = err?.code === 'ERR_INVALID_CHAR' || err?.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
         try {

@@ -15,7 +15,7 @@ import { pickDefaultModel } from '../extension/shared/model-options.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
 import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
 import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
-import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
+import { handleMcpRpc, incomingQueryScope, isRpcRequest, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
 import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
@@ -290,6 +290,26 @@ function readHttpBody(req, limit) {
   });
 }
 
+const mcpSessionKey = crypto.randomBytes(32);
+const mcpRequests = new Map();
+const mcpStdioScope = /^[0-9a-f]{32}$/;
+
+function signMcpSession(id) {
+  return crypto.createHmac('sha256', mcpSessionKey).update(id).digest('hex');
+}
+
+function validMcpSession(session) {
+  if (!/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(session)) return false;
+  return crypto.timingSafeEqual(
+    Buffer.from(session.slice(33), 'hex'),
+    Buffer.from(signMcpSession(session.slice(0, 32)), 'hex'),
+  );
+}
+
+function mcpRequestKey(scope, id) {
+  return scope && (typeof id === 'string' || Number.isFinite(id)) ? JSON.stringify([scope, id]) : null;
+}
+
 async function handleMcpHttp(req, res) {
   res.removeHeader('Access-Control-Allow-Origin');
   res.removeHeader('Access-Control-Allow-Headers');
@@ -335,27 +355,69 @@ async function handleMcpHttp(req, res) {
     mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  const stream = message?.method === 'tools/call' && Object.hasOwn(message, 'id')
+  const session = req.headers['mcp-session-id'];
+  if (session !== undefined && !validMcpSession(session)) {
+    mcpJson(res, 404, { jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Unknown MCP session' } });
+    return;
+  }
+  const stdioScope = req.headers['x-mcp-stdio-request'];
+  const scope = session ?? (mcpStdioScope.test(stdioScope) ? stdioScope : null);
+  const rpc = isRpcRequest(message);
+  const hasId = rpc && Object.hasOwn(message, 'id');
+  if (rpc && !hasId && message.method === 'notifications/cancelled') {
+    mcpRequests.get(mcpRequestKey(scope, message.params?.requestId))?.abort();
+    res.writeHead(202);
+    res.end();
+    return;
+  }
+  const initializing = hasId && message.method === 'initialize';
+  const key = hasId && !initializing ? mcpRequestKey(scope, message.id) : null;
+  if (mcpRequests.has(key)) {
+    mcpJson(res, 400, { jsonrpc: '2.0', id: message.id, error: { code: -32600, message: 'Request ID already in use' } });
+    return;
+  }
+  const controller = key ? new AbortController() : null;
+  if (controller) mcpRequests.set(key, controller);
+  const stream = hasId && message.method === 'tools/call'
     && String(req.headers.accept || '').split(',').some((item) => {
       const [type, ...parameters] = item.trim().toLowerCase().split(';');
       return type.trim() === 'text/event-stream' && !parameters.some((param) => /^q\s*=\s*0(?:\.0*)?$/.test(param.trim()));
     });
+  const startStream = () => {
+    if (res.headersSent || res.destroyed || res.writableEnded) return;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    res.flushHeaders();
+  };
   const sendEvent = (value) => {
-    if (res.destroyed || res.writableEnded) return;
-    if (!res.headersSent) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-      res.flushHeaders();
-    }
+    if (controller?.signal.aborted || res.destroyed || res.writableEnded) return;
+    startStream();
     res.write(`event: message\ndata: ${JSON.stringify(value)}\n\n`);
   };
-  const response = await handleMcpRpc(message, {
-    onProgress: stream ? sendEvent : undefined,
-    callTool: async (name, args, context) => {
-      if (shuttingDown) return { ok: false, error: 'Bridge shutting down' };
-      console.log(`[Bridge] MCP ${name}`);
-      return dispatchMcpTool(name, args, context);
-    },
-  });
+  let response;
+  try {
+    response = await handleMcpRpc(message, {
+      onProgress: stream ? sendEvent : undefined,
+      callTool: (name, args, context) => {
+        if (shuttingDown) return { ok: false, error: 'Bridge shutting down' };
+        console.log(`[Bridge] MCP ${name}`);
+        const result = dispatchMcpTool(name, args, { ...context, signal: controller?.signal });
+        if (controller && stream && (name === 'run_goal' || name === 'run_shortcut')) startStream();
+        return result;
+      },
+    });
+  } finally {
+    if (controller) mcpRequests.delete(key);
+  }
+  if (res.destroyed) return;
+  if (controller?.signal.aborted) {
+    if (!res.headersSent) res.writeHead(202);
+    res.end();
+    return;
+  }
+  if (initializing && response?.result) {
+    const id = crypto.randomBytes(16).toString('hex');
+    res.setHeader('Mcp-Session-Id', `${id}.${signMcpSession(id)}`);
+  }
   if (!response) {
     res.writeHead(202);
     res.end();
