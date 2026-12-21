@@ -342,6 +342,10 @@ process.once('exit', () => {
   }
 });
 
+function canViewImages({ scope, attachments, screenToModel }) {
+  return imageAttachmentsAllowed(scope) && (attachments.length > 0 || screenToModel);
+}
+
 export class AgentSession {
   constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, mcpAllowedHosts, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
@@ -354,7 +358,6 @@ export class AgentSession {
     this.userInstructions = normalizeUserInstructions(userInstructions);
     this.threadContext = threadContext || [];
     this.attachments = Array.isArray(attachments) ? attachments : [];
-    this.viewsImages = false;
     this.runId = runId || '';
     this.conversationId = conversationId || '';
     this.newRunPending = false;
@@ -378,6 +381,7 @@ export class AgentSession {
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
     this.screenToModel = Boolean(screenToModel);
+    this.viewsImages = canViewImages(this);
     this.screenFrames = 0;
     this.lastScreenshot = null;
     this.turns = 0;
@@ -1015,7 +1019,7 @@ export class AgySession extends AgentSession {
   }
 
   writeAgentDefinition() {
-    this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
+    this.viewsImages = canViewImages(this);
     const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
     fs.mkdirSync(agentDir, { recursive: true });
     fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');

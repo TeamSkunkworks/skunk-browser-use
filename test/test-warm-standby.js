@@ -5,8 +5,7 @@ import vm from 'node:vm';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from '../extension/settings/user-instructions.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
-import { imageAttachmentsAllowed } from '../extension/shared/exec-scope.js';
-import { AgySessionError } from '../bridge/backends/agy-session.js';
+import { AgySession, AgySessionError } from '../bridge/backends/agy-session.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 
@@ -14,14 +13,14 @@ process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } = await import('../bridge/server.js');
 const { askSession, rememberRunImages } = await import('../bridge/core/session-registry.js');
 
-test('standby matches model, effort and effective image capabilities when arming and claiming', async () => {
-  setSessionFactory((options) => ({
-    ...options, proc: { exitCode: null }, dead: false,
-    async start() {
-      this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
-    },
-    async close() { this.dead = true; },
-  }));
+test('standby matches model, effort and effective image capabilities before startup finishes', async () => {
+  const { promise: startup, resolve: finishStartup } = Promise.withResolvers();
+  class PendingAgySession extends AgySession {
+    start() { return startup; }
+    isLive() { return !this.dead; }
+    async close() { this.dead = true; }
+  }
+  setSessionFactory((options) => new PendingAgySession({ ...options, agyPath: 'agy' }));
   const ws = {};
   const options = { backend: 'agy', scope: 'local-read', model: '', runId: 'run', conversationId: 'thread' };
   try {
@@ -42,12 +41,13 @@ test('standby matches model, effort and effective image capabilities when arming
     rememberRunImages(ws, options.runId, [{ mimeType: 'image/png', data: 'AAAA' }]);
     const viewer = armStandbySession(ws, highOptions);
     assert.equal(high.dead, true);
-    assert.equal(viewer.viewsImages, true);
     assert.equal(armStandbySession(ws, highOptions), viewer);
-    const screenOptions = { ...highOptions, screenToModel: true };
+    const screenOptions = { ...highOptions, runId: 'screen-run', screenToModel: true };
     const screen = armStandbySession(ws, screenOptions);
     assert.equal(viewer.dead, true);
+    assert.equal(armStandbySession(ws, screenOptions), screen);
     assert.equal(claimStandbySession(ws, screenOptions), screen);
+    assert.equal(screen.dead, false);
     await screen.close();
 
     const browserOptions = { ...screenOptions, scope: 'browser' };
@@ -58,6 +58,7 @@ test('standby matches model, effort and effective image capabilities when arming
     assert.equal(claimStandbySession(ws, browserOptions), browser);
     await browser.close();
   } finally {
+    finishStartup();
     await closeAllStandbySessions();
     resetSessionFactory();
   }
