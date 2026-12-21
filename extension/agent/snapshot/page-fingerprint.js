@@ -30,7 +30,7 @@ export function controlKey(control) {
     item.expanded || '',
     item.disabled ? 1 : 0,
     typeof item.checked === 'boolean' ? (item.checked ? 1 : 0) : (item.checked || 0),
-    item.pressed ? 1 : 0,
+    item.pressed === 'mixed' ? 'mixed' : item.pressed ? 1 : 0,
     item.selected ? 1 : 0,
     item.readonly ? 1 : 0,
     item.required ? 1 : 0,
@@ -105,13 +105,14 @@ function controlFromObservation(el) {
     tag: String(item.tag || '').toLowerCase(),
     role: item.role || '',
     href: item.href || '',
-    expanded: item.expanded || (stateHas(item.state, 'expanded') ? 'true' : ''),
+    expanded: item.expanded || (stateHas(item.state, 'expanded') ? 'true' : stateHas(item.state, 'collapsed') ? 'false' : ''),
     disabled: Boolean(item.disabled) || stateHas(item.state, 'disabled'),
     checked: stateHas(item.state, 'mixed') ? 'mixed' : Boolean(item.checked) || stateHas(item.state, 'checked'),
-    pressed: stateHas(item.state, 'pressed'),
+    pressed: stateValue(item.state, 'pressed') === 'mixed' ? 'mixed' : stateHas(item.state, 'pressed'),
     selected: stateHas(item.state, 'selected'),
     readonly: stateHas(item.state, 'readonly'),
     required: stateHas(item.state, 'required'),
+    current: stateValue(item.state, 'current'),
     invalid: stateValue(item.state, 'invalid'),
     sort: stateValue(item.state, 'sort'),
     shown,
@@ -288,6 +289,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       const tag = String(el.tagName || '').toLowerCase();
       const ariaLabel = el.getAttribute('aria-label') || '';
+      const pressed = el.getAttribute('aria-pressed');
       controls.push({
         tag,
         role: el.getAttribute('role') || '',
@@ -295,7 +297,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         expanded: el.getAttribute('aria-expanded') || '',
         disabled: controlDisabled(el),
         checked: controlCheckedState(el),
-        pressed: el.getAttribute('aria-pressed') === 'true',
+        pressed: pressed === 'mixed' ? 'mixed' : pressed === 'true',
         selected: Boolean(el.selected) || el.getAttribute('aria-selected') === 'true',
         readonly: Boolean(el.readOnly) || el.getAttribute('aria-readonly') === 'true',
         required: Boolean(el.required) || el.getAttribute('aria-required') === 'true',

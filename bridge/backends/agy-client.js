@@ -1305,13 +1305,20 @@ function actionFieldIsEmpty(value) {
   return value == null || (typeof value === 'string' && value.trim() === '');
 }
 
+function hasKeyArg(value) {
+  return value === ' ' || !actionFieldIsEmpty(value);
+}
+
 function hoistArgsFields(action) {
   const nested = action.args;
   if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return;
   let moved = false;
   for (const key of HOISTABLE_ARG_FIELDS) {
     if (!Object.prototype.hasOwnProperty.call(nested, key)) continue;
-    if (!actionFieldIsEmpty(action[key]) || nested[key] == null) continue;
+    const present = action.action === 'press_key' && key === 'key'
+      ? hasKeyArg(action[key])
+      : !actionFieldIsEmpty(action[key]);
+    if (present || nested[key] == null) continue;
     action[key] = nested[key];
     delete nested[key];
     moved = true;
@@ -1533,7 +1540,7 @@ const REQUIRED_ARG_RULES = {
   javascript: { ok: (a) => hasAny(a, ['code', 'script', 'text']), need: 'a "code"' },
   wait: { ok: (a) => hasAny(a, ['ref', 'text', 'url', 'timeoutMs']), need: 'a "ref", "text", "url" or "timeoutMs"' },
   call_tool: { ok: (a) => hasAny(a, ['tool', 'text']), need: 'a "tool"' },
-  press_key: { ok: (a) => isPresent(a.key), need: 'a "key"' },
+  press_key: { ok: (a) => hasKeyArg(a.key), need: 'a "key"' },
   history: { ok: (a) => isPresent(a.go), need: 'a "go" of "back", "forward" or "reload"' },
   dialog: { ok: (a) => typeof a.accept === 'boolean', need: 'a boolean "accept"' },
   get_read_result: { ok: (a) => typeof a.id === 'string' && a.id.trim() !== '', need: 'an "id" string' },

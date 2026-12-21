@@ -56,9 +56,13 @@ function renderedNode(el) {
   return rect.width > 0 && rect.height > 0;
 }
 
+function hiddenTextStyle(style) {
+  return hiddenStyle(style) || style.opacity === '0';
+}
+
 function reachableNode(doc, node, styleOf = styleFor(doc)) {
   if (insideClosedDetails(node)) return false;
-  const hiddenAt = (el) => hiddenStyle(styleOf(el));
+  const hiddenAt = (el) => hiddenTextStyle(styleOf(el));
   let inert = true;
   let el = node;
   while (el && el !== doc.body) {
@@ -205,7 +209,7 @@ function activeModalsIn(doc, styleOf = styleFor(doc)) {
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 
-const modalOnlyHelpers = [inertNode, nativeModalNode, styleFor, insideNode, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+const modalOnlyHelpers = [inertNode, nativeModalNode, styleFor, insideNode, renderedNode, hiddenTextStyle, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
 const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, closedDetailsSummary, insideClosedDetails, ...modalOnlyHelpers];
 
 export function pageModalHelpersSource({ includeTraversalHelpers = true } = {}) {
@@ -221,7 +225,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
 
   const styleOf = styleFor(doc, styles);
 
-  const isHidden = (node) => hiddenStyle(styleOf(node));
+  const isHidden = (node) => hiddenTextStyle(styleOf(node));
 
   function isBlockLevel(node) {
     return !['inline', 'contents', 'inline-block'].includes(styleOf(node).display);
@@ -336,7 +340,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
       if (node.nodeType !== 1 || (skippedTag(node) && node.tagName !== 'TEXTAREA')) return;
       const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       const style = styleOf(node);
-      if (style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0' || zeroAreaClip(style)) return;
+      if (hiddenTextStyle(style) || zeroAreaClip(style)) return;
       if (isSensitiveValueControl(node)) {
         if (isEditableElement(node)) return;
         const visitActions = (parent) => {

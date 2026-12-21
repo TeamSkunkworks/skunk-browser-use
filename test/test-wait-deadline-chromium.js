@@ -149,3 +149,81 @@ test('Chromium wait preserves visible, hidden, ref, url and dynamically attached
     assert.equal((await ctl.waitFor(1, { text: 'Frame ready', state: 'hidden', timeoutMs: 1000 })).reason, 'timeout');
   });
 });
+
+test('Chromium wait matches selected option labels, not other choices', { timeout: 5000 }, async (t) => {
+  await withController(t, async ({ ctl, page }) => {
+    await page.setContent(`
+      <select>
+        <option value="one" label="First choice" selected>Fallback wording</option>
+        <optgroup label="Other">
+          <option value="two">Second choice</option>
+        </optgroup>
+      </select>
+    `);
+    const waitText = (text, state = 'visible') => ctl.waitFor(1, { text, state, timeoutMs: 500 });
+    assert.deepEqual(await waitText('First choice'), { ok: true, detail: 'visible' });
+    assert.deepEqual(await waitText('Fallback wording', 'hidden'), { ok: true, detail: 'hidden' });
+    assert.deepEqual(await waitText('Second choice', 'hidden'), { ok: true, detail: 'hidden' });
+    await page.locator('select').selectOption('two');
+    assert.deepEqual(await waitText('Second choice'), { ok: true, detail: 'visible' });
+    assert.deepEqual(await waitText('First choice', 'hidden'), { ok: true, detail: 'hidden' });
+  });
+});
+
+test('Chromium wait uses image-map geometry and ignores transparent content', { timeout: 5000 }, async (t) => {
+  await withController(t, async ({ ctl, page }) => {
+    await page.setContent(`
+      <div id="image-host">
+        <img usemap="#menu" width="100" height="80"
+             src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      </div>
+      <map name="menu">
+        <area data-agy-ref="1" shape="rect" coords="0,0,50,40" href="#region">
+        <area data-agy-ref="2" shape="rect" coords="0,0,0,40" href="#empty">
+      </map>
+      <button data-agy-ref="3" style="opacity:0">Transparent button</button>
+      <div id="fade" style="opacity:0">
+        <main><button data-agy-ref="4">Transparent panel</button></main>
+        <iframe srcdoc="<p>Transparent frame</p>"></iframe>
+      </div>
+    `);
+    const wait = (conditions) => ctl.waitFor(1, { timeoutMs: 500, ...conditions });
+    assert.deepEqual(await wait({ ref: 1 }), { ok: true, detail: 'visible' });
+    for (const ref of [2, 3, 4]) {
+      assert.deepEqual(await wait({ ref, state: 'hidden' }), { ok: true, detail: 'hidden' });
+    }
+    for (const text of ['Transparent panel', 'Transparent frame']) {
+      assert.deepEqual(await wait({ text, state: 'hidden' }), { ok: true, detail: 'hidden' });
+    }
+    await page.evaluate(() => {
+      document.getElementById('image-host').style.opacity = '0';
+      document.getElementById('fade').style.opacity = '1';
+    });
+    assert.deepEqual(await wait({ ref: 1, state: 'hidden' }), { ok: true, detail: 'hidden' });
+    assert.deepEqual(await wait({ ref: 4, text: 'Transparent panel' }), { ok: true, detail: 'visible' });
+    assert.deepEqual(await wait({ text: 'Transparent frame' }), { ok: true, detail: 'visible' });
+  });
+});
+
+test('Chromium wait masks retained sensitive fields in the page and child frames', { timeout: 5000 }, async (t) => {
+  await withController(t, async ({ ctl, page }) => {
+    const mainValue = 'granite meadow';
+    const frameValue = 'copper meadow';
+    await page.route('https://wait.test/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: new URL(route.request().url()).pathname === '/frame'
+        ? `<div id="frame-entry" contenteditable>${frameValue}</div><p>Frame notice</p>`
+        : `<div id="page-entry" contenteditable>${mainValue}</div><iframe src="/frame"></iframe>`,
+    }));
+    await page.goto('https://wait.test/');
+
+    const stored = new Map();
+    ctl.storedSecretsByTab.set(1, stored);
+    ctl.rememberStoredSecrets(stored, 'main-value', [mainValue], { tag: 'div', id: 'page-entry' }, ['wait.test']);
+    ctl.rememberStoredSecrets(stored, 'frame-value', [frameValue], { tag: 'div', id: 'frame-entry' }, ['wait.test']);
+    const waitText = (text, state = 'visible') => ctl.waitFor(1, { text, state, timeoutMs: 500 });
+    assert.deepEqual(await waitText(mainValue, 'hidden'), { ok: true, detail: 'hidden' });
+    assert.deepEqual(await waitText(frameValue, 'hidden'), { ok: true, detail: 'hidden' });
+    assert.deepEqual(await waitText('Frame notice'), { ok: true, detail: 'visible' });
+  });
+});

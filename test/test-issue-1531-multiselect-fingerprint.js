@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getPageFingerprintScript } from '../extension/agent/snapshot/page-fingerprint.js';
+import { getPageFingerprintScript, stallSignature } from '../extension/agent/snapshot/page-fingerprint.js';
 
 function makeSelect({ multiple = false, value = '', selected = [] } = {}) {
   return {
@@ -28,6 +28,30 @@ function fingerprintOf(elements) {
   const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript()}`);
   return run(doc, { href: 'https://example.com/filter' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
 }
+
+test('stall detection sees current page, collapsed controls, and mixed toggle states', () => {
+  const signature = (...states) => stallSignature({
+    url: 'https://example.com/wizard',
+    interactiveElements: states.map((state, i) => ({ tag: 'button', text: ['Previous', 'Next'][i], state })),
+  });
+  assert.notEqual(signature('current=page', ''), signature('', 'current=page'));
+  assert.notEqual(signature('current=page'), signature('current=step'));
+  assert.notEqual(signature('current'), signature(''));
+  assert.notEqual(signature('collapsed'), signature(''));
+  assert.notEqual(signature('expanded'), signature('collapsed'));
+  assert.notEqual(signature('pressed=mixed'), signature('pressed'));
+  assert.notEqual(signature('pressed=mixed'), signature('pressed=false'));
+});
+
+test('live fingerprint distinguishes a mixed toggle from pressed and unpressed', () => {
+  const fingerprint = (pressed) => fingerprintOf([{
+    ...makeSelect(),
+    tagName: 'BUTTON',
+    getAttribute: (name) => name === 'aria-pressed' ? pressed : null,
+  }]);
+  assert.notEqual(fingerprint('mixed'), fingerprint('true'));
+  assert.notEqual(fingerprint('mixed'), fingerprint('false'));
+});
 
 test('a multiple select fingerprint includes later selected option values', () => {
   const firstOnly = fingerprintOf([makeSelect({ multiple: true, value: 'open', selected: ['open'] })]);

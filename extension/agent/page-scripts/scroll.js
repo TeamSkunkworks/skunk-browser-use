@@ -1,3 +1,4 @@
+import { pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
 import { findRefSource, sanitizeRef } from './shared.js';
 
 const horizontalScrollSource = `
@@ -13,6 +14,9 @@ export function buildSmartScrollScript(deltaX, deltaY) {
     const dx = ${x};
     const dy = ${y};
     ${horizontalScrollSource}
+    ${pageModalHelpersSource()}
+    const modals = activeModalsIn(document);
+    const modalOpen = modals.length > 0;
     const px = window.innerWidth / 2;
     const py = window.innerHeight / 2;
     let start = document.elementFromPoint(px, py);
@@ -39,17 +43,20 @@ export function buildSmartScrollScript(deltaX, deltaY) {
       return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
     };
     let node = start;
-    while (node && node !== document.body && node !== document.documentElement) {
+    while (node && node !== document.body && node !== document.documentElement
+      && (!modalOpen || modals.some((modal) => insideNode(node, modal)))) {
       if (movable(node)) return scroll(node, 'container');
       node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     const page = document.scrollingElement || document.documentElement;
-    const pageCanScroll = (dy > 0 ? window.scrollY + page.clientHeight < page.scrollHeight - 1 : dy < 0 && window.scrollY > 0) ||
-      (dx !== 0 && canMoveHorizontally(window.scrollX, page.scrollWidth - page.clientWidth, window.getComputedStyle(document.documentElement).direction));
+    const pageCanScroll = !modalOpen && (
+      (dy > 0 ? window.scrollY + page.clientHeight < page.scrollHeight - 1 : dy < 0 && window.scrollY > 0) ||
+      (dx !== 0 && canMoveHorizontally(window.scrollX, page.scrollWidth - page.clientWidth, window.getComputedStyle(document.documentElement).direction))
+    );
     if (!pageCanScroll) {
       let best = null;
       let bestArea = 0;
-      const stack = [document.documentElement];
+      const stack = modalOpen ? modals : [document.documentElement];
       for (let i = 0; stack.length && i < 20000; i++) {
         const el = stack.pop();
         if (movable(el)) {
@@ -64,7 +71,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
       }
       if (best) return scroll(best, 'container');
     }
-    return scroll(window, 'window');
+    return modalOpen ? { ok: true, target: 'container', moved: false } : scroll(window, 'window');
   })()`;
 }
 
