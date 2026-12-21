@@ -1490,7 +1490,8 @@ export class CdpController extends CdpSessionManager {
       const result = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000, { allowDuringDialog: true });
       const frame = result?.frameTree?.frame;
       if (!frame?.id || !frame.loaderId || !frame.url || revision !== this.mainDocumentRevision) return null;
-      return { id: JSON.stringify([frame.id, frame.loaderId, revision]), loaderId: frame.loaderId, url: frame.url };
+      const url = frame.url.includes('#') ? frame.url : frame.url + (frame.urlFragment || '');
+      return { id: JSON.stringify([frame.id, frame.loaderId, revision]), loaderId: frame.loaderId, url };
     });
   }
   async frameDocumentSource(tabId, { frameId, sessionId } = {}) {

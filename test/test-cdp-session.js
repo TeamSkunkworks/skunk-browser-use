@@ -6,6 +6,22 @@ import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
+test('main document reports same-document fragment changes without changing its ID', async () => {
+  const controller = new CdpController();
+  controller.withSession = (tabId, work) => work({ tabId });
+  const frame = { id: 'main', loaderId: 'loader', url: 'https://example.com/' };
+  controller.sendCommand = async () => ({ frameTree: { frame } });
+
+  const initial = await controller.readMainDocument(1);
+  frame.urlFragment = '#/items/2';
+  const current = await controller.readMainDocument(1);
+  assert.equal(current.id, initial.id);
+  assert.equal(current.url, 'https://example.com/#/items/2');
+
+  frame.url = current.url;
+  assert.equal((await controller.readMainDocument(1)).url, current.url);
+});
+
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();
   controller.withSession = (tabId, work) => work({ tabId });
