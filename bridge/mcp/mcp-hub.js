@@ -151,7 +151,7 @@ export function dispatchMcpTool(name, args, { onProgress, signal } = {}) {
     || (name === 'get_run_status' && !owner);
   const ws = owner?.panel ?? (tabIndependentRead ? selectMcpReadSocket() : selectMcpPanel(panels.values())?.ws);
   if (!ws) {
-    const error = !tabIndependentRead && panels.size ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR;
+    const error = !tabIndependentRead && selectMcpReadSocket() ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR;
     return Promise.resolve({ ok: false, error });
   }
   nextId += 1;

@@ -812,7 +812,11 @@ wss.on('connection', (ws) => {
         await closeSession(ws);
         await closeSession(ws, isolatedSessions);
         mcpGoalRuns.delete(ws);
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+          } catch {}
+        }
         return;
       }
 

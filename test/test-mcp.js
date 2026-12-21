@@ -427,6 +427,29 @@ test('stdio writes large UTF-8 frames in order despite EAGAIN and short writes',
   )).join(''));
 });
 
+test('stdio writes later responses after a response fails to serialize', async (t) => {
+  const chunks = [];
+  const errors = [];
+  t.mock.method(process.stderr, 'write', (text) => { errors.push(text); return true; });
+  t.mock.method(fs, 'write', (_fd, buffer, offset, length, _position, callback) => {
+    chunks.push(buffer.subarray(offset, offset + length));
+    callback(null, length);
+  });
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield [1, 2, 3].map((id) => `${JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })}\n`).join('');
+    })(),
+    post: async ({ id }) => ({ jsonrpc: '2.0', id, result: id === 2 ? 1n : {} }),
+  });
+  assert.deepEqual(Buffer.concat(chunks).toString().trim().split('\n').map((line) => JSON.parse(line)), [
+    { jsonrpc: '2.0', id: 1, result: {} },
+    { jsonrpc: '2.0', id: 3, result: {} },
+  ]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /BigInt/);
+});
+
 test('stdio does not append another frame after a permanent partial-write failure', async (t) => {
   let writes = 0;
   const errors = [];
@@ -444,7 +467,7 @@ test('stdio does not append another frame after a permanent partial-write failur
     post: async ({ id }) => ({ jsonrpc: '2.0', id, result: {} }),
   });
   assert.equal(writes, 2);
-  assert.match(errors.join(''), /broken pipe/);
+  assert.deepEqual(errors, ['broken pipe\n']);
 });
 
 test('stdio neither replays a consumed message nor loses a partial frame when an error reply fails', async (t) => {
@@ -1713,6 +1736,18 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
     assert.deepEqual(executions, [22, 22]);
   } finally {
     resetMcpHub();
+  }
+});
+
+test('MCP distinguishes disconnected panels from open panels without a focused tab', async (t) => {
+  t.after(resetMcpHub);
+  const panel = { readyState: WebSocket.OPEN, send() { assert.fail('should not send to this panel'); } };
+  noteMcpPanel(panel, { tabId: 1, focused: false });
+  assert.match((await dispatchMcpTool('observe_current_tab', {})).error, /^현재 포커스된 Chrome 창/);
+
+  for (const readyState of [WebSocket.CLOSING, WebSocket.CLOSED]) {
+    panel.readyState = readyState;
+    assert.deepEqual(await dispatchMcpTool('observe_current_tab', {}), { ok: false, error: MCP_NO_PANEL_ERROR });
   }
 });
 

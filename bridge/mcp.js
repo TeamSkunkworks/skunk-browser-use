@@ -45,9 +45,13 @@ function loadToken() {
 
 function createMessageWriter() {
   let output = Promise.resolve();
+  let closed = false;
   return (message) => {
-    output = output.then(async () => {
-      const frame = Buffer.from(`${JSON.stringify(message)}\n`);
+    if (closed) return;
+    const json = JSON.stringify(message);
+    const task = output.then(async () => {
+      if (closed) return;
+      const frame = Buffer.from(`${json}\n`);
       for (let offset = 0; offset < frame.length;) {
         const written = await new Promise((resolve, reject) => {
           fs.write(1, frame, offset, frame.length - offset, null, (err, bytes) => {
@@ -59,7 +63,8 @@ function createMessageWriter() {
         else await new Promise((resolve) => setTimeout(resolve, 1));
       }
     });
-    return output;
+    output = task.catch(() => { closed = true; });
+    return task;
   };
 }
 
