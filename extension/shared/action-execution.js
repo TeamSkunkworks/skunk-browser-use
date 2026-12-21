@@ -7,7 +7,7 @@ const codesByStatus = new Map([
   ])],
   ['skipped', new Set([
     'stale_document', 'needs_confirm', 'confirmation_stopped', 'user_skipped', 'blocked', 'paused', 'stopped',
-    'approval_changed', 'scope_blocked', 'observation_failed', 'dialog_open', 'budget_limit', 'tab_changed',
+    'approval_changed', 'scope_blocked', 'observation_failed', 'dialog_open', 'budget_limit', 'tab_changed', 'user_note',
   ])],
   ['reobserve', new Set(['action_failed', 'stale_document', 'skipped'])],
 ]);

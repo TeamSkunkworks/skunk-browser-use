@@ -6,6 +6,7 @@ export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
 export const MAX_FRAME_PROBES = MAX_FRAME_TEXTS * 4;
 const MAX_FRAME_VISITS = MAX_FRAME_TEXTS + MAX_FRAME_PROBES;
+const MAX_SHADOW_VISITS = 256;
 export const UNREAD_FRAME_LABEL_LIMIT = 5;
 export const SRCDOC_FRAME_LABEL = 'about:srcdoc';
 
@@ -73,21 +74,14 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   const blocks = [];
   const skipped = [];
   let blankOrder = 0;
-  let remaining = MAX_FRAME_VISITS;
-  let exhausted = false;
+  let remainingFrames = MAX_FRAME_VISITS;
+  let remainingShadows = MAX_SHADOW_VISITS;
+  let skippedFrame = false;
   let skippedShadow = false;
+  let hitShadowLimit = false;
 
   function markSkippedShadow() {
     skippedShadow = true;
-  }
-
-  function takeVisit() {
-    if (remaining > 0) {
-      remaining -= 1;
-      return true;
-    }
-    exhausted = true;
-    return false;
   }
 
   function visit(root) {
@@ -97,12 +91,20 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
       const shadow = node.shadowRoot;
       if (shadow) {
         if (blocks.length >= max) markSkippedShadow();
-        else if (takeVisit()) visit(shadow);
-        if (exhausted) return;
+        else if (remainingShadows === 0) hitShadowLimit = true;
+        else {
+          remainingShadows -= 1;
+          visit(shadow);
+          if (skippedFrame) return;
+        }
       }
       const tag = String(node.tagName || '').toUpperCase();
       if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
-      if (!takeVisit()) return;
+      if (remainingFrames === 0) {
+        skippedFrame = true;
+        return;
+      }
+      remainingFrames -= 1;
       let inner;
       try { inner = node.contentDocument; } catch { continue; }
       if (!inner) continue;
@@ -114,7 +116,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
         visit(inner);
-        if (exhausted) return;
+        if (skippedFrame) return;
       } else if (!blank) {
         skipped.push(redactFrameLabel(inner.URL));
       } else if (isNonEmptyFrameDoc(inner, markSkippedShadow)) {
@@ -125,7 +127,8 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   visit(doc);
   if (skipped.length) blocks.push(unreadFramesNote(skipped));
   if (skippedShadow) blocks.push('[프레임 텍스트 표시 한도에 도달해 일부 Shadow DOM 내부를 확인하지 않았습니다]');
-  if (exhausted) blocks.push('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]');
+  if (hitShadowLimit) blocks.push('[탐색 상한으로 일부 Shadow DOM 내부를 확인하지 못했습니다]');
+  if (skippedFrame) blocks.push('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]');
   return blocks;
 }
 
@@ -136,6 +139,7 @@ export function frameTextHelpersSource() {
     `const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};`,
     `const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};`,
     `const MAX_FRAME_VISITS = ${MAX_FRAME_VISITS};`,
+    `const MAX_SHADOW_VISITS = ${MAX_SHADOW_VISITS};`,
     `const UNREAD_FRAME_LABEL_LIMIT = ${UNREAD_FRAME_LABEL_LIMIT};`,
     `const SRCDOC_FRAME_LABEL = ${JSON.stringify(SRCDOC_FRAME_LABEL)};`,
   ].join('\n');

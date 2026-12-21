@@ -1,3 +1,4 @@
+import { activationKeyName } from './cdp/cdp-key-utils.js';
 import { sensitiveFieldFlags } from './snapshot/dom-snapshot.js';
 import { clipText, publicPageUrl } from './page-tools.js';
 import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from '../shared/confusables.js';
@@ -5,29 +6,20 @@ import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from '../shared/con
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|전송|구매|주문|송금|이체|환불|해지|탈퇴|지불|납부|출금|충전|입금|지우기|비우기|폐기|구독\s*취소|계정\s*비활성화|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|withdraw(?:s|al|als|ing|n)?|deactivat(?:e|es|ed|ing|ion|ions)|revok(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|empty\s+(?:the\s+)?trash|move\s+(?:\w+\s+)?to\s+(?:the\s+)?trash|terminat(?:e|es|ed|ing)\s+(?:my\s+|your\s+|the\s+)?accounts?|close\s+(?:my\s+|your\s+|the\s+)?accounts?|cancel\s+(?:my\s+|your\s+|the\s+)?(?:orders?|subscriptions?|membership)|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
-const RISKY_KEY_PATTERN = /^(?:enter|return|numpadenter|space|spacebar)?$/i;
-const ENTER_KEY_PATTERN = /^(?:enter|return|numpadenter)$/i;
-const SPACE_KEY_PATTERN = /^(?:space|spacebar)$/i;
 const INVISIBLE_NAME_CHARS = /\p{Default_Ignorable_Code_Point}/gu;
 const BIDI_CONTROLS = /\p{Bidi_Control}/u;
 const POINT_TARGET_FIELDS = ['tag', 'role', 'ariaLabel', 'text', 'name', 'placeholder', 'resolvedHref', 'resolvedFormAction'];
 
-function pressedKeyName(key) {
-  return String(key ?? '').split('+').pop().trim();
-}
-
-function isEnterKeyPress(action) {
-  return action?.action?.toLowerCase() === 'press_key' && ENTER_KEY_PATTERN.test(pressedKeyName(action.key));
+function pressedActivationKey(action) {
+  return action?.action?.toLowerCase() === 'press_key' ? activationKeyName(action.key) : '';
 }
 
 export function isSpaceKeyPress(action) {
-  if (action?.action?.toLowerCase() !== 'press_key') return false;
-  const name = String(action.key ?? '').split('+').pop();
-  return name === ' ' || SPACE_KEY_PATTERN.test(name.trim());
+  return pressedActivationKey(action) === ' ';
 }
 
 export function isActivationKeyPress(action) {
-  return isEnterKeyPress(action) || isSpaceKeyPress(action);
+  return Boolean(pressedActivationKey(action));
 }
 
 function normalizeHostToken(raw) {
@@ -317,7 +309,7 @@ export function classifyRiskyAction({
 
   if (actionType === 'drag'
       || (actionType === 'dialog' && action.accept === true)
-      || (actionType === 'press_key' && RISKY_KEY_PATTERN.test(pressedKeyName(action.key)))) {
+      || isActivationKeyPress(action)) {
     return {
       kind: actionType,
       action: actionType,
@@ -352,7 +344,7 @@ export function classifyRiskyAction({
         detail: elementTargetName(targetElement) || (action.ref ? `ref ${action.ref}` : ''),
       };
     }
-    if (action.press_enter === true) {
+    if (actionType === 'type' && Boolean(action.press_enter)) {
       return {
         kind: 'press_enter',
         action: actionType,

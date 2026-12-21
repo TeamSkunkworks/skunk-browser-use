@@ -212,7 +212,25 @@ test('watch read rejects a page redirected to another host and still closes its 
         return watchPage('x');
       },
     }),
-    /다른 호스트/,
+    { watchReason: 'redirect' },
+  );
+  assert.equal(read, false);
+  assert.deepEqual(tabs.removed, [7]);
+});
+
+test('watch read rejects an HTTPS downgrade before reading the page', async () => {
+  const tabs = fakeTabs('http://example.com/news');
+  let read = false;
+  await assert.rejects(
+    readWatchedDigest({
+      url: 'https://example.com/news',
+      tabs,
+      readText: async () => {
+        read = true;
+        return watchPage('price: 20');
+      },
+    }),
+    { watchReason: 'redirect' },
   );
   assert.equal(read, false);
   assert.deepEqual(tabs.removed, [7]);
@@ -564,28 +582,30 @@ test('a watch page redirected to another host sends an error notice without savi
 });
 
 for (const mode of ['notify', 'run']) {
-  test(`a cross-host navigation after load only sends a redirect error in ${mode} mode`, async () => {
-    const saved = [];
-    const submitted = [];
-    const tabs = fakeTabs('https://example.com/news');
-    await withRuntime(async (sent) => {
-      const runner = watchRunner({
-        tabs,
-        saved,
-        submit: (goal) => submitted.push(goal),
-        readWatchedText: async (_tabId, selector) => runInNewContext(watchTextExpression(selector), {
-          location: { href: 'https://elsewhere.example.org/' },
-          document: { body: { innerText: 'price: 20' } },
-        }),
+  for (const redirectedUrl of ['https://elsewhere.example.org/', 'http://example.com/news']) {
+    test(`navigation to ${redirectedUrl} after load only sends a redirect error in ${mode} mode`, async () => {
+      const saved = [];
+      const submitted = [];
+      const tabs = fakeTabs('https://example.com/news');
+      await withRuntime(async (sent) => {
+        const runner = watchRunner({
+          tabs,
+          saved,
+          submit: (goal) => submitted.push(goal),
+          readWatchedText: async (_tabId, selector) => runInNewContext(watchTextExpression(selector), {
+            location: { href: redirectedUrl },
+            document: { body: { innerText: 'price: 20' } },
+          }),
+        });
+        await runAccepted(runner, watchShortcut({ mode }, { lastDigest: digestOf() }));
+        await flush();
+        assert.deepEqual(saved, []);
+        assert.deepEqual(submitted, []);
+        assert.deepEqual(sent.map(({ outcome, watchReason }) => [outcome, watchReason]), [['error', 'redirect']]);
+        assert.deepEqual(tabs.removed, [7]);
       });
-      await runAccepted(runner, watchShortcut({ mode }, { lastDigest: digestOf() }));
-      await flush();
-      assert.deepEqual(saved, []);
-      assert.deepEqual(submitted, []);
-      assert.deepEqual(sent.map(({ outcome, watchReason }) => [outcome, watchReason]), [['error', 'redirect']]);
-      assert.deepEqual(tabs.removed, [7]);
     });
-  });
+  }
 }
 
 test('a check whose watch target was edited mid-read is discarded without notifying or submitting', async () => {

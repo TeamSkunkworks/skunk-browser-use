@@ -48,7 +48,7 @@ export function interactiveNotificationDecision({
 
 const WATCH_ERROR_REASONS = new Map([
   ['timeout', '페이지 로딩 시간 초과'],
-  ['redirect', '다른 호스트로 이동'],
+  ['redirect', '등록한 사이트와 다른 주소로 이동'],
   ['unreadable', '페이지 본문 읽기 실패'],
   ['selector', '감시 영역 선택자와 맞는 요소 없음'],
   ['number_lte', '감시 대상에서 숫자를 읽지 못해 기준 이하인지 확인할 수 없습니다'],
@@ -374,13 +374,11 @@ export function createScheduledNotifications({
     const tabId = await targetTabId;
     if (!(await opened) || target == null || tabId == null) return false;
     const queued = await mutate(async (state) => {
-      if (target.watchResult) {
-        try {
-          const { windowId } = await chromeApi.tabs.update(tabId, { active: true });
-          await chromeApi.windows.update(windowId, { focused: true });
-        } catch {
-          return false;
-        }
+      try {
+        const { windowId } = await chromeApi.tabs.update(tabId, { active: true });
+        await chromeApi.windows.update(windowId, { focused: true });
+      } catch {
+        return false;
       }
       state.navigations[tabId] = { ...target, createdAt: now() };
       return true;

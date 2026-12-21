@@ -432,3 +432,36 @@ test('find_search advertises a GET template only when it matches a real submit',
     await browser.close();
   }
 });
+
+test('find_search omits hidden links and strips raw URL queries', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await withPage(browser, async (page) => {
+      await page.route('https://example.test/**', (route) => route.fulfill({
+        contentType: 'text/html',
+        body: pageHtml(`
+          <a hidden href="/search" data-agy-ref="1">Hidden Search</a>
+          <a style="visibility: hidden" href="/search" data-agy-ref="2">Invisible Search</a>
+          <div style="opacity: 0">
+            <a href="/search" data-agy-ref="3">Transparent Search</a>
+          </div>
+          <a href="search?token=private-link#results" data-agy-ref="4">Search Catalog</a>
+          <a href="https://example.test/search?category=private-category" data-agy-ref="5">Search Books</a>
+          <a href="/search#results?tab=books" data-agy-ref="6">Search Results</a>
+        `),
+      }));
+      await page.goto('https://example.test/find?q=private-query&q=another&token=private-token&sort=recent#results');
+
+      const result = await findSearch(page);
+      assert.deepEqual(result.links, [
+        { ref: 4, text: 'Search Catalog', href: 'search#results' },
+        { ref: 5, text: 'Search Books', href: 'https://example.test/search' },
+        { ref: 6, text: 'Search Results', href: '/search#results?tab=books' },
+      ]);
+      assert.equal(result.templateFrom, 'address');
+      assert.equal(result.template, 'https://example.test/find?q={query}#results');
+    });
+  } finally {
+    await browser.close();
+  }
+});

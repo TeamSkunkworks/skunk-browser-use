@@ -137,15 +137,19 @@ function queueDebuggerWork(work) {
 }
 
 async function updateDebuggerTabs(tabId, attached) {
-  const stored = await chrome.storage.session.get(debuggerTabsKey);
+  const session = chrome.storage?.session;
+  if (!session) return;
+  const stored = await session.get(debuggerTabsKey);
   const tabs = new Set(stored[debuggerTabsKey] || []);
   if (attached) tabs.add(tabId);
   else tabs.delete(tabId);
-  await chrome.storage.session.set({ [debuggerTabsKey]: [...tabs] });
+  await session.set({ [debuggerTabsKey]: [...tabs] });
 }
 
 async function cleanupDebuggerTabs() {
-  const stored = await chrome.storage.session.get(debuggerTabsKey);
+  const session = chrome.storage?.session;
+  if (!session) return;
+  const stored = await session.get(debuggerTabsKey);
   if (!stored[debuggerTabsKey]?.length) return;
   const contexts = await getSidePanelContexts();
   const panels = [...panelPorts];
@@ -447,7 +451,7 @@ if (chrome.notifications?.onClicked) {
 
 async function rememberScheduledWatchTab(tabId) {
   return queueScheduledWatchStorageWork(async () => {
-    const session = chrome.storage.session;
+    const session = chrome.storage?.session;
     if (!session?.get || !session?.set) throw new Error('감시 탭 정리 상태를 저장할 수 없습니다.');
     const stored = await session.get(WATCH_TAB_IDS_KEY);
     const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
@@ -457,7 +461,7 @@ async function rememberScheduledWatchTab(tabId) {
 
 async function forgetScheduledWatchTab(tabId) {
   return queueScheduledWatchStorageWork(async () => {
-    const session = chrome.storage.session;
+    const session = chrome.storage?.session;
     if (!session?.get || !session?.set) return;
     const stored = await session.get(WATCH_TAB_IDS_KEY);
     const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
@@ -474,17 +478,17 @@ async function createTemporaryWatchTab({ url }) {
     await rememberScheduledWatchTab(tab.id);
     return await chrome.tabs.update(tab.id, { url, active: false });
   } catch (error) {
-    try {
-      await chrome.tabs.remove(tab.id);
-      await forgetScheduledWatchTab(tab.id);
-    } catch {}
+    await removeTemporaryWatchTab(tab.id).catch(() => {});
     throw error;
   }
 }
 
 async function removeTemporaryWatchTab(tabId) {
-  await chrome.tabs.remove(tabId);
-  await forgetScheduledWatchTab(tabId);
+  try {
+    await chrome.tabs.remove(tabId);
+  } finally {
+    await forgetScheduledWatchTab(tabId);
+  }
 }
 
 function debuggerRequest(method, ...args) {
@@ -540,6 +544,9 @@ async function readScheduledWatchText(tabId, selector, { signal } = {}) {
     });
     if (result?.exceptionDetails) throw new Error('감시할 페이지 본문을 읽지 못했습니다.');
     return result?.result?.value;
+  } catch (cause) {
+    if (signal?.aborted) throw watchTimeoutError();
+    throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.', { cause }), { watchReason: 'unreadable' });
   } finally {
     signal?.removeEventListener('abort', onAbort);
     await detach();
@@ -570,7 +577,7 @@ async function closeScheduledWatchTabForRecovery(tabId) {
 }
 
 async function cleanupScheduledWatchTabIds(attemptedIds, { clearCheckState = false } = {}) {
-  const session = chrome.storage.session;
+  const session = chrome.storage?.session;
   const tabIds = [...new Set(attemptedIds.filter((tabId) => Number.isInteger(tabId)))];
   const results = await Promise.all(tabIds.map(closeScheduledWatchTabForRecovery));
   const remainingTabIds = results.filter((tabId) => tabId !== null);
@@ -603,7 +610,7 @@ async function cleanupScheduledWatchTabIds(attemptedIds, { clearCheckState = fal
 }
 
 async function recoverScheduledWatchState() {
-  const session = chrome.storage.session;
+  const session = chrome.storage?.session;
   const stored = session?.get
     ? await session.get([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY])
     : {};
@@ -650,7 +657,8 @@ function ensureScheduledWatchRecovery() {
 
 async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, active) {
   return queueScheduledWatchStorageWork(async () => {
-    const session = chrome.storage.session;
+    const session = chrome.storage?.session;
+    if (!session) return false;
     const stored = await session.get(WATCH_CHECK_STATE_KEY);
     const current = stored[WATCH_CHECK_STATE_KEY];
     const checks = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
@@ -730,6 +738,7 @@ if (chrome.alarms?.onAlarm) {
 
 
 let scheduleCheckRunning = false;
+let scheduleCheckPending = false;
 const inflightNotificationWatches = new Set();
 
 async function dispatchDueSchedule(item) {
@@ -747,8 +756,22 @@ async function dispatchDueSchedule(item) {
 }
 
 async function checkSchedules() {
-  if (scheduleCheckRunning) return;
+  if (scheduleCheckRunning) {
+    scheduleCheckPending = true;
+    return;
+  }
   scheduleCheckRunning = true;
+  try {
+    do {
+      scheduleCheckPending = false;
+      await checkSchedulesOnce();
+    } while (scheduleCheckPending);
+  } finally {
+    scheduleCheckRunning = false;
+  }
+}
+
+async function checkSchedulesOnce() {
   try {
     await startupScheduleRecovery;
     await recoverScheduledRunRecords();
@@ -778,14 +801,13 @@ async function checkSchedules() {
       },
     });
   } catch (err) {
-    console.warn('[Background] Schedule check error:', err.message);
-  } finally {
-    scheduleCheckRunning = false;
+    console.warn('[Background] Schedule check error:', err?.message);
   }
 }
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message?.type) return;
 
-  if (message?.type === 'CREATE_SCHEDULED_WATCH_TAB') {
+  if (message.type === 'CREATE_SCHEDULED_WATCH_TAB') {
     if (sender?.id !== chrome.runtime.id || !scheduledWatchTabs ||
       typeof message.url !== 'string' || !Number.isInteger(message.ownerTabId) || message.ownerTabId <= 0) {
       sendResponse({ ok: false });
@@ -807,7 +829,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     operation.then((tabId) => sendResponse({ ok: true, tabId }), () => sendResponse({ ok: false }));
     return true;
   }
-  if (message?.type === 'UNREGISTER_SCHEDULED_WATCH_TAB') {
+  if (message.type === 'UNREGISTER_SCHEDULED_WATCH_TAB') {
     if (sender?.id !== chrome.runtime.id) {
       sendResponse({ ok: false });
       return;

@@ -1,8 +1,19 @@
 import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { hiddenStyle, insideClosedDetails } from '../snapshot/snapshot-masking.js';
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { ACTION_RESULT_CAP, clipText, pageTextCapInline, textHelpersSource } from '../page-tools.js';
-import { elementShownSource, findRefSource, sanitizeRef } from './shared.js';
-export function buildWaitProbeScript({ ref, text, url, state } = {}) {
+import { findRefSource, sanitizeRef } from './shared.js';
+
+function waitNodeShown(el, rect = el.getBoundingClientRect?.()) {
+  if (!(rect?.width > 0 && rect?.height > 0) || insideClosedDetails(el)) return false;
+  if (typeof el.checkVisibility === 'function') {
+    return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+  const style = (el.ownerDocument?.defaultView ?? window).getComputedStyle(el);
+  return !hiddenStyle(style) && style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.opacity !== '0';
+}
+
+export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues = [] } = {}) {
   const cleanRef = ref ? String(sanitizeRef(ref)) : '';
   const payload = JSON.stringify({
     ref: cleanRef,
@@ -17,7 +28,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     if (want.url && !String(location.href || '').includes(want.url)) {
       return { matched: false, detail: 'url waiting' };
     }
-    ${composePageTextSource()}
+    ${composePageTextSource({ storedSecretValues })}
     function normalizeText(value) {
       return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
     }
@@ -26,7 +37,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       if (!root.childNodes || typeof getComputedStyle !== 'function') return '';
       function walk(node, parentShown = true) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
-        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|DATALIST|OPTION)$/i.test(node.tagName || '')) return '';
         const style = getComputedStyle(node);
         if (hiddenStyle(style) || style.opacity === '0' || zeroAreaClip(style)) return '';
         if (isSensitiveValueControl(node)) {
@@ -42,7 +53,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
         const shown = style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
-        return (block ? '\\n' : '') + Array.from(visibleChildNodesOf(node), (child) => walk(child, shown)).join('') + (block ? '\\n' : '');
+        const content = node.tagName === 'SELECT'
+          ? (shown ? Array.from(node.selectedOptions, (option) => maskSelectOptionLabel(option.label)).join(' ') : '')
+          : Array.from(visibleChildNodesOf(node), (child) => walk(child, shown)).join('');
+        return (block ? '\\n' : '') + content + (block ? '\\n' : '');
       }
       return walk(root);
     }
@@ -66,11 +80,14 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       try { composed = composePageText(document, activeModals ? { modals: activeModals } : undefined); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);
     }
-    ${elementShownSource(1)}
+    ${waitNodeShown.toString()}
     function refOk() {
       if (!want.ref) return true;
       const el = findRef();
-      return shown(el) && !insideClosedDetails(el);
+      if (!el) return false;
+      if (el.tagName !== 'AREA') return waitNodeShown(el);
+      const host = imageMapHostOf(el);
+      return Boolean(host && waitNodeShown(host, areaRectOf(el, host)));
     }
     const visible = want.state === 'visible';
     const matched = (!want.text || textOk() === visible) && (!want.ref || refOk() === visible);
@@ -84,9 +101,9 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
 
 export function buildFrameHostShownScript() {
   return `function () {
-    ${elementShownSource(1)}
+    ${waitNodeShown.toString()}
     ${pageModalHelpersSource()}
-    if (!shown(this) || insideClosedDetails(this)) return false;
+    if (!waitNodeShown(this)) return false;
     const doc = this.ownerDocument;
     if (!doc?.defaultView) return true;
     const activeModals = activeModalsIn(doc, styleFor(doc));

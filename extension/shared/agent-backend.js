@@ -14,7 +14,8 @@ export function agentCliPathEnv(backend) {
 }
 
 export function agentSettingKey(backend, key) {
-  return backend === 'agy' ? key : `${key}${backend[0].toUpperCase()}${backend.slice(1)}`;
+  const normalized = normalizeAgentBackend(backend);
+  return !normalized || normalized === 'agy' ? key : `${key}${normalized[0].toUpperCase()}${normalized.slice(1)}`;
 }
 
 export const AGENT_MODEL_SETTING_KEYS = Object.freeze(AGENT_BACKENDS.flatMap((backend) => [

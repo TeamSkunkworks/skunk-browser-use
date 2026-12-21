@@ -728,6 +728,36 @@ test('closing a panel after one-time acceptance but before loop start marks it i
   assert.equal(submitCalls, 1);
 });
 
+for (const type of ['once', 'daily']) {
+  test(`finishing a new shortcut's run preserves its first ${type} schedule edit`, async (t) => {
+    const previous = globalThis.chrome;
+    const store = {};
+    globalThis.chrome = { storage: { local: {
+      get: async () => structuredClone(store),
+      set: async (items) => Object.assign(store, structuredClone(items)),
+    } } };
+    t.after(() => { globalThis.chrome = previous; });
+
+    const scheduler = new SchedulerManager();
+    const date = (hour, minute = 0) => new Date(2026, 10, 6, hour, minute);
+    const schedule = { type, enabled: true, time: '09:00', ...(type === 'once' ? { date: '2026-11-06' } : {}) };
+    const [created] = await scheduler.saveShortcut({ command: '/news', prompt: 'news', schedule }, date(8));
+    const [occurrence] = await scheduler.checkDueSchedules(date(9));
+    assert.equal(created.updatedAt, undefined);
+    assert.equal(await scheduler.beginScheduledOccurrence(occurrence), true);
+    assert.equal((await scheduler.markScheduledOccurrenceStarted(occurrence, date(9))).status, 'started');
+
+    const [edited] = await scheduler.saveShortcut({
+      id: created.id, command: created.command, schedule: { ...schedule, time: '10:00' },
+    }, date(9, 1));
+    assert.equal((await scheduler.finishScheduledOccurrence(occurrence, 'done', date(10, 1))).status, 'completed');
+    assert.deepEqual(store.savedShortcuts[0].schedule, edited.schedule);
+    assert.deepEqual((await scheduler.checkDueSchedules(date(10, 1))).map(({ occurrenceTimestamp }) => occurrenceTimestamp), [
+      date(10).getTime(),
+    ]);
+  });
+}
+
 test('scheduledResultFilename uses agy-예약-<단축어>-<시각>.md and sanitizes unsafe characters', () => {
   assert.equal(
     scheduledResultFilename({ command: '/morning-news', title: '아침 뉴스' }, 1700000000123),

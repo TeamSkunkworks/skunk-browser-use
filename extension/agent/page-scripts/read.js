@@ -1072,6 +1072,10 @@ export function buildFindSearchScript() {
       if (tag === 'INPUT' && (type === 'checkbox' || type === 'radio')) return Boolean(control.checked);
       return true;
     }
+    function searchUrlTemplate(url, key) {
+      url.search = new URLSearchParams([[key, '']]).toString() + '{query}';
+      return url.toString();
+    }
     function searchFormTemplate(form, field) {
       if (!form || !form.getAttribute) return null;
       if (submissionMethod(form) !== 'get') return null;
@@ -1093,9 +1097,7 @@ export function buildFindSearchScript() {
       const base = document.baseURI || window.location.href;
       const action = reflected ? new URL(reflected) : (raw ? new URL(raw, base) : new URL(window.location.href));
       if (action.protocol !== 'http:' && action.protocol !== 'https:') return null;
-      action.search = '';
-      action.searchParams.set(fieldName, '{query}');
-      return action.toString().replace(/%7Bquery%7D/ig, '{query}');
+      return searchUrlTemplate(action, fieldName);
     }
     const fields = [];
     const toggles = [];
@@ -1134,8 +1136,8 @@ export function buildFindSearchScript() {
       }
       const text = clipText(clean((el.innerText || el.textContent || labelOf(el))), 60);
       const href = (el.getAttribute && el.getAttribute('href')) || '';
-      if (tag === 'A' && href && /search|검색|찾기/i.test(text + ' ' + href) && links.length < 5) {
-        links.push({ ref: refOf(el), text, href: clipText(String(href), 180) });
+      if (tag === 'A' && href && links.length < 5 && /search|검색|찾기/i.test(text + ' ' + href) && searchCandidateShown(el)) {
+        links.push({ ref: refOf(el), text, href: clipText(href.replace(/^([^?#]*)[?][^#]*/, '$1'), 180) });
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');
@@ -1153,9 +1155,7 @@ export function buildFindSearchScript() {
         const current = new URL(window.location.href);
         const keys = ['q', 'query', 'search', 'keyword', 's', 'k'];
         const key = keys.find((name) => current.searchParams.has(name));
-        if (!key) return null;
-        current.searchParams.set(key, '{query}');
-        return current.toString().replace(/%7Bquery%7D/ig, '{query}');
+        return key ? searchUrlTemplate(current, key) : null;
       }, null);
       if (addressTemplate) {
         template = addressTemplate;

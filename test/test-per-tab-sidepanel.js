@@ -431,6 +431,107 @@ test('notify-only page watches check without a panel and never start a goal', as
   assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
 });
 
+test('panel readiness rechecks due schedules even while a previous check is finishing', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date(2026, 10, 6, 8, 59);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const scheduler = new SchedulerManager();
+  await scheduler.saveShortcut({
+    id: 'ready-race', command: '/ready-race', prompt: 'news',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, new Date(2026, 10, 6, 8));
+  await import(`${BACKGROUND_URL}?panel-ready-race`);
+
+  const pruning = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const local = chromeMock.storage.local;
+  const get = local.get.bind(local);
+  let blocked = false;
+  local.get = async (key) => {
+    if (key === 'scheduledNotificationState' && !blocked) {
+      blocked = true;
+      pruning.resolve();
+      await release.promise;
+    }
+    return get(key);
+  };
+
+  const checking = new Promise((resolve) => {
+    void chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await pruning.promise;
+  t.mock.timers.setTime(now.getTime() + 60_000);
+  const port = createPort('agy-sidepanel-42');
+  const received = [];
+  port.postMessage = ({ type, shortcut }) => {
+    if (type !== 'TRIGGER_SCHEDULED_RUN') return;
+    received.push(shortcut.id);
+    void port.onMessage.dispatch({
+      type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id,
+      occurrenceTimestamp: shortcut.occurrenceTimestamp, accepted: true,
+    });
+  };
+  chromeMock.runtime.getContexts = async () => [{ tabId: 42 }];
+  await chromeMock.runtime.onConnect.dispatch(port);
+  const ready = port.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  release.resolve();
+  await Promise.all([checking, ready]);
+
+  assert.deepEqual(received, ['ready-race']);
+  assert.deepEqual(chromeMock.notifications.created, []);
+});
+
+test('watch read failures notify with a reason and forget a tab already closed by the user', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  chromeMock.tabs.records.set(42, { id: 42, active: true, windowId: 1 });
+  chromeMock.debugger.sendCommand = (_target, _method, _params, callback) => {
+    chromeMock.tabs.records.delete(900);
+    callback({ exceptionDetails: {} });
+  };
+  const notified = Promise.withResolvers();
+  const createNotification = chromeMock.notifications.create.bind(chromeMock.notifications);
+  chromeMock.notifications.create = async (...args) => {
+    const id = await createNotification(...args);
+    notified.resolve();
+    return id;
+  };
+  await import(`${BACKGROUND_URL}?watch-read-failed`);
+  await new SchedulerManager().saveShortcut({
+    command: '/watch-failure', title: '가격 감시', prompt: 'price',
+    schedule: { enabled: true, type: 'watch', url: 'https://example.com/news', intervalMinutes: 15, mode: 'notify' },
+  });
+  await new Promise((resolve) => {
+    void chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await notified.promise;
+  await new Promise(setImmediate);
+
+  assert.deepEqual(chromeMock.notifications.created.map(({ options }) => options.message), ['가격 감시 · 페이지 본문 읽기 실패']);
+  assert.deepEqual(chromeMock.debugger.detached, [900]);
+  assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+});
+
+test('background ignores empty messages and can check schedules without session storage', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  delete chromeMock.storage.session;
+  await import(`${BACKGROUND_URL}?missing-session`);
+  const unexpectedReply = () => assert.fail('Empty runtime message produced a reply');
+  for (const message of [undefined, null, {}]) {
+    await chromeMock.runtime.onMessage.dispatch(message, {}, unexpectedReply);
+  }
+  const response = await new Promise((resolve) => {
+    void chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  assert.deepEqual(response, { ok: true });
+});
+
 test('scheduled watch tabs are registered before navigating away from the recovery marker', async (t) => {
   const previous = globalThis.chrome;
   const chromeMock = installChromeMock();

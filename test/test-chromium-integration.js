@@ -712,6 +712,7 @@ ${Array.from({ length: 8 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Real ${
   '/table-iframe-host': `<html><body><main><p>본문</p></main><iframe id="tf" src="/table-frame" style="width:420px;height:220px"></iframe></body></html>`,
   '/shadow-root-frames': `<html><body>
 <main><p>Main host</p></main>
+${Array.from({ length: 41 }, () => '<div><template shadowrootmode="open"></template></div>').join('\n')}
 <div id="srcdoc-host"></div>
 <div id="blank-host"></div>
 <script>
@@ -2609,17 +2610,122 @@ run('hover: 처음 진입할 때 mouseover와 mouseenter가 한 번씩만 발생
   }),
 );
 
-run('hover: 상위 페이지의 오버레이가 교차 출처 iframe을 덮으면 실패한다', () =>
+run('hover: 교차 출처 iframe에 마우스를 이동하고 상위 페이지의 오버레이가 덮으면 실패한다', () =>
   withController('/iframe-cross-host', async ({ page, ctl }) => {
     const { interactiveElements } = await ctl.takeSnapshot(TAB_ID, { vision: false });
     const pay = interactiveElements.find((el) => el.text === '결제');
     assert.ok(pay?.frameId, '교차 출처 iframe의 결제 버튼이 관찰에 없음');
+    const button = page.frameLocator('#f').locator('#pay');
+    await button.evaluate((el) => {
+      el.addEventListener('mouseover', (event) => { el.dataset.hovered = String(event.isTrusted); });
+    });
+    const result = await ctl.hover(TAB_ID, pay);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(await button.getAttribute('data-hovered'), 'true');
+
     await page.evaluate(() => {
       const overlay = document.createElement('div');
       overlay.style.cssText = 'position:fixed;inset:0;z-index:1000';
       document.body.append(overlay);
     });
     assert.deepEqual(await ctl.hover(TAB_ID, pay), { ok: false, reason: 'covered' });
+  }),
+);
+
+run('hover: OOPIF refs and nested same-origin refs reach the right frame and respect overlays', () =>
+  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    const outer = page.frameLocator('#f');
+    await page.locator('#f').evaluate((frame) => {
+      frame.style.cssText += ';position:absolute;left:300px;top:100px;border:0';
+      document.body.insertAdjacentHTML('beforeend',
+        '<button id="decoy" style="position:absolute;left:70px;top:40px;width:60px;height:30px">Decoy</button>');
+      const decoy = document.querySelector('#decoy');
+      decoy.addEventListener('mouseover', () => { decoy.dataset.hovered = 'true'; });
+    });
+    await outer.locator('body').evaluate((body) => {
+      body.innerHTML = '<button id="direct-hover" style="position:absolute;left:255px;top:20px">Direct hover</button>';
+      const button = body.querySelector('#direct-hover');
+      button.addEventListener('mouseover', (event) => { button.dataset.hovered = String(event.isTrusted); });
+    });
+    await page.bringToFront();
+    await page.mouse.move(1, 1);
+    const direct = await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const { interactiveElements } = await ctl.takeSnapshot(tabId, { vision: false });
+      const button = interactiveElements.find((element) => element.id === 'direct-hover');
+      if (!button?.sessionId || button.frameId) throw new Error('Expected a session-only OOPIF ref');
+      return ctl.hover(tabId, button);
+    });
+    assert.equal(direct.ok, true, JSON.stringify(direct));
+    assert.equal(await outer.locator('#direct-hover').getAttribute('data-hovered'), 'true');
+
+    await outer.locator('body').evaluate((body) => {
+      body.insertAdjacentHTML('beforeend',
+        '<iframe id="inner" src="/quiet" style="position:absolute;left:70px;top:40px;width:200px;height:100px;border:0"></iframe>');
+    });
+    const inner = outer.frameLocator('#inner');
+    await inner.locator('body').evaluate((body) => {
+      body.innerHTML = '<button id="nested-hover" style="position:absolute;left:0;top:0;width:60px;height:30px">Nested</button>';
+      const button = body.querySelector('#nested-hover');
+      button.addEventListener('mouseover', (event) => { button.dataset.hovered = String(event.isTrusted); });
+    });
+    const nested = await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const readDomSnapshot = ctl.readDomSnapshot;
+      ctl.readDomSnapshot = function (scope, ...args) {
+        if (scope.target.sessionId && !scope.contextId) throw new Error('OOPIF root snapshot unavailable');
+        return readDomSnapshot.call(this, scope, ...args);
+      };
+      const { interactiveElements } = await ctl.takeSnapshot(tabId, { vision: false })
+        .finally(() => { delete ctl.readDomSnapshot; });
+      const button = interactiveElements.find((element) => element.id === 'nested-hover');
+      if (!button?.frameId || !button.sessionId) throw new Error('Expected both IDs on a nested OOPIF ref');
+      return { button, result: await ctl.hover(tabId, button) };
+    });
+    assert.equal(nested.result.ok, true, JSON.stringify(nested.result));
+    assert.equal(await inner.locator('#nested-hover').getAttribute('data-hovered'), 'true');
+    assert.equal(await page.locator('#decoy').getAttribute('data-hovered'), null);
+
+    const hoverNested = () => extensionPage.evaluate((button) => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      return ctl.hover(tabId, button);
+    }, nested.button);
+    const addOverlay = (body) => {
+      const overlay = body.ownerDocument.createElement('div');
+      overlay.id = 'cover';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:1000';
+      body.append(overlay);
+    };
+    await outer.locator('body').evaluate(addOverlay);
+    assert.deepEqual(await hoverNested(), { ok: false, reason: 'covered' });
+    await outer.locator('#cover').evaluate((overlay) => overlay.remove());
+    await page.locator('body').evaluate(addOverlay);
+    assert.deepEqual(await hoverNested(), { ok: false, reason: 'covered' });
+  }, { args: ['--site-per-process'] }),
+);
+
+run('hover: the pointer enters the requested image map area even when its center belongs to another area', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <img width="100" height="100" usemap="#m" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      <map name="m">
+        <area id="target" shape="poly" coords="0,0,100,0,100,30,30,30,30,100,0,100" href="/home" alt="Target">
+        <area id="other" shape="default" href="/secret" alt="Other">
+      </map>
+    `);
+    await page.mouse.move(1, 1);
+    await page.evaluate(() => {
+      window.__hoverEvents = [];
+      for (const area of document.querySelectorAll('area')) {
+        area.addEventListener('mouseover', (event) => window.__hoverEvents.push([area.id, event.isTrusted]));
+      }
+    });
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = interactiveElements.find((el) => el.id === 'target')?.ref;
+    assert.ok(ref);
+    const result = await ctl.hover(TAB_ID, { ref });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.__hoverEvents), [['target', true]]);
   }),
 );
 
@@ -9488,6 +9594,7 @@ run('open shadow root 안의 srcdoc과 about:blank iframe 내용도 스냅샷과
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.equal(snapshot.visibleText.split('SHADOW-SRCDOC-PHRASE').length - 1, 1, snapshot.visibleText);
     assert.equal(snapshot.visibleText.split('SHADOW-BLANK-PHRASE').length - 1, 1, snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]'), snapshot.visibleText);
 
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
