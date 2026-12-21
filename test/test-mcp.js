@@ -427,6 +427,46 @@ test('stdio writes large UTF-8 frames in order despite EAGAIN and short writes',
   )).join(''));
 });
 
+for (const code of ['EAGAIN', null]) {
+  test(`stdio stops writing after persistent ${code ?? 'zero-byte writes'}`, async (t) => {
+    const errors = [];
+    const offsets = [];
+    t.mock.method(process.stderr, 'write', (text) => { errors.push(text); return true; });
+    t.mock.method(fs, 'write', (_fd, _buffer, offset, _length, _position, callback) => {
+      offsets.push(offset);
+      if (offsets.length === 1) callback(null, 5);
+      else if (offsets.length > 200) callback(new Error('Exceeded test write limit'));
+      else if (code) callback(Object.assign(new Error('busy pipe'), { code }));
+      else callback(null, 0);
+    });
+    await runMcpStdio({
+      token: 't',
+      input: (async function* () {
+        yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+      })(),
+      post: async ({ id }) => ({ jsonrpc: '2.0', id, result: {} }),
+    });
+    assert.deepEqual(errors, ['MCP stdout write failed: no progress after repeated attempts\n']);
+    assert.ok(offsets.length > 2);
+    assert.ok(offsets.slice(1).every((offset) => offset === 5));
+  });
+}
+
+test('stdio drains when writing a diagnostic to closed stderr throws', async (t) => {
+  const stderr = t.mock.method(process.stderr, 'write', () => {
+    throw new Error('EPIPE broken pipe');
+  });
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+    })(),
+    post: async () => { throw new Error('bridge unavailable'); },
+    write: () => {},
+  });
+  assert.match(stderr.mock.calls[0].arguments[0], /bridge unavailable/);
+});
+
 test('stdio writes later responses after a response fails to serialize', async (t) => {
   const chunks = [];
   const errors = [];

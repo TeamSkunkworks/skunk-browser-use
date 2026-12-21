@@ -8,6 +8,7 @@ import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
 import { rpcError } from '../extension/mcp/mcp-shared.js';
 
 const CONNECT_TIMEOUT_MS = 5000;
+const STDIO_WRITE_MAX_STALLS = 100;
 export const STDIO_BODY_LIMIT = 65536;
 export const STDIO_HEADER_LIMIT = 8192;
 
@@ -50,17 +51,25 @@ function createMessageWriter() {
     if (closed) return;
     const json = JSON.stringify(message);
     const task = output.then(async () => {
-      if (closed) return;
+       if (closed) return;
       const frame = Buffer.from(`${json}\n`);
+      let stalls = 0;
       for (let offset = 0; offset < frame.length;) {
         const written = await new Promise((resolve, reject) => {
           fs.write(1, frame, offset, frame.length - offset, null, (err, bytes) => {
             if (err && err.code !== 'EAGAIN' && err.code !== 'EINTR') reject(err);
             else resolve(err ? 0 : bytes);
           });
-        });
-        if (written) offset += written;
-        else await new Promise((resolve) => setTimeout(resolve, 1));
+         });
+        if (written) {
+          offset += written;
+          stalls = 0;
+        } else {
+          if (++stalls >= STDIO_WRITE_MAX_STALLS) {
+            throw new Error('MCP stdout write failed: no progress after repeated attempts');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
       }
     });
     output = task.catch(() => { closed = true; });
@@ -494,7 +503,11 @@ export async function runMcpStdio({
   const logError = (err) => {
     const detail = `${err?.message || err}`;
     const secret = typeof token === 'string' && token.length >= 8 ? token : '';
-    process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
+    try {
+      process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
+    } catch {
+      return;
+    }
   };
   const emit = (message) => {
     try {
