@@ -6,8 +6,9 @@ export function interactionScopeSource() {
   return `(() => { ${helpers.join('\n')} return ${createInteractionScope}; })()`;
 }
 
-function createInteractionScope() {
+function createInteractionScope(options = {}) {
   const modalCache = new WeakMap();
+  const rootsForDoc = typeof options?.rootsOf === 'function' ? options.rootsOf : null;
 
   function ancestors(el) {
     const nodes = [];
@@ -32,13 +33,31 @@ function createInteractionScope() {
     return true;
   }
 
+  function modalCandidatesIn(root) {
+    if (typeof root?.querySelectorAll !== 'function') return [];
+    try {
+      return root.querySelectorAll('dialog, [aria-modal="true"], :popover-open');
+    } catch {
+      try {
+        return root.querySelectorAll('dialog, [aria-modal="true"], [popover]');
+      } catch {
+        try {
+          return root.querySelectorAll('*');
+        } catch {
+          return [];
+        }
+      }
+    }
+  }
+
   function modalsOf(doc) {
     if (modalCache.has(doc)) return modalCache.get(doc);
     const native = [];
     const aria = [];
     const overlays = [];
-    for (const root of domRoots(doc)) {
-      for (const node of root.querySelectorAll('*')) {
+    const roots = rootsForDoc ? rootsForDoc(doc) : domRoots(doc);
+    for (const root of roots) {
+      for (const node of modalCandidatesIn(root)) {
         if (nativeModalNode(node)) native.push(node);
         else if (ariaModalNode(node)) {
           if (isVisibleOverlay(node)) aria.push(node);

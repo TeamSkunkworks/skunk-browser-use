@@ -235,15 +235,20 @@ function enterFormTargetOf(el) {
   return formTargetOf(null, form);
 }
 
-function enterFormActionOf(el) {
+function enterFormActionOf(el, cache) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
+  if (cache && cache.has(form)) return cache.get(form);
   const root = form.getRootNode();
+  let action;
   for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
-    return candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
+    action = candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
+    break;
   }
-  return formSubmitActionOf(null, form, form);
+  if (action === undefined) action = formSubmitActionOf(null, form, form);
+  if (cache) cache.set(form, action);
+  return action;
 }
 
 
@@ -433,8 +438,8 @@ export function viewportGapOf(rect, view) {
   return { direction: '', distance: 0 };
 }
 
-export function clearAgyRefs(root, keep) {
-  for (const scope of domRoots(root, frameDocument)) {
+export function clearAgyRefs(root, keep, roots) {
+  for (const scope of (roots || domRoots(root, frameDocument))) {
     if (!keep && scope.defaultView) {
       try { delete scope.defaultView[Symbol.for('agy.refCounter')]; } catch {}
     }
@@ -526,24 +531,41 @@ export function iconAltTextOf(el, ancestorClipOf) {
 
 function createAncestorClipping(styleOf) {
   const unboundedClip = { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity, collapsed: false };
-  const clipCache = new WeakMap();
+  const styleCache = new WeakMap();
+  const cachedStyleOf = (el) => {
+    if (!el || typeof el !== 'object') return null;
+    if (styleCache.has(el)) return styleCache.get(el);
+    const style = styleOf(el);
+    styleCache.set(el, style);
+    return style;
+  };
+  let clipCache = new WeakMap();
+  const ownClipCache = new WeakMap();
   const collapsedPanels = new WeakSet();
 
   function registerCollapsedPanels(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
+    let changed = false;
     for (const control of root.querySelectorAll('[aria-expanded="false"][aria-controls]')) {
       for (const id of (control.getAttribute('aria-controls') || '').trim().split(/\s+/)) {
         const panel = root.getElementById?.(id);
-        if (panel) collapsedPanels.add(panel);
+        if (panel && !collapsedPanels.has(panel)) {
+          collapsedPanels.add(panel);
+          ownClipCache.delete(panel);
+          changed = true;
+        }
       }
     }
+    if (changed) clipCache = new WeakMap();
   }
 
   function clipBoxOf(el, clipX, clipY, contentBox = false) {
     const rect = el.getBoundingClientRect();
-    const scaleX = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
-    const scaleY = el.offsetHeight > 0 ? rect.height / el.offsetHeight : 1;
-    const style = contentBox ? styleOf(el) : null;
+    const offsetWidth = el.offsetWidth;
+    const offsetHeight = el.offsetHeight;
+    const scaleX = offsetWidth > 0 ? rect.width / offsetWidth : 1;
+    const scaleY = offsetHeight > 0 ? rect.height / offsetHeight : 1;
+    const style = contentBox ? cachedStyleOf(el) : null;
     const paddingLeft = contentBox ? (parseFloat(style?.paddingLeft) || 0) * scaleX : 0;
     const paddingRight = contentBox ? (parseFloat(style?.paddingRight) || 0) * scaleX : 0;
     const paddingTop = contentBox ? (parseFloat(style?.paddingTop) || 0) * scaleY : 0;
@@ -599,7 +621,7 @@ function createAncestorClipping(styleOf) {
     const doc = el.ownerDocument;
     if (el === doc?.scrollingElement || el === doc?.documentElement) return true;
     if (el !== doc?.body || doc.documentElement?.tagName !== 'HTML' || el.tagName !== 'BODY') return false;
-    const rootStyle = styleOf(doc.documentElement);
+    const rootStyle = cachedStyleOf(doc.documentElement);
     return rootStyle
       && (rootStyle.overflowX || rootStyle.overflow || 'visible') === 'visible'
       && (rootStyle.overflowY || rootStyle.overflow || 'visible') === 'visible'
@@ -608,27 +630,34 @@ function createAncestorClipping(styleOf) {
   }
 
   function ownClipOf(el) {
-    const style = styleOf(el);
-    if (!style || style.display === 'none' || style.display === 'contents' || style.display === 'inline'
-        || viewportOverflowOf(el, style)) return unboundedClip;
-    if (zeroAreaClip(style)) {
-      const box = clipBoxOf(el, true, true);
-      return { ...box, right: box.left, bottom: box.top };
+    if (!el || typeof el !== 'object') return unboundedClip;
+    if (ownClipCache.has(el)) return ownClipCache.get(el);
+    const style = cachedStyleOf(el);
+    let clip = unboundedClip;
+    if (style && style.display !== 'none' && style.display !== 'contents' && style.display !== 'inline'
+        && !viewportOverflowOf(el, style)) {
+      if (zeroAreaClip(style)) {
+        const box = clipBoxOf(el, true, true);
+        clip = { ...box, right: box.left, bottom: box.top };
+      } else {
+        const paint = /(^|\s)(paint|strict|content)(\s|$)/.test(style.contain || '');
+        const clipX = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowX || style.overflow);
+        const clipY = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowY || style.overflow);
+        if (clipX || clipY) clip = clipBoxOf(el, clipX, clipY);
+      }
     }
-    const paint = /(^|\s)(paint|strict|content)(\s|$)/.test(style.contain || '');
-    const clipX = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowX || style.overflow);
-    const clipY = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowY || style.overflow);
-    return clipX || clipY ? clipBoxOf(el, clipX, clipY) : unboundedClip;
+    ownClipCache.set(el, clip);
+    return clip;
   }
 
   function ancestorClipOf(el) {
     if (!el) return unboundedClip;
     if (clipCache.has(el)) return clipCache.get(el);
-    const style = styleOf(el);
+    const style = cachedStyleOf(el);
     let parent = parentNodeOf(el);
     if (style?.position === 'absolute' || style?.position === 'fixed') {
       const fixed = style.position === 'fixed';
-      while (parent && !establishesContainingBlock(parent, styleOf(parent), fixed)) {
+      while (parent && !establishesContainingBlock(parent, cachedStyleOf(parent), fixed)) {
         parent = parentNodeOf(parent);
       }
     }
@@ -637,7 +666,7 @@ function createAncestorClipping(styleOf) {
     return clip;
   }
 
-  return { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf };
+  return { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf, styleOf: cachedStyleOf };
 }
 
 export function ancestorClippingHelpersSource() {
@@ -692,10 +721,53 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return FRAME_CONTEXT?.viewport || { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
     }
 
-    const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(computedStyleOf);
+    const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf, styleOf } = createAncestorClipping(computedStyleOf);
+
+    const rootNodes = new WeakMap();
+    const docRootsCache = new WeakMap();
+    const allSnapshotRoots = [];
+    const seenSnapshotRoots = new Set();
+
+    function recordSnapshotRoot(root) {
+      if (!root || seenSnapshotRoots.has(root)) return;
+      seenSnapshotRoots.add(root);
+      allSnapshotRoots.push(root);
+    }
+
+    function discoverDocRoots(doc) {
+      if (!doc) return [];
+      if (docRootsCache.has(doc)) return docRootsCache.get(doc);
+      const roots = [];
+      const seen = new Set();
+      function scan(root) {
+        if (!root || seen.has(root)) return;
+        seen.add(root);
+        roots.push(root);
+        recordSnapshotRoot(root);
+        registerCollapsedPanels(root);
+        const ownShadow = root.shadowRoot;
+        if (ownShadow) scan(ownShadow);
+        if (typeof root.querySelectorAll !== 'function') return;
+        let hosts = rootNodes.get(root);
+        if (!hosts) {
+          try {
+            hosts = root.querySelectorAll('*');
+          } catch {
+            hosts = [];
+          }
+          rootNodes.set(root, hosts);
+        }
+        for (const host of hosts) {
+          if (host && host.shadowRoot) scan(host.shadowRoot);
+        }
+      }
+      scan(doc);
+      docRootsCache.set(doc, roots);
+      return roots;
+    }
 
     function visibilityGapOf(el, rect, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
-      if (zeroAreaClip(computedStyleOf(el))) return { direction: 'clipped', distance: 0 };
+      if (zeroAreaClip(styleOf(el))) return { direction: 'clipped', distance: 0 };
       const clip = intersectClips(outerClip, ancestorClipOf(el), offsetX, offsetY, scaleX, scaleY);
       const left = Math.max(rect.left, clip.left);
       const right = Math.min(rect.right, clip.right);
@@ -710,7 +782,20 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return viewportGapOf({ left, right, top, bottom }, viewportSize());
     }
 
-    const blockedBy = createInteractionScope();
+    const blockedBy = createInteractionScope({ rootsOf: discoverDocRoots });
+    const activeElements = new WeakMap();
+    const formActionCache = new WeakMap();
+
+    function activeElementOf(doc) {
+      if (!doc) return null;
+      if (activeElements.has(doc)) return activeElements.get(doc);
+      let active = null;
+      try {
+        active = deepActiveElement(doc);
+      } catch {}
+      activeElements.set(doc, active);
+      return active;
+    }
     const MAX_VISIBLE = 80;
     const MAX_OFFSCREEN = 20;
     const MAX_HIDDEN_FILE = 20;
@@ -765,9 +850,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       else if (el.tagName === 'SUMMARY' && el.parentElement && el.parentElement.tagName === 'DETAILS') {
         bits.push(el.parentElement.open ? 'expanded' : 'collapsed');
       }
-      try {
-        if (deepActiveElement(el.ownerDocument || document) === el) bits.push('focused');
-      } catch {}
+      if (activeElementOf(el.ownerDocument || document) === el) bits.push('focused');
       const pressed = el.getAttribute('aria-pressed');
       if (pressed === 'true') bits.push('pressed');
       else if (pressed === 'false' || pressed === 'mixed') bits.push(`pressed=${pressed}`);
@@ -886,7 +969,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
-        enterFormAction: enterFormActionOf(el),
+        enterFormAction: enterFormActionOf(el, formActionCache),
         name,
         id,
         inViewport: !direction,
@@ -1183,28 +1266,16 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         });
       }
 
-      const rootNodes = new WeakMap();
       const thSortValues = [];
-
-      function registerCollapsedTree(root) {
-        if (!root || rootNodes.has(root) || typeof root.querySelectorAll !== 'function') return;
-        registerCollapsedPanels(root);
-        let hosts = [];
-        try {
-          hosts = root.querySelectorAll('*');
-        } catch {
-          hosts = [];
-        }
-        rootNodes.set(root, hosts);
-        for (const host of hosts) {
-          if (host && host.shadowRoot) registerCollapsedTree(host.shadowRoot);
-        }
-      }
 
       function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip, scaleX = 1, scaleY = 1) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
-        if (root.nodeType === 9) rememberDocument(root);
-        registerCollapsedTree(root);
+        if (root.nodeType === 9) {
+          rememberDocument(root);
+          discoverDocRoots(root);
+        } else if (!rootNodes.has(root)) {
+          discoverDocRoots(root);
+        }
         if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
           consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
         }
@@ -1240,7 +1311,14 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           frames = [];
         }
         for (const frame of frames) {
-          if (!isFrameElement(frame) || insideClosedDetails(frame)) continue;
+          if (!isFrameElement(frame)) continue;
+          if (insideClosedDetails(frame)) {
+            const hiddenInner = frameDocument(frame);
+            if (hiddenInner) {
+              for (const hiddenRoot of domRoots(hiddenInner, frameDocument)) recordSnapshotRoot(hiddenRoot);
+            }
+            continue;
+          }
           try {
             const inner = frameDocument(frame);
             if (inner) {
@@ -1302,13 +1380,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       };
     }
 
-    function assignRefs(list) {
+    function allocateRefs(list) {
       if (!STABLE_REFS) {
-        clearAgyRefs(document);
-        return list.map((candidate, index) => {
-          try { candidate.el.setAttribute('data-agy-ref', String(index + 1)); } catch {}
-          return index + 1;
-        });
+        return { refs: list.map((_, index) => index + 1), next: 0 };
       }
       const counterKey = Symbol.for('agy.refCounter');
       let next = Math.max(Number(window[counterKey]) || 0, REF_BASE);
@@ -1341,19 +1415,30 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         assigned.push(next);
       }
-      clearAgyRefs(document, new Set(list.map((candidate) => candidate.el)));
-      assigned.forEach((ref, index) => {
+      return { refs: assigned, next };
+    }
+
+    function commitRefs(list, allocation, roots) {
+      if (!STABLE_REFS) {
+        clearAgyRefs(document, undefined, roots);
+        list.forEach((candidate, index) => {
+          try { candidate.el.setAttribute('data-agy-ref', String(allocation.refs[index])); } catch {}
+        });
+        return;
+      }
+      clearAgyRefs(document, new Set(list.map((candidate) => candidate.el)), roots);
+      allocation.refs.forEach((ref, index) => {
         try { list[index].el.setAttribute('data-agy-ref', String(ref)); } catch {}
       });
       try {
-        Object.defineProperty(window, counterKey, { value: next, writable: true, configurable: true });
+        Object.defineProperty(window, Symbol.for('agy.refCounter'), { value: allocation.next, writable: true, configurable: true });
       } catch {}
-      return assigned;
     }
 
     const { collected, crossOriginFrames, documentSources, omittedVisible, omittedHiddenFile, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
-    const refs = assignRefs(collected);
-    if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
+    const allocation = allocateRefs(collected);
+    if (!allocation) return { refBlocksRequired: REF_BASES.length + 1 };
+    const { refs } = allocation;
     const interactiveList = [];
     for (let index = 0; index < collected.length; index += 1) {
       const candidate = collected[index];
@@ -1403,7 +1488,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     });
 
     const visibleText = asText([
-      composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }),
+      composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT, roots: discoverDocRoots(document) }),
       ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT }),
     ].filter(Boolean).join('\n'));
 
@@ -1430,6 +1515,10 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     if (offscreenCounts.collapsed > 0) notes.push(COLLAPSED_ELEMENTS_NOTE);
     if (document.visibilityState === 'hidden') notes.push(BACKGROUND_TAB_NOTE);
 
+    const viewport = viewportSize();
+    const scrollTop = Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0);
+    commitRefs(collected, allocation, allSnapshotRoots);
+
     return {
       url: window.location.href,
       title: document.title || '',
@@ -1438,9 +1527,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       documentSources,
       documentSourcesComplete: crossOriginFrames.length === 0,
       ...(thSortStates ? { thSortStates } : {}),
-      viewport: viewportSize(),
+      viewport,
       overflowNote: notes.join('\n'),
-      scrollTop: Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0),
+      scrollTop,
       crossOriginFrames,
       pdfViewer: document.contentType === 'application/pdf',
       timestamp: Date.now(),
