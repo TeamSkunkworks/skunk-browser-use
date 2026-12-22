@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import { ancestorClippingHelpersSource, composePageText, getSnapshotScript } from '../extension/agent/snapshot/dom-snapshot.js';
+import { ancestorClippingHelpersSource, clearAgyRefs, composePageText, getSnapshotScript } from '../extension/agent/snapshot/dom-snapshot.js';
 import { interactionScopeSource } from '../extension/agent/snapshot/interaction-scope.js';
 
 function createMockElement(tagName, { id = '', attrs = {}, text = '', rect = null, style = null, form = null, parent = null, doc = null, onRead = null, onWrite = null } = {}) {
@@ -270,7 +270,14 @@ test('createAncestorClipping caches ownClipOf across 500 siblings and invalidate
     assert.equal(clip.collapsed, false);
   }
 
-  assert.equal(containerStyleCalls, 2);
+  const expectedContainerStyleCalls = {
+    ancestorClipOf: 1,
+    ownClipOf: 1,
+  };
+  assert.equal(
+    containerStyleCalls,
+    expectedContainerStyleCalls.ancestorClipOf + expectedContainerStyleCalls.ownClipOf,
+  );
   assert.equal(containerRectCalls, 1);
   assert.deepEqual(containerLayoutReads, {
     offsetWidth: 1,
@@ -511,6 +518,82 @@ test('interactionScope modalsOf avoids wildcard scans and composePageText reuses
   assert.ok(readsWithKnownRoots < readsWithoutKnownRoots);
 });
 
+test('interactionScope detects open popovers via :popover-open and falls back to [popover] when unsupported', () => {
+  const createPopoverEnv = ({ failPopoverOpenSelector = false } = {}) => {
+    const queries = [];
+    const popover = createMockElement('div', {
+      id: 'menu-popover',
+      attrs: { popover: '', 'data-popover-open': '1' },
+      rect: { x: 0, y: 0, left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200 },
+    });
+    const popoverButton = createMockElement('button', {
+      id: 'popover-btn',
+      text: 'Inside Popover',
+      parent: popover,
+      rect: { x: 20, y: 20, left: 20, top: 20, right: 120, bottom: 50, width: 100, height: 30 },
+    });
+    const backgroundButton = createMockElement('button', {
+      id: 'bg-popover-btn',
+      text: 'Behind Popover',
+      rect: { x: 20, y: 20, left: 20, top: 20, right: 120, bottom: 50, width: 100, height: 30 },
+    });
+
+    const doc = {
+      nodeType: 9,
+      defaultView: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        getComputedStyle: (node) => node._style,
+      },
+      body: {
+        nodeType: 1,
+        tagName: 'BODY',
+        _style: { display: 'block', visibility: 'visible', opacity: '1' },
+        childNodes: [backgroundButton, popover],
+      },
+      elementFromPoint: () => popover,
+      querySelectorAll(selector) {
+        queries.push(selector);
+        if (failPopoverOpenSelector && selector.includes(':popover-open')) {
+          throw new SyntaxError('Unsupported selector :popover-open');
+        }
+        if (selector.includes(':popover-open') || selector.includes('[popover]')) {
+          return [popover];
+        }
+        return [];
+      },
+    };
+    popover.ownerDocument = doc;
+    popover.parentElement = doc.body;
+    popover.parentNode = doc.body;
+    popoverButton.ownerDocument = doc;
+    popoverButton.parentElement = popover;
+    popoverButton.parentNode = popover;
+    backgroundButton.ownerDocument = doc;
+    backgroundButton.parentElement = doc.body;
+    backgroundButton.parentNode = doc.body;
+
+    return { doc, queries, popoverButton, backgroundButton };
+  };
+
+  const createInteractionScope = vm.runInNewContext(interactionScopeSource(), {});
+
+  const modern = createPopoverEnv();
+  const modernBlockedBy = createInteractionScope({ rootsOf: () => [modern.doc] });
+  assert.equal(modernBlockedBy(modern.backgroundButton), 'modal');
+  assert.equal(modernBlockedBy(modern.popoverButton), '');
+  assert.deepEqual(modern.queries, ['dialog, [aria-modal="true"], :popover-open']);
+
+  const legacy = createPopoverEnv({ failPopoverOpenSelector: true });
+  const legacyBlockedBy = createInteractionScope({ rootsOf: () => [legacy.doc] });
+  assert.equal(legacyBlockedBy(legacy.backgroundButton), 'modal');
+  assert.equal(legacyBlockedBy(legacy.popoverButton), '');
+  assert.deepEqual(legacy.queries, [
+    'dialog, [aria-modal="true"], :popover-open',
+    'dialog, [aria-modal="true"], [popover]',
+  ]);
+});
+
 test('inPageSnapshot clearAgyRefs cleans stale refs across closed details iframes and shadow-root iframes', () => {
   function createSubRoot({ nodeType, url = '', elements = [], frames = [], hosts = [], refCounterValue = null }) {
     const win = nodeType === 9
@@ -693,4 +776,10 @@ test('inPageSnapshot clearAgyRefs cleans stale refs across closed details iframe
   assert.equal(hiddenIframeStale.getAttribute('data-agy-found'), null);
   assert.equal(shadowIframeStale.getAttribute('data-agy-ref'), null);
   assert.equal(shadowIframeStale.getAttribute('data-agy-found'), null);
+
+  mainStale.setAttribute('data-agy-ref', '900');
+  mainStale.setAttribute('data-agy-found', '1');
+  clearAgyRefs(env.doc, undefined, []);
+  assert.equal(mainStale.getAttribute('data-agy-ref'), null);
+  assert.equal(mainStale.getAttribute('data-agy-found'), null);
 });

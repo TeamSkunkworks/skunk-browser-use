@@ -439,7 +439,7 @@ export function viewportGapOf(rect, view) {
 }
 
 export function clearAgyRefs(root, keep, roots) {
-  for (const scope of (roots || domRoots(root, frameDocument))) {
+  for (const scope of (roots?.length ? roots : domRoots(root, frameDocument))) {
     if (!keep && scope.defaultView) {
       try { delete scope.defaultView[Symbol.for('agy.refCounter')]; } catch {}
     }
