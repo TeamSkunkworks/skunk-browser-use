@@ -8,7 +8,13 @@ import { cleanupError, cliGroupCleanup, stopUnmanagedCliProcessTree, waitForCliC
 const STATUS_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 1_500;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
-const SUPPORTED_VERSION = 'grok 1.0.45 (c33bff361a6f)';
+const SUPPORTED_VERSIONS = [
+  'grok 1.0.45 (c33bff361a6f)',
+  'grok 1.0.104 (c886b8920efa)',
+];
+const SUPPORTED_VERSION_SET = new Set(SUPPORTED_VERSIONS);
+const SUPPORTED_VERSION = SUPPORTED_VERSIONS.join(', ');
+const UNSUPPORTED_FLAG_PATTERN = /unexpected argument|unknown (?:option|flag)|unrecognized (?:option|flag)/i;
 const VERSION_CACHE_LIMIT = 8;
 const versionCache = new Map();
 const SUPPORT_HINT = 'See “Grok 지원 조건” in README.md.';
@@ -263,7 +269,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
 
   function processExitError(code, signal) {
     const detail = stderrTail.trim();
-    return grokError(`Grok ACP process exited (${code ?? signal ?? 'signal'})${detail ? `: ${detail}` : ''}`, 'sessionEnded');
+    const message = `Grok ACP process exited (${code ?? signal ?? 'signal'})${detail ? `: ${detail}` : ''}`;
+    if (!sessionId && detail && UNSUPPORTED_FLAG_PATTERN.test(detail)) {
+      return grokError(message, 'unsupported', { errorKey: 'bridge.status.grok.unsupportedFlag' });
+    }
+    return grokError(message, 'sessionEnded');
   }
 
   async function launch(signal) {
@@ -332,9 +342,15 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Grok did not return an ACP session ID');
     const tools = protocol.effectiveTools(session, observedTools.get(session.sessionId));
     observedTools.clear();
-    if (!Array.isArray(tools) || tools.length !== 0) {
-      throw grokError(`Grok did not confirm an empty effective tool list. ${SUPPORT_HINT}`, 'unsupported', {
-        errorKey: 'bridge.status.grok.emptyToolsRequired',
+    if (!Array.isArray(tools)) {
+      throw grokError(`Grok did not report an empty effective tool list. ${SUPPORT_HINT}`, 'unsupported', {
+        errorKey: 'bridge.status.grok.toolsUnreported',
+      });
+    }
+    if (tools.length !== 0) {
+      throw grokError(`Grok did not confirm an empty effective tool list (${tools.length} active). ${SUPPORT_HINT}`, 'unsupported', {
+        errorKey: 'bridge.status.grok.toolsNotEmpty',
+        errorParams: { count: tools.length },
       });
     }
     sessionId = session.sessionId;
@@ -501,7 +517,7 @@ const DEFAULT_PROTOCOL = {
     const { code, stdout } = await run(['--version'], { signal, cwd: os.tmpdir(), timeoutMs: 5_000 });
     signal?.throwIfAborted();
     if (code !== 0) return false;
-    const supported = stdout.trim().replace(/ \[stable\]$/, '') === SUPPORTED_VERSION;
+    const supported = SUPPORTED_VERSION_SET.has(stdout.trim().replace(/ \[stable\]$/, ''));
     if (stats) {
       if (!versionCache.has(cliPath) && versionCache.size >= VERSION_CACHE_LIMIT) {
         versionCache.delete(versionCache.keys().next().value);

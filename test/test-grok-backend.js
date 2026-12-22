@@ -314,19 +314,87 @@ test('Default Grok waits for the matching completion and end_turn in either orde
 });
 
 test('Default Grok requires an empty registry from its own session', { timeout: 5000 }, async (t) => {
-  for (const availableCommandTools of [undefined, ['run_terminal_command']]) {
+  for (const [availableCommandTools, expectedKey, expectedParams] of [
+    [undefined, 'bridge.status.grok.toolsUnreported', undefined],
+    [['run_terminal_command'], 'bridge.status.grok.toolsNotEmpty', { count: 1 }],
+  ]) {
     const { cli } = await fixture(t, { availableCommandTools, foreignCommandTools: [] });
     const status = await grokBackend.checkStatus({ cli });
     assert.equal(status.installed, true);
     assert.equal(status.loggedIn, false);
     assert.equal(status.reason, 'unsupported');
+    assert.equal(status.errorKey, expectedKey);
+    assert.deepEqual(status.errorParams, expectedParams);
     assert.match(status.error, /empty effective tool list/);
   }
 });
 
+test('Default Grok accepts version 1.0.104 (c886b8920efa) [stable]', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, {
+    version: 'grok 1.0.104 (c886b8920efa) [stable]',
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      emit(chunk('{"action":"done","message":"ok"}'), grokComplete(frame), {
+        id: frame.id,
+        result: {
+          stopReason: 'end_turn',
+          _meta: {
+            usage: { inputTokens: 100, outputTokens: 10, reasoningTokens: 4, cachedReadTokens: 20, totalTokens: 110 },
+          },
+        },
+      });
+    },
+  });
+  const status = await grokBackend.checkStatus({ cli });
+  assert.deepEqual(status, {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+    defaultModel: 'grok-build',
+  });
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  assert.deepEqual(await transport.request('page text'), {
+    text: '{"action":"done","message":"ok"}',
+    usage: { inputTokens: 100, outputTokens: 10, thinkingTokens: 4, cacheReadTokens: 20, totalTokens: 110 },
+  });
+  assert.equal(launches.length, 2);
+});
+
+test('Default Grok classifies unsupported CLI flags during startup', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, {
+    version: 'grok 1.0.104 (c886b8920efa) [stable]',
+    onPrompt() {},
+  });
+  const originalSpawn = cli.spawn;
+  let acpLaunches = 0;
+  cli.spawn = (args, options) => {
+    if (args[0] === '--version') return originalSpawn(args, options);
+    acpLaunches += 1;
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => true;
+    queueMicrotask(() => {
+      proc.stderr.end("error: unexpected argument '--agent-profile' found\n");
+      proc.stdout.end();
+      proc.emit('close', 2);
+    });
+    return proc;
+  };
+  const status = await grokBackend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
+  assert.equal(status.errorKey, 'bridge.status.grok.unsupportedFlag');
+  assert.match(status.error, /unexpected argument/);
+  assert.equal(acpLaunches, 1);
+});
+
 test('Default Grok never opens ACP for an unverified version or failed version command', { timeout: 5000 }, async (t) => {
   for (const options of [
-    { version: 'grok 1.0.104 (c886b8920efa) [stable]' },
+    { version: 'grok 1.0.105 (unknown) [stable]' },
     { version: 'grok 1.0.45 (unknown) [stable]' },
     { version: 'grok 1.0.45-rc.1 (c33bff361a6f)' },
     { versionExitCode: 1 },
@@ -335,6 +403,7 @@ test('Default Grok never opens ACP for an unverified version or failed version c
     const status = await grokBackend.checkStatus({ cli });
     assert.equal(status.reason, 'unsupported');
     assert.match(status.error, /1\.0\.45 \(c33bff361a6f\)/);
+    assert.match(status.error, /1\.0\.104 \(c886b8920efa\)/);
     const transport = grokBackend.createTransport({ cli });
     await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
     await transport.close();
