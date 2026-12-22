@@ -97,8 +97,11 @@ export function createSettingsController({ state, dom, services, api }) {
   function renderGrokAvailability() {
     const isGrok = effectiveAgentBackend() === 'grok';
     const ready = isGrok && state.agentState.loggedIn;
+    const showHint = isGrok && state.agentState.reason === 'unsupported';
     services.grokBackendOption.textContent = ready ? 'Grok' : t('settings.backendGrokCheck');
-    dom.grokBackendHint.classList.toggle('hidden', !isGrok || state.agentState.reason !== 'unsupported');
+    dom.grokBackendHint.classList.toggle('hidden', !showHint);
+    if (showHint) dom.drawerBackendSelect.setAttribute('aria-describedby', 'grokBackendHint');
+    else dom.drawerBackendSelect.removeAttribute('aria-describedby');
   }
 
   function renderAgentSettingAvailability(running = state.runningUiState.running) {
@@ -658,11 +661,22 @@ export function createSettingsController({ state, dom, services, api }) {
     return Number.isInteger(value) && value > 0 ? value : NaN;
   }
 
+  const interactiveLimitErrorIds = {
+    drawerMaxStepsInput: 'drawerMaxStepsInputError',
+    drawerMaxMinutesInput: 'drawerMaxMinutesInputError',
+    drawerMaxTokensInput: 'drawerMaxTokensInputError',
+  };
+
   function validateInteractiveLimit(input) {
     const value = readBudgetInput(input);
     const invalid = Number.isNaN(value);
+    const errorId = interactiveLimitErrorIds[input.id];
     input.setAttribute('aria-invalid', String(invalid));
-    document.getElementById(input.getAttribute('aria-describedby')).classList.toggle('hidden', !invalid);
+    if (errorId) {
+      document.getElementById(errorId)?.classList.toggle('hidden', !invalid);
+      if (invalid) input.setAttribute('aria-describedby', errorId);
+      else input.removeAttribute('aria-describedby');
+    }
     return value;
   }
 
@@ -1001,6 +1015,8 @@ export function createSettingsController({ state, dom, services, api }) {
   function setDrawerPortError(invalid) {
     dom.drawerPortInput.setAttribute('aria-invalid', String(invalid));
     dom.drawerPortError.classList.toggle('hidden', !invalid);
+    if (invalid) dom.drawerPortInput.setAttribute('aria-describedby', 'drawerPortError');
+    else dom.drawerPortInput.removeAttribute('aria-describedby');
   }
 
   function setupSettingsDrawerListeners() {

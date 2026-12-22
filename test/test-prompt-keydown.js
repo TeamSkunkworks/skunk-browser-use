@@ -202,8 +202,7 @@ test('the input points to the visible list and follows its active option until d
   ui.resolve('/a', 'First', 'Second');
   await search;
   const [first, second] = ui.slashPopupList.querySelectorAll();
-  assert.equal(ui.promptCombobox.attributes.get('aria-expanded'), 'true');
-  assert.equal(ui.promptCombobox.attributes.get('aria-controls'), ui.slashPopupList.id);
+  assert.equal(ui.promptInput.attributes.get('aria-expanded'), 'true');
   assert.equal(ui.promptInput.attributes.get('aria-controls'), ui.slashPopupList.id);
   assert.equal(ui.slashPopupStatus.textContent, 'slash.listOpened');
   assert.equal(ui.promptInput.attributes.get('aria-activedescendant'), first.id);
@@ -212,8 +211,7 @@ test('the input points to the visible list and follows its active option until d
   assert.equal(first.attributes.get('aria-selected'), 'false');
   assert.equal(second.attributes.get('aria-selected'), 'true');
   assert.equal(ui.key('Escape'), true);
-  assert.equal(ui.promptCombobox.attributes.get('aria-expanded'), 'false');
-  assert.equal(ui.promptCombobox.attributes.has('aria-controls'), false);
+  assert.equal(ui.promptInput.attributes.get('aria-expanded'), 'false');
   assert.equal(ui.promptInput.attributes.has('aria-activedescendant'), false);
   assert.equal(ui.promptInput.attributes.has('aria-controls'), false);
   assert.equal(ui.slashPopupStatus.textContent, 'slash.listClosed');
@@ -233,12 +231,12 @@ test('refining a slash search announces neither close nor reopen until the list 
 
   const refined = ui.input('/ab');
   assert.equal(ui.slashPopup.classList.contains('hidden'), true);
-  assert.equal(ui.promptCombobox.attributes.get('aria-expanded'), 'false');
+  assert.equal(ui.promptInput.attributes.get('aria-expanded'), 'false');
   assert.deepEqual(ui.announcements, ['slash.listOpened']);
   ui.resolve('/ab', 'Refined');
   await refined;
   assert.equal(ui.slashPopup.classList.contains('hidden'), false);
-  assert.equal(ui.promptCombobox.attributes.get('aria-expanded'), 'true');
+  assert.equal(ui.promptInput.attributes.get('aria-expanded'), 'true');
   assert.deepEqual(ui.announcements, ['slash.listOpened']);
 
   const empty = ui.input('/abc');
@@ -246,7 +244,7 @@ test('refining a slash search announces neither close nor reopen until the list 
   ui.resolve('/abc');
   await empty;
   assert.equal(ui.slashPopup.classList.contains('hidden'), true);
-  assert.equal(ui.promptCombobox.attributes.get('aria-expanded'), 'false');
+  assert.equal(ui.promptInput.attributes.get('aria-expanded'), 'false');
   assert.deepEqual(ui.announcements, ['slash.listOpened', 'slash.listClosed']);
 });
 

@@ -610,8 +610,9 @@ function appendTable(doc, parent, block) {
   const thead = createEl(doc, 'thead');
   const headRow = createEl(doc, 'tr');
   const cellAttrs = (c) => (block.align[c] ? { style: `text-align: ${block.align[c]}` } : null);
+  const thAttrs = (c) => (block.align[c] ? { scope: 'col', style: `text-align: ${block.align[c]}` } : { scope: 'col' });
   block.header.forEach((cell, c) => {
-    const th = createEl(doc, 'th', cellAttrs(c));
+    const th = createEl(doc, 'th', thAttrs(c));
     appendInline(doc, th, parseInline(cell));
     headRow.appendChild(th);
   });

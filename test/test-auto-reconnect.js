@@ -46,6 +46,7 @@ function loadReconnect(t) {
     className: '',
     title: '',
     classList: { add: noop, remove: noop },
+    setAttribute: noop,
     append: noop,
     replaceChildren: noop,
   });

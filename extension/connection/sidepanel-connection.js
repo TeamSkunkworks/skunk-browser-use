@@ -149,6 +149,7 @@ export function createConnectionController({
     const config = states[connState] || states.error;
     dom.globalStatusDot.className = `status-dot ${config.dot}`;
     dom.globalStatusDot.title = config.title;
+    dom.globalStatusDot.setAttribute('aria-label', config.title);
     callbacks.renderSubmitControls();
     if (connState === 'token' && dom.advancedConnection) dom.advancedConnection.open = true;
 

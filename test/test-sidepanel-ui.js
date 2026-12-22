@@ -3828,12 +3828,13 @@ run('#2067: 실행 한도를 정수와 상한으로 검증하고 다른 패널�
     ]) {
       const input = page.locator(`#${id}`);
       const error = page.locator(`#${id}Error`);
-      assert.strictEqual(await input.getAttribute('aria-describedby'), `${id}Error`);
+      assert.strictEqual(await input.getAttribute('aria-describedby'), null);
       const getStored = () => page.evaluate(async (name) => (await chrome.storage.local.get(name))[name], key);
       for (const value of [max, max + 1, 1.5, 0, '']) {
         await input.fill(String(value));
         const invalid = value !== '' && (!Number.isInteger(value) || value < 1 || value > max);
         assert.strictEqual(await input.getAttribute('aria-invalid'), String(invalid));
+        assert.strictEqual(await input.getAttribute('aria-describedby'), invalid ? `${id}Error` : null);
         assert.strictEqual(await error.isVisible(), invalid);
         if (invalid) assert.strictEqual(await error.textContent(), `1~${max} 사이의 정수를 입력하거나 비워 두세요.`);
         await input.dispatchEvent('change');

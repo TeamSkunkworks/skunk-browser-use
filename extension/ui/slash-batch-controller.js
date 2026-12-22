@@ -207,8 +207,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
     });
 
     dom.slashPopup.classList.remove('hidden');
-    dom.promptCombobox.setAttribute('aria-controls', dom.slashPopupList.id);
-    dom.promptCombobox.setAttribute('aria-expanded', 'true');
+    dom.promptInput.setAttribute('aria-expanded', 'true');
     dom.promptInput.setAttribute('aria-controls', dom.slashPopupList.id);
     dom.promptInput.setAttribute('aria-activedescendant', dom.slashPopupList.firstElementChild.id);
     setSlashListStatus('slash.listOpened');
@@ -270,8 +269,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
     state.slashCurrentQuery = null;
     dom.promptInput.removeAttribute('aria-activedescendant');
     dom.promptInput.removeAttribute('aria-controls');
-    dom.promptCombobox.setAttribute('aria-expanded', 'false');
-    dom.promptCombobox.removeAttribute('aria-controls');
+    dom.promptInput.setAttribute('aria-expanded', 'false');
     state.slashSelectedIndex = -1;
     state.slashCurrentItems = [];
     restoreSlashPopupChrome();

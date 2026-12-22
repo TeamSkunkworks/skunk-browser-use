@@ -15,7 +15,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="wordmark">agy</span>
-        <span class="status-dot connecting" id="globalStatusDot" title="브리지에 연결 중" data-i18n-title="topbar.connecting"></span>
+        <span class="status-dot connecting" id="globalStatusDot" role="status" aria-label="브리지에 연결 중" data-i18n-aria-label="topbar.connecting" title="브리지에 연결 중" data-i18n-title="topbar.connecting"></span>
       </div>
       <div class="topbar-actions">
         <button type="button" class="icon-btn" id="btnNewChat" aria-label="새 대화" data-i18n-aria-label="topbar.newChat" title="새 대화" data-i18n-title="topbar.newChat">
@@ -102,8 +102,8 @@
         <div class="attachment-strip hidden" id="attachmentStrip" aria-label="첨부한 이미지" data-i18n-aria-label="composer.attachmentsAria"></div>
         <p class="attachment-hint hidden" id="attachmentHint" role="status" aria-live="polite"></p>
         <label id="promptInputLabel" class="sr-only" for="promptInput" data-i18n="composer.promptLabel">요청 입력</label>
-        <div id="promptCombobox" role="combobox" aria-labelledby="promptInputLabel" aria-expanded="false">
-          <textarea id="promptInput" class="composer-input" rows="1" aria-autocomplete="list" aria-describedby="slashPopupStatus" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
+        <div id="promptCombobox">
+          <textarea id="promptInput" class="composer-input" rows="1" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-describedby="slashPopupStatus" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
         </div>
         <div id="slashPopupStatus" class="sr-only" role="status" data-i18n="slash.listClosed">저장된 단축키 목록 닫힘</div>
         <div class="allowed-hosts-row" id="allowedHostsRow">
@@ -245,7 +245,7 @@
             </div>
             <div class="row row-stack">
               <label class="row-label" for="drawerBackendSelect" data-i18n="settings.backend">에이전트 백엔드</label>
-              <select id="drawerBackendSelect" class="field" aria-describedby="grokBackendHint">
+              <select id="drawerBackendSelect" class="field">
                 <option value="" data-i18n="settings.backendAuto">자동 (브리지 기본값)</option>
                 <option value="agy">agy</option>
                 <option value="codex">Codex</option>
@@ -264,7 +264,7 @@
             <div class="row">
               <label class="row-label" for="drawerPortInput" data-i18n="settings.port">포트</label>
               <div class="row-controls">
-                <input type="number" id="drawerPortInput" class="field field-mono field-port" placeholder="8765" min="1024" max="65535" step="1" aria-describedby="drawerPortError">
+                <input type="number" id="drawerPortInput" class="field field-mono field-port" placeholder="8765" min="1024" max="65535" step="1">
                 <button type="button" id="btnSaveDrawerPort" class="btn btn-secondary" data-i18n="settings.change">변경</button>
               </div>
             </div>
@@ -359,7 +359,7 @@
                 <label class="row-label" for="drawerMaxStepsInput" data-i18n="settings.maxSteps">최대 스텝</label>
                 <span class="row-hint" data-i18n="settings.maxStepsHint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
               </div>
-              <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500" aria-describedby="drawerMaxStepsInputError">
+              <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500">
             </div>
             <p class="form-error row-error hidden" id="drawerMaxStepsInputError" role="alert" data-i18n="settings.maxStepsError">1~500 사이의 정수를 입력하거나 비워 두세요.</p>
             <div class="row">
@@ -367,7 +367,7 @@
                 <label class="row-label" for="drawerMaxMinutesInput" data-i18n="settings.maxMinutes">최대 실행 시간(분)</label>
                 <span class="row-hint" data-i18n="settings.maxMinutesHint">대화형 실행 1회의 최대 시간</span>
               </div>
-              <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180" aria-describedby="drawerMaxMinutesInputError">
+              <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180">
             </div>
             <p class="form-error row-error hidden" id="drawerMaxMinutesInputError" role="alert" data-i18n="settings.maxMinutesError">1~180 사이의 정수를 입력하거나 비워 두세요.</p>
             <div class="row">
@@ -375,7 +375,7 @@
                 <label class="row-label" for="drawerMaxTokensInput" data-i18n="settings.maxTokens">토큰 예산</label>
                 <span class="row-hint" data-i18n="settings.maxTokensHint">대화형 실행 1회의 토큰 상한. 비우면 제한 없음</span>
               </div>
-              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" data-i18n-placeholder="settings.maxTokensPlaceholder" min="1" step="1" aria-describedby="drawerMaxTokensInputError">
+              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" data-i18n-placeholder="settings.maxTokensPlaceholder" min="1" step="1">
             </div>
             <p class="form-error row-error hidden" id="drawerMaxTokensInputError" role="alert" data-i18n="settings.budgetError">1 이상의 정수를 입력하거나 비워 두세요.</p>
             <div class="row row-stack">
@@ -670,6 +670,7 @@
                 <option value="gte" data-i18n="sched.watchConditionGte">포함 문구 줄의 숫자가 기준 이상일 때</option>
                 <option value="absent" data-i18n="sched.watchConditionAbsent">포함 문구가 사라졌을 때</option>
               </select>
+              <label for="schedWatchThreshold" data-i18n="sched.watchThreshold">기준 숫자</label>
               <input type="number" id="schedWatchThreshold" class="field field-mono field-short" step="any" placeholder="예: 10000" data-i18n-placeholder="sched.watchThresholdPlaceholder">
               <span class="row-hint" data-i18n="sched.watchConditionHint">조건에는 포함할 문구가 필요해요. 조건을 만족하지 않는 변화는 알리지 않고 기준값만 바꿔요. 줄에서 숫자를 읽지 못하면 놓치지 않도록 알려요.</span>
               <label for="schedWatchInterval" data-i18n="sched.watchInterval">확인 간격(분)</label>
@@ -736,11 +737,13 @@
           <h3 class="section-label" data-i18n="settings.section.backup">설정 백업</h3>
           <p class="section-hint" data-i18n="settings.backupIntro">모델, 추론 강도, 실행 범위, 기록 설정과 단축키·예약을 JSON 파일로 내보내고 가져옵니다. 실행 기록, 브리지 토큰, API 키는 포함하지 않습니다.</p>
           <div class="card">
-            <button type="button" id="btnExportSettings" class="btn btn-block" data-i18n="settings.export">설정 내보내기</button>
-            <button type="button" id="btnImportSettings" class="btn btn-block" data-i18n="settings.import">설정 가져오기</button>
-            <input type="file" id="settingsImportInput" accept="application/json,.json" class="hidden">
-            <p class="form-error hidden" id="settingsTransferError" role="alert"></p>
-            <p class="section-hint hidden" id="settingsTransferStatus" role="status"></p>
+            <div class="row row-stack">
+              <button type="button" id="btnExportSettings" class="btn btn-block" data-i18n="settings.export">설정 내보내기</button>
+              <button type="button" id="btnImportSettings" class="btn btn-block" data-i18n="settings.import">설정 가져오기</button>
+              <input type="file" id="settingsImportInput" accept="application/json,.json" class="hidden">
+              <p class="form-error hidden" id="settingsTransferError" role="alert"></p>
+              <p class="section-hint hidden" id="settingsTransferStatus" role="status"></p>
+            </div>
           </div>
         </section>
       </div>
