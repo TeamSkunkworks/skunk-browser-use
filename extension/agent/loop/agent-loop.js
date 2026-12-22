@@ -16,11 +16,12 @@ import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, va
 import { mcpGoalSourceAllowed, normalizeMcpAllowedHosts } from '../../mcp/mcp-policy.js';
 import { normalizeReplayPath, replayInputsComplete } from '../replay.js';
 import { t } from '../../shared/i18n.js';
-import { observeTurn } from './agent-turn-observation.js';
+import { isSnapshotRedactedBy, observeTurn } from './agent-turn-observation.js';
 import { prepareTurnQuery, queryTurnAction } from './agent-turn-query.js';
 import { executeTurnAction } from './agent-turn-action.js';
-import { actionFailureCode } from '../../shared/action-execution.js';
+import { QUERY_ACTION_HISTORY_LIMIT, actionFailureCode } from '../../shared/action-execution.js';
 import { hashText, pageSignature, stallSignature } from '../snapshot/page-fingerprint.js';
+import { observationEntries } from '../snapshot/dom-snapshot.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from '../../shared/read-result-limits.js';
 import { dispatchActionSwitch } from './agent-action-dispatch.js';
 
@@ -781,8 +782,8 @@ export class AgentLoop {
     if (JSON.stringify(this.secretVault.entries) !== JSON.stringify(nextSecretVault.entries)) {
       this.#pendingReadContinuation = undefined;
       this.clearRetainedReadResults(true);
+      this.secretVault = nextSecretVault;
     }
-    this.secretVault = nextSecretVault;
     this.cdpController.secretVault = this.secretVault;
     if (this.secretVault.entries.length) {
       this.vision = false;
@@ -1946,35 +1947,48 @@ export class AgentLoop {
 
   buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly }) {
     const readResultArchive = this.readResultArchiveSummary();
-    return this.secretVault.redact({
-      ...this.actionQueryContext(snapshot),
-      attachments,
+    const snapshotRedacted = isSnapshotRedactedBy(snapshot, this.secretVault);
+    const { url, ...queryContext } = this.actionQueryContext(snapshot);
+    const snapshotFields = {
+      url,
       title: snapshot.title,
       snapshotText: snapshot.visibleText,
       overflowNote: snapshot.blockingDialog?.reason
         ? [snapshot.overflowNote, `A dialog is open outside the MCP target scope (${snapshot.blockingDialog.reason}). Ask the user to handle it.`].filter(Boolean).join('\n')
         : snapshot.overflowNote,
       dialogMessage: snapshot.dialogMessage,
-      interactiveElements: snapshot.interactiveElements,
-      history: this.history,
+      downloadText: snapshot.downloadText || '',
+      dialogType: snapshot.dialogType || '',
+      siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
+    };
+    const interactiveElements = Array.isArray(snapshot.interactiveElements)
+      ? observationEntries(snapshotRedacted ? snapshot.interactiveElements : this.secretVault.redact(snapshot.interactiveElements))
+      : snapshot.interactiveElements;
+    const redactedQuery = this.secretVault.redact({
+      ...queryContext,
+      ...(snapshotRedacted ? {} : snapshotFields),
+      attachments,
+      history: Array.isArray(this.history) ? this.history.slice(-QUERY_ACTION_HISTORY_LIMIT) : this.history,
       threadContext: this.threadContext,
       consoleText: logs.consoleText,
       networkText: logs.networkText,
-      downloadText: snapshot.downloadText || '',
       repeatNote: this.readChunkLimitReached()
         ? [repeatNote, `The read chunk limit for this page has been reached. Do not request more reads, table extraction, or save_download with all=true. Use the results already collected to answer or save a complete cached result.${this.lastReadChunkPartial ? ' Tell the user that the read result is partial.' : ''}`].filter(Boolean).join('\n')
         : repeatNote || '',
       controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
-      dialogType: snapshot.dialogType || '',
-      siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
       ...(readResultArchive ? { readResultArchive } : {}),
-      screenshot,
       screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
       siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
     });
+    return {
+      ...redactedQuery,
+      ...(snapshotRedacted ? snapshotFields : {}),
+      interactiveElements,
+      screenshot,
+    };
   }
 
   get needsPlanApproval() {

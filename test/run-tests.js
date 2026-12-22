@@ -27,7 +27,7 @@ import { encodeGif } from '../extension/agent/media/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/ui/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, observationEntries, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp/cdp-controller.js';
@@ -39,7 +39,7 @@ import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '.
 import { createStepMetric, accumulateBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/history/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/history/run-history.js';
-import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { BridgeClient, QUERY_ACTION_HISTORY_LIMIT, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/settings/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/settings/user-instructions.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
@@ -4254,6 +4254,84 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', userNote: '  옆의 필터를 써  ' }).userNote, '옆의 필터를 써');
   assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약', userNote: '  ' })), 'Blank userNote is not sent');
   assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약' })), 'Missing userNote is not sent');
+  const rawElements = [
+    {
+      ref: 2,
+      tag: 'button',
+      role: 'button',
+      text: '아래 버튼',
+      region: 'footer',
+      inViewport: false,
+      direction: 'below',
+      rect: { x: 10, y: 900, width: 100, height: 32 },
+      resolvedHref: 'https://example.com/footer',
+    },
+    {
+      ref: 1,
+      tag: 'a',
+      role: 'link',
+      text: '상세',
+      href: '/item/1',
+      resolvedHref: 'https://example.com/item/1',
+      region: 'main',
+      inViewport: true,
+      rect: { x: 12, y: 40, width: 80, height: 24 },
+      context: { kind: 'row', text: '주문 1' },
+    },
+    {
+      ref: 3,
+      tag: 'a',
+      role: 'link',
+      text: '상세',
+      href: '/item/2',
+      resolvedHref: 'https://example.com/item/2',
+      region: 'main',
+      inViewport: true,
+      rect: { x: 12, y: 80, width: 80, height: 24 },
+      context: { kind: 'row', text: '주문 2' },
+    },
+  ];
+  const projectedPayload = buildQueryActionPayload({
+    goal: '요약',
+    interactiveElements: rawElements,
+    history: Array.from({ length: QUERY_ACTION_HISTORY_LIMIT + 4 }, (_, index) => ({ step: index + 1, action: 'click' })),
+  });
+  assert.strictEqual(projectedPayload.history.length, QUERY_ACTION_HISTORY_LIMIT);
+  assert.strictEqual(projectedPayload.history[0].step, 5);
+  assert.deepStrictEqual(projectedPayload.interactiveElements, observationEntries(rawElements));
+  assert.deepStrictEqual(
+    projectedPayload.interactiveElements.map((entry) => Object.keys(entry).sort()),
+    [['line', 'ref', 'region'], ['line', 'ref', 'region'], ['line', 'ref', 'region']],
+  );
+  assert.deepStrictEqual(observationEntries(projectedPayload.interactiveElements), projectedPayload.interactiveElements);
+  assert.deepStrictEqual(observationEntries([]), []);
+  const mixedEntries = observationEntries([
+    projectedPayload.interactiveElements[0],
+    { ref: 4, tag: 'button', text: '추가', region: 'aside', inViewport: true },
+  ]);
+  assert.deepStrictEqual(mixedEntries, [
+    projectedPayload.interactiveElements[0],
+    { ref: 4, region: 'aside', line: '[4] button "추가"' },
+  ]);
+  assert.strictEqual(
+    buildObservation({
+      url: 'https://example.com',
+      title: 'Example',
+      snapshotText: 'body',
+      interactiveElements: projectedPayload.interactiveElements,
+      step: 1,
+      history: [],
+    }),
+    buildObservation({
+      url: 'https://example.com',
+      title: 'Example',
+      snapshotText: 'body',
+      interactiveElements: rawElements,
+      step: 1,
+      history: [],
+    }),
+    'Bridge observation output must stay identical for raw and projected elements',
+  );
   assert.strictEqual(normalizeUserNote(`${'가'.repeat(USER_NOTE_LIMIT)}나`), '가'.repeat(USER_NOTE_LIMIT));
   assert.strictEqual(normalizeUserNote(`${'a'.repeat(USER_NOTE_LIMIT - 1)}😀`), 'a'.repeat(USER_NOTE_LIMIT - 1));
 

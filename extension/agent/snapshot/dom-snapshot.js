@@ -389,17 +389,29 @@ function observationKeyOf(item) {
   ]);
 }
 
+function isObservationEntry(item) {
+  return typeof item.line === 'string' && typeof item.region === 'string' && !item.tag && !item.role;
+}
+
 export function observationEntries(items) {
   const ordered = (Array.isArray(items) ? items : [])
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
   const counts = new Map();
-  for (const item of ordered) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
-  return ordered.map((item) => ({
-    ref: item.ref,
-    region: collapseObservationLineBreaks(item.region || ''),
-    line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined, showHref: counts.get(observationKeyOf(item)) > 1 }),
-  }));
+  for (const item of ordered) {
+    if (!isObservationEntry(item)) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
+  }
+  return ordered.map((item) => (isObservationEntry(item)
+    ? {
+      ref: item.ref,
+      region: collapseObservationLineBreaks(item.region),
+      line: item.line,
+    }
+    : {
+      ref: item.ref,
+      region: collapseObservationLineBreaks(item.region || ''),
+      line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined, showHref: counts.get(observationKeyOf(item)) > 1 }),
+    }));
 }
 
 export function formatObservationLines(items) {

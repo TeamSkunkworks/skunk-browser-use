@@ -5,6 +5,12 @@ import { MISSING_TAB, PAGE_UNREADABLE, RunTimeLimitError, pageControlFailureReas
 import { originKeyOf } from '../risky-actions.js';
 import { riskyHostnameOf } from '../../settings/risky-host-rules.js';
 
+const redactedSnapshotVaults = new WeakMap();
+
+export function isSnapshotRedactedBy(snapshot, secretVault) {
+  return Boolean(snapshot && typeof snapshot === 'object' && secretVault && redactedSnapshotVaults.get(snapshot) === secretVault);
+}
+
 export async function observeTurn(loop, state, { abortController, discardObservation, checkReadContinuation, restoreReadContinuation }) {
   if (loop.pauseRequested) {
     await loop.enterPause();
@@ -187,6 +193,9 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     snapshot = { ...snapshot };
     loop.filterMcpSnapshotSources(snapshot);
     loop.filterMcpSnapshotLogs(snapshot);
+  }
+  if (snapshot && typeof snapshot === 'object' && loop.secretVault) {
+    redactedSnapshotVaults.set(snapshot, loop.secretVault);
   }
   if (loop.isStopped) return TURN_STOPPED;
   if (!loop.observeFailureReason) {
