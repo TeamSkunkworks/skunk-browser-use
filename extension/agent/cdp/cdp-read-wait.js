@@ -82,23 +82,49 @@ export async function readFrameTexts(controller, target, sourceAllowed) {
   return { text: blocks.join('\n'), notes };
 }
 
+async function prepareScopedScript(controller, target, { ref, frameId, sessionId, sourceAllowed }, buildScript) {
+  let expression;
+  try {
+    expression = buildScript();
+  } catch {
+    return { error: { ok: false, reason: 'bad_ref' } };
+  }
+  const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
+  try {
+    const scoped = await controller.scopeFor(target, scopeOptions);
+    return { expression, scopeOptions, scoped };
+  } catch (err) {
+    if (err?.isDialogOpened) throw err;
+    return { error: { ok: false, reason: 'not_found' } };
+  }
+}
+
+function mergeChildFrameFailure(result, childResult) {
+  if (!childResult) return result;
+  return {
+    ...result,
+    ...(childResult.unreadFrames?.length ? { unreadFrames: childResult.unreadFrames } : {}),
+    ...(childResult.uncertainBlankCount > 0 ? { uncertainBlankCount: childResult.uncertainBlankCount } : {}),
+    ...(childResult.detail ? { detail: [result?.detail, childResult.detail].filter(Boolean).join('\n') } : {}),
+  };
+}
+
+function formatFailedFrameResult(result, defaultReason) {
+  return {
+    ok: false,
+    reason: result?.reason || defaultReason,
+    ...(result?.unreadFrames?.length ? { unreadFrames: result.unreadFrames } : {}),
+    ...(result?.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),
+    ...(result?.detail ? { detail: result.detail } : {}),
+  };
+}
+
 export async function readText(controller, tabId, { ref, cursor, maxLength, frameId, sessionId, sourceAllowed } = {}) {
   return controller.withSession(tabId, async (target) => {
     const hasSecrets = Boolean(controller.storedSecretsByTab.get(tabId)?.size);
-    let baseExpression;
-    try {
-      baseExpression = buildReadTextScript(ref);
-    } catch {
-      return { ok: false, reason: 'bad_ref' };
-    }
-    const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
-    let scoped;
-    try {
-      scoped = await controller.scopeFor(target, scopeOptions);
-    } catch (err) {
-      if (err?.isDialogOpened) throw err;
-      return { ok: false, reason: 'not_found' };
-    }
+    const prepared = await prepareScopedScript(controller, target, { ref, frameId, sessionId, sourceAllowed }, () => buildReadTextScript(ref));
+    if (prepared.error) return prepared.error;
+    const { expression: baseExpression, scopeOptions, scoped } = prepared;
     let storedSecretValues = [];
     let isolated = false;
     const buildExpression = async (scope, url) => {
@@ -152,20 +178,14 @@ export async function extractTable(controller, tabId, { ref, cursor, maxRows, ma
   const pageRows = clampInt(maxRows, 1, 1000, 1000);
   const pageLength = clampInt(maxLength, 200, 20000, 8000);
   return controller.withSession(tabId, async (target) => {
-    let expression;
-    try {
-      expression = buildExtractTableScript(ref, { start: parsed.start, maxRows: pageRows, maxLength: pageLength });
-    } catch {
-      return { ok: false, reason: 'bad_ref' };
-    }
-    const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
-    let scoped;
-    try {
-      scoped = await controller.scopeFor(target, scopeOptions);
-    } catch (err) {
-      if (err?.isDialogOpened) throw err;
-      return { ok: false, reason: 'not_found' };
-    }
+    const prepared = await prepareScopedScript(
+      controller,
+      target,
+      { ref, frameId, sessionId, sourceAllowed },
+      () => buildExtractTableScript(ref, { start: parsed.start, maxRows: pageRows, maxLength: pageLength }),
+    );
+    if (prepared.error) return prepared.error;
+    const { expression, scopeOptions, scoped } = prepared;
     const hasSecrets = Boolean(controller.storedSecretsByTab.get(tabId)?.size);
     let tableUrl = '';
     const tableScript = hasSecrets ? async (scope, url) => {
@@ -419,24 +439,9 @@ export async function findSearch(controller, tabId, { sourceAllowed } = {}) {
         (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
       );
       if (childResult?.ok) result = childResult;
-      else if (childResult) {
-        result = {
-          ...result,
-          ...(childResult.unreadFrames ? { unreadFrames: childResult.unreadFrames } : {}),
-          ...(childResult.uncertainBlankCount > 0 ? { uncertainBlankCount: childResult.uncertainBlankCount } : {}),
-          ...(childResult.detail ? { detail: [result?.detail, childResult.detail].filter(Boolean).join('\n') } : {}),
-        };
-      }
+      else result = mergeChildFrameFailure(result, childResult);
     }
-    if (!result?.ok) {
-      return {
-        ok: false,
-        reason: result?.reason || 'search_failed',
-        ...(result?.unreadFrames?.length ? { unreadFrames: result.unreadFrames } : {}),
-        ...(result?.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),
-        ...(result?.detail ? { detail: result.detail } : {}),
-      };
-    }
+    if (!result?.ok) return formatFailedFrameResult(result, 'search_failed');
     const detail = formatSearchDetail(result);
     const unread = {
       ...(result.unreadFrames?.length ? { unreadFrames: result.unreadFrames } : {}),
@@ -526,25 +531,10 @@ export async function find(controller, tabId, { query, sourceAllowed }) {
       if (childResult?.ok) result = childResult;
       else {
         matchedChildFrame = null;
-        if (childResult) {
-          result = {
-            ...result,
-            ...(childResult.unreadFrames ? { unreadFrames: childResult.unreadFrames } : {}),
-            ...(childResult.uncertainBlankCount > 0 ? { uncertainBlankCount: childResult.uncertainBlankCount } : {}),
-            ...(childResult.detail ? { detail: [result?.detail, childResult.detail].filter(Boolean).join('\n') } : {}),
-          };
-        }
+        result = mergeChildFrameFailure(result, childResult);
       }
     }
-    if (!result?.ok) {
-      return {
-        ok: false,
-        reason: result?.reason || 'not_found',
-        ...(result?.unreadFrames ? { unreadFrames: result.unreadFrames } : {}),
-        ...(result?.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),
-        ...(result?.detail ? { detail: result.detail } : {}),
-      };
-    }
+    if (!result?.ok) return formatFailedFrameResult(result, 'not_found');
     let text = result.text || '';
     if (hasSecrets && text) {
       const fieldValue = result.fieldValue === true;
