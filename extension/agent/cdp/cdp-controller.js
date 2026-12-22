@@ -114,8 +114,8 @@ async function runLimited(items, limit, fn) {
 function compareKeyTuples(a, b) {
   const length = Math.max(a.length, b.length);
   for (let index = 0; index < length; index += 1) {
-    const left = String(a[index] ?? '');
-    const right = String(b[index] ?? '');
+    const left = a[index] ?? '';
+    const right = b[index] ?? '';
     if (left !== right) return left < right ? -1 : 1;
   }
   return 0;
@@ -1268,7 +1268,10 @@ export class CdpController extends CdpSessionManager {
         const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
           concurrency: MAX_FRAME_CONCURRENCY,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
-          deadline: Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS),
+          commandOptions: {
+            deadline: Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS),
+            commandLimiter: createCommandLimiter(MAX_FRAME_CONCURRENCY),
+          },
           filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
             || shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
@@ -1282,7 +1285,13 @@ export class CdpController extends CdpSessionManager {
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
-          keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint, childSignature]);
+          keys.push([
+            meta.frameId,
+            meta.sessionId,
+            meta.url,
+            inner?.fingerprint,
+            childSignature,
+          ].map((value) => String(value ?? '')));
         });
         const capCounts = new Map();
         for (const item of capSkipped) capCounts.set(item, (capCounts.get(item) || 0) + 1);
