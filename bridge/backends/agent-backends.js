@@ -279,7 +279,7 @@ export class CliSession extends AgentSession {
       if (signal?.aborted) error = this.userAbortError(signal);
       else if (controller.signal.aborted) error = controller.signal.reason;
       else if (waitingForExit) error = new AgentSessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
-      else error = new AgentSessionError(err.message, classifyBackendTurnError(err));
+      else error = new AgentSessionError(err.message, classifyBackendTurnError(err), { errorKey: err.errorKey, errorParams: err.errorParams });
       error.usage = err.usage;
       throw error;
     } finally {

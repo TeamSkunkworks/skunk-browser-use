@@ -637,8 +637,8 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             } else if (authFailed) {
               error = tForLocale(requestLocale, 'bridge.session.authFailed');
             } else if (err instanceof AgentSessionError) {
-              const key = SESSION_ERROR_KEYS.get(err.code);
-              error = tForLocale(requestLocale, key ?? 'bridge.session.requestFailed');
+              const key = err.errorKey || SESSION_ERROR_KEYS.get(err.code);
+              error = tForLocale(requestLocale, key ?? 'bridge.session.requestFailed', err.errorKey ? err.errorParams : undefined);
             } else if (err?.code === 'AGENT_BUDGET_EXHAUSTED' || (err?.budgetExhausted && !err?.message)) {
               error = tForLocale(requestLocale, 'bridge.session.budgetExhausted');
             } else {
