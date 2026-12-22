@@ -781,12 +781,16 @@ async function readJsonBody(request) {
   let total = 0;
   for await (const chunk of request) {
     total += chunk.length;
-    if (total > 65536) throw new Error('요청 본문이 너무 큽니다.');
+    if (total > 65536) throw Object.assign(new Error('요청 본문이 너무 큽니다.'), { status: 413 });
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
   if (!text.trim()) return {};
-  return JSON.parse(text);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error('요청 본문이 올바른 JSON이 아닙니다.'), { status: 400 });
+  }
 }
 
 export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDir = null, exportEnabled = false } = {}) {
@@ -900,7 +904,8 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDi
       }
       return sendJson(response, 404, { error: 'not found' });
     } catch (error) {
-      return sendJson(response, 500, { error: String(error?.message ?? error) });
+      const status = error?.status === 400 || error?.status === 413 ? error.status : 500;
+      return sendJson(response, status, { error: String(error?.message ?? error) });
     }
   });
   await new Promise((resolve, reject) => {
@@ -922,7 +927,16 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDi
   };
 }
 
+const USAGE = [
+  'Usage:',
+  '  node scripts/evaluate-tasks.js [--provider mock|real] [--evidence FILE] [--model ID] [--effort LEVEL] [--build REV]',
+  '  node scripts/evaluate-tasks.js --serve [--port PORT] [--state-dir DIR]',
+  '  node scripts/evaluate-tasks.js compare --allow-real <config.json> <output.json>',
+  '  node scripts/evaluate-tasks.js --help|-h',
+].join('\n');
+
 function parseOptions(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) return { help: true };
   const options = { provider: 'mock', serve: false };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
@@ -931,7 +945,7 @@ function parseOptions(argv) {
       continue;
     }
     const value = argv[i + 1];
-    if (value === undefined || value.startsWith('--')) throw new Error(`missing value for ${key}`);
+    if (value === undefined || value.startsWith('--')) throw new Error(`missing value for ${key}\n${USAGE}`);
     i += 1;
     if (key === '--provider') options.provider = value;
     else if (key === '--evidence') options.evidence = value;
@@ -964,6 +978,10 @@ function parseOptions(argv) {
 }
 
 async function main(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(USAGE);
+    return;
+  }
   if (argv[0] === 'compare') {
     if (argv.length !== 4 || argv[1] !== '--allow-real' || argv.slice(2).some((arg) => arg.startsWith('--'))) {
       throw new Error('compare --allow-real <설정 JSON> <결과 JSON> 형식으로 실제 CLI 실행을 명시적으로 켜세요.');
@@ -973,6 +991,10 @@ async function main(argv) {
     return;
   }
   const options = parseOptions(argv);
+  if (options.help) {
+    console.log(USAGE);
+    return;
+  }
   if (options.serve) {
     const started = await startFixtureServer({
       port: options.port ?? 8791,

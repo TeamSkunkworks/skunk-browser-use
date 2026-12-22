@@ -300,7 +300,13 @@ export function loadSharedToken(file, options = {}) {
       fs.writeFileSync(lockPath, owner, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       break;
     } catch (err) {
-      if (err.code !== 'EEXIST') throw new Error(`Could not lock shared token file ${file}.`, { cause: err });
+      if (err.code !== 'EEXIST') {
+        const parentDir = path.dirname(file);
+        const detail = err.code === 'ENOENT'
+          ? ` Parent directory ${parentDir} does not exist. Create it or check AGY_BRIDGE_TOKEN_FILE.`
+          : '';
+        throw new Error(`Could not lock shared token file ${file}.${detail}`, { cause: err });
+      }
     }
     const raced = readTokenForUpdate(file, false);
     if (raced.state === 'valid') return useExistingToken(file, raced.token, restrict);

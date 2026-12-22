@@ -34,6 +34,9 @@ function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
   const file = getSharedTokenFile();
+  if (!fs.existsSync(file)) {
+    process.stderr.write(`공유 토큰 파일(${file})을 찾을 수 없어 브리지 시작을 잠시 기다립니다...\n`);
+  }
   const saved = readSharedToken(file, { retryMissing: true, maxWaitMs: TOKEN_READY_WAIT_MS });
   if (saved.state === 'valid') return saved.token;
   if (saved.state === 'missing') {
@@ -458,10 +461,21 @@ export function postRpc(token, message, onNotification = () => {}, {
           res.on('end', () => {
             const text = Buffer.concat(chunks, bytes).toString('utf8');
             if (!text.trim()) {
+              if (res.statusCode && res.statusCode >= 400) {
+                const statusText = res.statusMessage ? ` ${res.statusMessage}` : '';
+                finish(respond ? rpcError(message.id, -32000, `브리지 HTTP 오류 (${res.statusCode}${statusText}).`) : null);
+                return;
+              }
               finish(respond ? rpcError(message.id, -32000, '브리지 응답이 비어 있습니다.') : null);
               return;
             }
             try { finish(withRequestId(JSON.parse(text), message)); } catch {
+              if (res.statusCode && res.statusCode >= 400) {
+                const statusText = res.statusMessage ? ` ${res.statusMessage}` : '';
+                const snippet = text.trim().slice(0, 200);
+                finish(respond ? rpcError(message.id, -32000, `브리지 HTTP 오류 (${res.statusCode}${statusText}): ${snippet}`) : null);
+                return;
+              }
               finish(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
             }
           });

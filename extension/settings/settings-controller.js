@@ -44,6 +44,9 @@ export function createSettingsController({ state, dom, services, api }) {
           ? t('model.cliDefaultNamed', { model: state.agentState.defaultModel })
           : t('model.cliDefaultUnnamed');
       }
+      if (backend === 'grok' && state.agentState.loggedIn && state.agentState.defaultModel) {
+        return t('model.cliDefaultNamed', { model: state.agentState.defaultModel });
+      }
       return t('model.cliDefault');
     }
     if (effectiveAgentBackend() !== 'agy') return id;
@@ -131,7 +134,10 @@ export function createSettingsController({ state, dom, services, api }) {
       const model = selected === 'default' ? state.agentState.defaultModel : selected;
       const catalog = state.agentState.modelEfforts;
       const reported = model && catalog && Object.hasOwn(catalog, model) ? catalog[model] : undefined;
-      return Array.isArray(reported) ? ['default', ...reported] : ['default'];
+      if (Array.isArray(reported)) return ['default', ...reported];
+      return state.agentState.loggedIn && state.agentState.modelCatalogReason === 'configuration'
+        ? ['default', ...EFFORT_LEVELS]
+        : ['default'];
     }
     return backend === 'grok' && !state.agentState.loggedIn ? ['default'] : ['default', ...EFFORT_LEVELS];
   }

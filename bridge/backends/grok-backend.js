@@ -326,7 +326,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     }
     sessionId = session.sessionId;
     const models = session.models?.availableModels ?? init._meta?.modelState?.availableModels;
-    return Array.isArray(models) ? models.map(({ modelId }) => modelId).filter((id) => typeof id === 'string' && id) : [];
+    const availableModels = Array.isArray(models) ? models.map(({ modelId }) => modelId).filter((id) => typeof id === 'string' && id) : [];
+    const currentModelId = typeof session.models?.currentModelId === 'string' && session.models.currentModelId
+      ? session.models.currentModelId
+      : undefined;
+    return { availableModels, ...(currentModelId ? { defaultModel: currentModelId } : {}) };
   }
 
   async function release() {
@@ -430,8 +434,13 @@ export function createGrokBackend(protocol) {
       try {
         const timeoutSignal = AbortSignal.timeout(STATUS_TIMEOUT_MS);
         const startSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
-        const availableModels = await transport.start({ signal: startSignal });
-        return { installed: true, loggedIn: true, availableModels };
+        const { availableModels, defaultModel } = await transport.start({ signal: startSignal });
+        return {
+          installed: true,
+          loggedIn: true,
+          availableModels,
+          ...(defaultModel ? { defaultModel } : {}),
+        };
       } catch (error) {
         const code = error?.code;
         const reason = (error?.name === 'TimeoutError' || code === 'timeout') ? 'timeout'

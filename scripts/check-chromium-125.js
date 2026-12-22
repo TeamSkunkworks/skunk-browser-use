@@ -84,14 +84,23 @@ export async function verifyChromium125Executable(env = process.env) {
   return { executable, version };
 }
 
+const USAGE = 'Usage: node scripts/check-chromium-125.js [--help|-h]';
+
 if (isMainModule(import.meta.url)) {
   try {
-    const result = await verifyChromium125Executable(process.env);
-    if (!result) {
-      console.log('CHROMIUM_125_EXECUTABLE이 없어 Chromium 125 검사를 건너뜁니다.');
+    const argv = process.argv.slice(2);
+    if (argv.includes('--help') || argv.includes('-h')) {
+      console.log(USAGE);
+    } else if (argv.length > 0) {
+      throw new Error(`Unknown option: ${argv[0]}\n${USAGE}`);
     } else {
-      console.log(`Chromium 125 실행 파일: ${result.executable}`);
-      console.log(`브라우저 버전: ${result.version}`);
+      const result = await verifyChromium125Executable(process.env);
+      if (!result) {
+        console.log('CHROMIUM_125_EXECUTABLE이 없어 Chromium 125 검사를 건너뜁니다.');
+      } else {
+        console.log(`Chromium 125 실행 파일: ${result.executable}`);
+        console.log(`브라우저 버전: ${result.version}`);
+      }
     }
   } catch (error) {
     console.error(error.message);

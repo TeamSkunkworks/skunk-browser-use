@@ -1,4 +1,4 @@
-import { createBridge } from './core/bridge-factory.js';
+import { createBridge, parseBridgePort } from './core/bridge-factory.js';
 import { isMainModule } from './core/main-module.js';
 
 export {
@@ -40,16 +40,39 @@ export {
   standbySessions,
   summarizeTurnMetrics,
 } from './core/session-registry.js';
-export { WS_MAX_PAYLOAD_BYTES } from './core/bridge-factory.js';
+export { parseBridgePort, WS_MAX_PAYLOAD_BYTES } from './core/bridge-factory.js';
 
-export const { startBridge, shutdownBridge, installBridgeShutdown, wss } = createBridge({
-  host: process.env.AGY_BRIDGE_HOST || '127.0.0.1',
-  port: parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10),
+const defaultHost = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
+const isEntrypoint = isMainModule(import.meta.url);
+let configuredPort;
+let configuredPortError = null;
+try {
+  configuredPort = parseBridgePort(process.env.AGY_BRIDGE_PORT);
+} catch (err) {
+  if (isEntrypoint) {
+    console.error(`[Bridge Error] ${err.message}`);
+    process.exit(1);
+  }
+  configuredPortError = err;
+}
+
+const bridge = createBridge({
+  host: defaultHost,
+  port: configuredPortError ? null : configuredPort,
 });
+
+export function startBridge(port = configuredPort, host = defaultHost) {
+  if (port === undefined && configuredPortError) {
+    return Promise.reject(configuredPortError);
+  }
+  return bridge.startBridge(port, host);
+}
+
+export const { shutdownBridge, installBridgeShutdown, wss } = bridge;
 
 installBridgeShutdown();
 
-if (isMainModule(import.meta.url)) {
+if (isEntrypoint) {
   startBridge().catch((err) => {
     console.error('Failed to start bridge:', err);
     process.exit(1);

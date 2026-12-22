@@ -637,7 +637,9 @@ if (isMainModule(import.meta.url)) {
     console.log(`읽은 파일: ${files.join(', ')}`);
     console.log(output);
   } catch (error) {
-    console.error(`로그 집계 실패: ${error.code || error.message}`);
+    const detail = error.message || error.code;
+    const suffix = error.path && !String(detail).includes(error.path) ? ` (${error.path})` : '';
+    console.error(`로그 집계 실패: ${detail}${suffix}`);
     process.exitCode = 1;
   }
 }

@@ -53,10 +53,26 @@ export {
 export { hasUntrustedFenceMarker } from './untrusted-fence.js';
 
 function requireAgyExecutable(filePath) {
-  if (!fs.statSync(filePath).isFile()) {
-    throw Object.assign(new Error(`Not an agy executable: ${filePath}`), { code: 'EACCES' });
+  if (process.platform === 'win32' && /\.ps1$/i.test(filePath)) {
+    throw Object.assign(new Error(`Unsupported Windows wrapper script: ${filePath}`), { code: 'EINVAL', pathError: 'unsupportedWrapper' });
   }
-  if (process.platform !== 'win32') fs.accessSync(filePath, fs.constants.X_OK);
+  let stats;
+  try {
+    stats = fs.statSync(filePath);
+  } catch (err) {
+    const pathError = err?.code === 'ENOENT' || err?.code === 'ENOTDIR' ? 'notFound' : 'notExecutable';
+    throw Object.assign(err, { pathError });
+  }
+  if (!stats.isFile()) {
+    throw Object.assign(new Error(`Not an agy executable: ${filePath}`), { code: 'EACCES', pathError: 'notExecutable' });
+  }
+  if (process.platform !== 'win32') {
+    try {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    } catch (err) {
+      throw Object.assign(err, { pathError: 'notExecutable' });
+    }
+  }
   return filePath;
 }
 
@@ -214,7 +230,7 @@ export function resolveModelAndEffort(models, requested, effort) {
   let model = variantFor(list, base, wanted);
   if (!model) {
     if (list.includes(base)) model = base;
-    else if (list.length === 0) model = `${base}-${wanted}`;
+    else if (list.length === 0) model = useDefault ? base : requested;
     else model = useDefault ? '' : requested;
   }
   return { model, effort: splitModelEffort(model).effort || wanted };
@@ -353,10 +369,14 @@ async function runAgyStatusCheck({
   try {
     cliPath = findAgyPath();
   } catch (err) {
-    const override = process.env.AGY_PATH;
+    const override = process.env.AGY_PATH?.trim();
+    const resolvedOverride = override ? path.resolve(override) : '';
     return {
       ...failedAgyStatus({ installed: false, reason: 'notInstalled', error: err.message }),
-      cliPath: override?.trim() ? path.resolve(override) : 'agy',
+      cliPath: resolvedOverride || 'agy',
+      ...(resolvedOverride ? { configuredPath: resolvedOverride } : {}),
+      ...(err?.pathError ? { pathError: err.pathError } : {}),
+      ...(err?.pathError ? { statusCode: err.pathError, statusParams: { backend: 'agy', cliPath: resolvedOverride || 'agy', pathEnv: 'AGY_PATH' } } : {}),
     };
   }
   const combinedSignal = signal

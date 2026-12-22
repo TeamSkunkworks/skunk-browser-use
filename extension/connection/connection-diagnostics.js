@@ -60,16 +60,26 @@ export function codexModelGuidance(status) {
   return status.defaultModel ? '' : t('model.codexDefaultUnavailable');
 }
 
+const PATH_ERROR_KEYS = {
+  notFound: 'diag.agyPath.notFound',
+  notExecutable: 'diag.agyPath.notExecutable',
+  unsupportedWrapper: 'diag.agyPath.unsupportedWrapper',
+};
+
 function cliPathRow(status, params) {
   if (!status) return statusFailedRow('agyPath', params);
   if (status.reason === 'status_timeout') return statusFailedRow('agyPath', params, 'conn.statusResponseTimeout');
-  const path = status.cliPath || t('diag.agyPath.unknown');
-  if (!status.installed && status.reason === 'unsupported') return row('agyPath', 'skip', path, '', params);
+  const displayPath = status.configuredPath || status.cliPath || t('diag.agyPath.unknown');
+  if (!status.installed && status.reason === 'unsupported') return row('agyPath', 'skip', displayPath, '', params);
   if (!status.installed) {
-    const guidance = t(status.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'diag.agyPath.guidance', params);
-    return row('agyPath', 'fail', path, statusGuidance(status, guidance), params);
+    const pathErrorKey = PATH_ERROR_KEYS[status.pathError];
+    const guidance = pathErrorKey
+      ? t(pathErrorKey, { ...params, cliPath: displayPath })
+      : t(status.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'diag.agyPath.guidance', params);
+    const label = status.pathError ? `${displayPath} (${status.pathError})` : displayPath;
+    return row('agyPath', 'fail', label, statusGuidance(status, guidance), params);
   }
-  return row('agyPath', 'ok', path, '', params);
+  return row('agyPath', 'ok', displayPath, '', params);
 }
 
 function cliLoginRow(status, params) {

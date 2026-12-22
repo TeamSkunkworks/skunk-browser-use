@@ -55,6 +55,12 @@ const SESSION_ERROR_MESSAGES = new Map([
   ['AGENT_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
   ['AGENT_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
   ['AGENT_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
+  ['AGY_STREAM_LINE_LIMIT', 'CLI 출력 한 줄이 허용 크기를 초과해 중단되었습니다. 대상 페이지 크기를 줄이거나 새 실행을 시작해 주세요.'],
+  ['AGENT_STREAM_LINE_LIMIT', 'CLI 응답 한 줄이 허용 크기를 초과해 중단되었습니다. 다시 시도하거나 새 실행을 시작해 주세요.'],
+  ['AGENT_OUTPUT_LIMIT', 'CLI 출력이 허용 크기를 초과해 중단되었습니다. 작업 범위를 줄이거나 새 실행을 시작해 주세요.'],
+  ['AGENT_UNSUPPORTED', '현재 CLI 버전이나 설정이 지원 조건을 충족하지 않습니다. 지원 버전을 확인하거나 다른 백엔드를 선택해 주세요.'],
+  ['AGENT_RATE_LIMIT', '요금 한도 또는 요청 제한(rate limit)에 도달했습니다. 잠시 후 다시 시도하거나 계정 한도를 확인해 주세요.'],
+  ['AGENT_NOT_INSTALLED', '선택한 CLI를 찾을 수 없습니다. CLI를 설치하거나 *_PATH 환경 변수를 확인해 주세요.'],
 ]);
 const MAX_ENDED_RUNS = 2000;
 
@@ -279,6 +285,11 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
                 modelEfforts: status.modelEfforts,
                 modelCatalogReason: status.modelCatalogReason,
                 cliPath: status.cliPath,
+                ...(status.cliVersion ? { cliVersion: status.cliVersion } : {}),
+                ...(status.configuredPath ? { configuredPath: status.configuredPath } : {}),
+                ...(status.pathError ? { pathError: status.pathError } : {}),
+                ...(status.statusCode ? { statusCode: status.statusCode } : {}),
+                ...(status.statusParams ? { statusParams: status.statusParams } : {}),
               }));
             }
           } catch (err) {

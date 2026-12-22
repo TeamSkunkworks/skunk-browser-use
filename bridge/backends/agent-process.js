@@ -57,26 +57,68 @@ function executable(file) {
   }
 }
 
-function cliAt(name, file, env) {
-  let command = file;
-  let prefix = [];
+function inspectCliFile(name, file) {
   if (WINDOWS && /\.(cmd|bat|ps1)$/i.test(file)) {
-    if (name !== 'codex') return null;
+    if (name !== 'codex' || /\.ps1$/i.test(file)) {
+      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script: ${file}` };
+    }
     const entry = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-    if (!executable(entry)) return null;
-    command = process.execPath;
-    prefix = [entry];
+    if (!fs.existsSync(entry)) {
+      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing codex.js entry): ${file}` };
+    }
+    if (!executable(entry)) {
+      return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
+    }
+    return { ok: true, command: process.execPath, prefix: [entry] };
   }
-  if (!executable(file)) return null;
+  let stats;
+  try {
+    stats = fs.statSync(file);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      return { ok: false, pathError: 'notFound', error: `File not found: ${file}` };
+    }
+    return { ok: false, pathError: 'notExecutable', error: `File is not accessible (${err?.code || err?.message}): ${file}` };
+  }
+  if (!stats.isFile()) {
+    return { ok: false, pathError: 'notExecutable', error: `Path is not a file: ${file}` };
+  }
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+  } catch {
+    return { ok: false, pathError: 'notExecutable', error: `File is not executable: ${file}` };
+  }
+  return { ok: true, command: file, prefix: [] };
+}
+
+function cliFromSpec(file, spec, env) {
   return {
     path: file,
     env,
     spawn(args, options = {}) {
-      return spawnCliProcess(command, prefix.length ? [...prefix, ...args] : args, {
+      return spawnCliProcess(spec.command, spec.prefix.length ? [...spec.prefix, ...args] : args, {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env, ...options, shell: false,
       });
     },
   };
+}
+
+function cliAt(name, file, env) {
+  const spec = inspectCliFile(name, file);
+  return spec.ok ? cliFromSpec(file, spec, env) : null;
+}
+
+export function diagnoseAgentCli(name, env = process.env) {
+  const envName = `${name.toUpperCase()}_PATH`;
+  const configured = env[envName]?.trim();
+  if (configured) {
+    const resolved = path.resolve(configured);
+    const spec = inspectCliFile(name, resolved);
+    if (spec.ok) return { cli: cliFromSpec(resolved, spec, env), configuredPath: resolved, pathError: null, error: null };
+    return { cli: null, configuredPath: resolved, pathError: spec.pathError, error: `${envName}: ${spec.error}` };
+  }
+  const cli = findAgentCli(name, env);
+  return { cli, configuredPath: null, pathError: null, error: null };
 }
 
 export function findAgentCli(name, env = process.env) {

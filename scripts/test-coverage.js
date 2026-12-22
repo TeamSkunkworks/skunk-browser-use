@@ -55,7 +55,18 @@ function escapeCell(text) {
   return text.replace(/[&<>|`\n\r]/g, (char) => entities[char]);
 }
 
-const files = process.argv.slice(2);
+const USAGE = 'Usage: node scripts/test-coverage.js [test-files...] [--help|-h]';
+const argv = process.argv.slice(2);
+if (argv.includes('--help') || argv.includes('-h')) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const unknownFlag = argv.find((arg) => arg.startsWith('-'));
+if (unknownFlag) {
+  console.error(`Unknown option: ${unknownFlag}\n${USAGE}`);
+  process.exit(1);
+}
+const files = argv;
 const tests = run({
   files: files.length ? files : loadTestManifest().unit,
   concurrency: testConcurrency('unit'),
