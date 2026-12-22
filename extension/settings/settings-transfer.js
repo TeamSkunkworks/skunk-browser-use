@@ -162,7 +162,7 @@ function parseShortcutEntry(entry, index) {
   if (entry.schedule !== undefined) validateImportedSchedule(entry.schedule, position);
   const shortcut = { command: entry.command, prompt: entry.prompt };
   for (const key of SHORTCUT_IMPORT_FIELDS) {
-    if (!Object.prototype.hasOwnProperty.call(entry, key)) continue;
+    if (!Object.hasOwn(entry, key)) continue;
     if (key === 'resultSchema') {
       const schema = normalizeResultSchema(entry.resultSchema);
       if (schema) shortcut.resultSchema = schema;

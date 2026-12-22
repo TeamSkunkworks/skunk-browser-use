@@ -32,7 +32,7 @@ export function positiveTokenBudget(value) {
 }
 
 function assignTokenBudget(record, shortcut) {
-  if (!Object.prototype.hasOwnProperty.call(shortcut, 'maxTokens')) return;
+  if (!Object.hasOwn(shortcut, 'maxTokens')) return;
   const value = shortcut.maxTokens;
   if (value == null || value === '') {
     delete record.maxTokens;
@@ -46,31 +46,31 @@ function assignTokenBudget(record, shortcut) {
 }
 
 function assignCloseTabsOnSuccess(record, shortcut) {
-  if (!Object.prototype.hasOwnProperty.call(shortcut, 'closeTabsOnSuccess')) return;
+  if (!Object.hasOwn(shortcut, 'closeTabsOnSuccess')) return;
   if (shortcut.closeTabsOnSuccess === true) record.closeTabsOnSuccess = true;
   else delete record.closeTabsOnSuccess;
 }
 
 function assignNotifyOnChangeOnly(record, shortcut) {
-  if (!Object.prototype.hasOwnProperty.call(shortcut, 'notifyOnChangeOnly')) return;
+  if (!Object.hasOwn(shortcut, 'notifyOnChangeOnly')) return;
   if (shortcut.notifyOnChangeOnly === true) record.notifyOnChangeOnly = true;
   else delete record.notifyOnChangeOnly;
 }
 
 function assignSaveOnComplete(record, shortcut) {
-  if (!Object.prototype.hasOwnProperty.call(shortcut, 'saveOnComplete')) return;
+  if (!Object.hasOwn(shortcut, 'saveOnComplete')) return;
   if (shortcut.saveOnComplete === true) record.saveOnComplete = true;
   else delete record.saveOnComplete;
 }
 
 function assignAllowRisky(record, shortcut) {
-  if (!Object.prototype.hasOwnProperty.call(shortcut, 'allowRisky')) return;
+  if (!Object.hasOwn(shortcut, 'allowRisky')) return;
   if (shortcut.allowRisky === true) record.allowRisky = true;
   else delete record.allowRisky;
 }
 
 function assignReplayPath(record, shortcut, previous) {
-  const provided = Object.prototype.hasOwnProperty.call(shortcut, 'replayPath');
+  const provided = Object.hasOwn(shortcut, 'replayPath');
   const promptChanged = previous != null && previous.prompt !== record.prompt;
   if (!provided && !promptChanged) return;
   const replayPath = provided ? normalizeReplayPath(shortcut.replayPath) : null;
@@ -79,7 +79,7 @@ function assignReplayPath(record, shortcut, previous) {
 }
 
 function assignResultSchema(record, shortcut) {
-  if (!Object.prototype.hasOwnProperty.call(shortcut, 'resultSchema')) return;
+  if (!Object.hasOwn(shortcut, 'resultSchema')) return;
   const schema = normalizeResultSchema(shortcut.resultSchema);
   if (schema) record.resultSchema = schema;
   else delete record.resultSchema;
@@ -525,7 +525,7 @@ export class SchedulerManager {
         item.schedule.enabled = false;
         migrated = true;
       }
-      if (Object.prototype.hasOwnProperty.call(item, 'replayPath')) {
+      if (Object.hasOwn(item, 'replayPath')) {
         const replayPath = normalizeReplayPath(item.replayPath);
         if (JSON.stringify(replayPath) !== JSON.stringify(item.replayPath) || !replayPath) {
           if (replayPath) item.replayPath = replayPath;

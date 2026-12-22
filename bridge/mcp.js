@@ -84,7 +84,7 @@ function createMessageWriter() {
 
 function expectsResponse(message) {
   return isRpcMessageObject(message)
-    && Object.prototype.hasOwnProperty.call(message, 'id');
+    && Object.hasOwn(message, 'id');
 }
 
 function withRequestId(response, message) {
