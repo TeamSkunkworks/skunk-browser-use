@@ -1,7 +1,7 @@
 import { normalizeUserInstructions, normalizeUserNote } from '../settings/user-instructions.js';
 import { normalizeSiteNotePayload } from '../settings/site-notes.js';
 import { agentCliName } from '../shared/agent-backend.js';
-import { t } from '../shared/i18n.js';
+import { getLocale, t } from '../shared/i18n.js';
 import { isLimitOutcome } from '../shared/limit-outcomes.js';
 import { supportPreQueryFailure } from '../shared/pre-query-failure.js';
 
@@ -234,6 +234,7 @@ export class BridgeClient {
       if (this.ws !== socket) return;
       this.isConnected = true;
       this.connectionGeneration += 1;
+      this.sendLocale();
       this.sendPanelState();
       for (const message of this.pendingRunEnds.values()) this.send(message, socket);
       if (this.onStatusChange) this.onStatusChange(true);
@@ -337,7 +338,7 @@ export class BridgeClient {
       });
 
       try {
-        this.ws.send(JSON.stringify({ type: 'check_status', id, force, backend }));
+        this.ws.send(JSON.stringify({ type: 'check_status', id, force, backend, locale: getLocale() }));
       } catch (err) {
         finish(reject, err);
       }
@@ -409,6 +410,7 @@ export class BridgeClient {
         this.ws.send(JSON.stringify({
           type: 'query_action',
           id,
+          locale: getLocale(),
           ...buildQueryActionPayload(params),
         }));
         onSent?.(id);
@@ -483,6 +485,7 @@ export class BridgeClient {
         socket.send(JSON.stringify({
           type: 'local_action',
           id,
+          locale: getLocale(),
           scope,
           runId,
           action,
@@ -576,6 +579,9 @@ export class BridgeClient {
       focused: state.focused === true,
     };
     this.sendPanelState();
+  }
+  sendLocale(locale = getLocale()) {
+    return this.send({ type: 'set_locale', locale });
   }
   sendPanelState() {
     if (!this.panelState) return false;

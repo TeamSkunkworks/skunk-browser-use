@@ -14,6 +14,7 @@ import { pickDefaultModel } from '../../extension/shared/model-options.js';
 import { supportActionExecution } from '../../extension/shared/action-execution.js';
 import { supportPreQueryFailure } from '../../extension/shared/pre-query-failure.js';
 import { LIMIT_OUTCOME } from '../../extension/shared/limit-outcomes.js';
+import { normalizeLocale, tForLocale, withLocale } from '../../extension/shared/i18n.js';
 import { incomingQueryScope } from '../mcp/mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../../extension/mcp/mcp-policy.js';
 import { completeMcpResult, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from '../mcp/mcp-hub.js';
@@ -47,22 +48,37 @@ import {
   untrackQuery,
 } from './session-registry.js';
 
-const SESSION_ERROR_MESSAGES = new Map([
-  ['AGENT_SESSION_ENDED', 'CLI 세션이 종료되었습니다.'],
-  ['AGENT_SESSION_TIMEOUT', 'CLI 응답 대기 시간이 초과되었습니다.'],
-  ['ABORTED', '작업이 중지되었습니다.'],
-  ['PAUSED', '질의가 일시정지되었습니다.'],
-  ['AGENT_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
-  ['AGENT_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
-  ['AGENT_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
-  ['AGY_STREAM_LINE_LIMIT', 'CLI 출력 한 줄이 허용 크기를 초과해 중단되었습니다. 대상 페이지 크기를 줄이거나 새 실행을 시작해 주세요.'],
-  ['AGENT_STREAM_LINE_LIMIT', 'CLI 응답 한 줄이 허용 크기를 초과해 중단되었습니다. 다시 시도하거나 새 실행을 시작해 주세요.'],
-  ['AGENT_OUTPUT_LIMIT', 'CLI 출력이 허용 크기를 초과해 중단되었습니다. 작업 범위를 줄이거나 새 실행을 시작해 주세요.'],
-  ['AGENT_UNSUPPORTED', '현재 CLI 버전이나 설정이 지원 조건을 충족하지 않습니다. 지원 버전을 확인하거나 다른 백엔드를 선택해 주세요.'],
-  ['AGENT_RATE_LIMIT', '요금 한도 또는 요청 제한(rate limit)에 도달했습니다. 잠시 후 다시 시도하거나 계정 한도를 확인해 주세요.'],
-  ['AGENT_NOT_INSTALLED', '선택한 CLI를 찾을 수 없습니다. CLI를 설치하거나 *_PATH 환경 변수를 확인해 주세요.'],
+const SESSION_ERROR_KEYS = new Map([
+  ['AGENT_SESSION_ENDED', 'bridge.session.ended'],
+  ['AGENT_SESSION_TIMEOUT', 'bridge.session.timeout'],
+  ['ABORTED', 'bridge.session.aborted'],
+  ['PAUSED', 'bridge.session.paused'],
+  ['AGENT_SCREEN_UNSUPPORTED', 'bridge.session.screenUnsupported'],
+  ['AGENT_SCREEN_LIMIT', 'bridge.session.screenLimit'],
+  ['AGENT_SCREEN_TOO_LARGE', 'bridge.session.screenTooLarge'],
+  ['AGY_STREAM_LINE_LIMIT', 'bridge.session.agyStreamLineLimit'],
+  ['AGENT_STREAM_LINE_LIMIT', 'bridge.session.streamLineLimit'],
+  ['AGENT_OUTPUT_LIMIT', 'bridge.session.outputLimit'],
+  ['AGENT_UNSUPPORTED', 'bridge.session.unsupported'],
+  ['AGENT_RATE_LIMIT', 'bridge.session.rateLimit'],
+  ['AGENT_NOT_INSTALLED', 'bridge.session.notInstalled'],
 ]);
 const MAX_ENDED_RUNS = 2000;
+
+function localizeStatusText(status, locale) {
+  const errorParams = status.errorParams ? { ...status.errorParams } : {};
+  if ('summary' in errorParams && !errorParams.summary) {
+    errorParams.summary = tForLocale(locale, 'bridge.status.agy.noOutput');
+  }
+  if ('code' in errorParams && (errorParams.code === '' || errorParams.code == null)) {
+    errorParams.code = tForLocale(locale, 'bridge.status.agy.noExitCode');
+  }
+  const detailsParams = status.detailsParams ? { ...status.detailsParams } : {};
+  return {
+    error: status.errorKey ? tForLocale(locale, status.errorKey, errorParams) : status.error,
+    details: status.detailsKey ? tForLocale(locale, status.detailsKey, detailsParams) : status.details,
+  };
+}
 
 function guardMessageHandler(handler) {
   return (raw) => {
@@ -76,10 +92,19 @@ function guardMessageHandler(handler) {
 
 export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailure, bridgeIdentityFields }) {
   const clientRuns = new WeakMap();
+  const clientLocales = new WeakMap();
   const endedRuns = new Set();
   const mcpGoalRuns = new WeakMap();
 
-  function goalRestriction(ws, msg) {
+  function clientLocale(ws) {
+    return clientLocales.get(ws) || normalizeLocale(undefined);
+  }
+
+  function setClientLocale(ws, locale) {
+    clientLocales.set(ws, normalizeLocale(locale));
+  }
+
+  function goalRestriction(ws, msg, locale) {
     let runs = mcpGoalRuns.get(ws);
     const runId = typeof msg.runId === 'string' ? msg.runId : '';
     if (!runId.trim() && (msg.type === 'query_action' || msg.type === 'local_action')
@@ -88,14 +113,22 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     }
     let restriction = runs?.get(runId);
     if (msg.type === 'query_action' && msg.mcpGoal === true && !restriction) {
-      let error = '';
+      let errorKey = '';
+      let fallbackError = '';
       let allowedHosts = [];
-      try { allowedHosts = normalizeMcpAllowedHosts(msg.allowedHosts); } catch (err) { error = err.message; }
-      restriction = { allowedHosts, error };
+      try {
+        allowedHosts = withLocale(locale, () => normalizeMcpAllowedHosts(msg.allowedHosts));
+      } catch (err) {
+        if (err?.i18nKey) errorKey = err.i18nKey;
+        else fallbackError = err.message;
+      }
+      restriction = { allowedHosts, errorKey, fallbackError };
       if (!runs) { runs = new Map(); mcpGoalRuns.set(ws, runs); }
       runs.set(runId, restriction);
     }
-    return restriction || null;
+    if (!restriction) return null;
+    const error = restriction.errorKey ? tForLocale(locale, restriction.errorKey) : restriction.fallbackError;
+    return { allowedHosts: restriction.allowedHosts, error };
   }
 
   function validateGoalAction(action, restriction, currentUrl) {
@@ -189,6 +222,19 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
         return ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
       }
 
+      if (msg.type === 'set_locale') {
+        setClientLocale(ws, msg.locale);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'set_locale_ok', locale: clientLocale(ws) }));
+        }
+        return;
+      }
+
+      const requestLocale = typeof msg.locale === 'string' ? normalizeLocale(msg.locale) : clientLocale(ws);
+      if (typeof msg.locale === 'string') {
+        setClientLocale(ws, requestLocale);
+      }
+
       let queryAbortCtrl = null;
       const receivedAt = Date.now();
       if (msg.type === 'abort_query') {
@@ -228,7 +274,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
         }
       }
 
-      const restriction = goalRestriction(ws, msg);
+      const restriction = goalRestriction(ws, msg, requestLocale);
       if (msg.type === 'query_action' && (msg.mcp === true || restriction)) {
         msg.scope = incomingQueryScope(msg.scope, true);
         msg.screenToModel = false;
@@ -268,6 +314,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           try {
             backend = resolveAgentBackend(msg.backend);
             const status = await getAgentStatus(backend, { force: msg.force === true });
+            const { error, details } = localizeStatusText(status, requestLocale);
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({
                 type: 'status_result',
@@ -278,8 +325,12 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
                 installed: status.installed,
                 loggedIn: status.loggedIn,
                 reason: status.reason,
-                error: status.error,
-                details: status.details,
+                error,
+                details,
+                ...(status.errorKey ? { errorKey: status.errorKey } : {}),
+                ...(status.errorParams ? { errorParams: status.errorParams } : {}),
+                ...(status.detailsKey ? { detailsKey: status.detailsKey } : {}),
+                ...(status.detailsParams ? { detailsParams: status.detailsParams } : {}),
                 availableModels: status.availableModels || [],
                 defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
                 modelEfforts: status.modelEfforts,
@@ -468,38 +519,38 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             if (restriction && (msg.screenshot || (Array.isArray(msg.attachments) && msg.attachments.length))) {
               throw new Error('Files and screenshots are forbidden for MCP goals');
             }
-            const attachments = normalizeUserImages(msg.attachments);
+            const attachments = withLocale(requestLocale, () => normalizeUserImages(msg.attachments));
             if (!attachments.ok) {
               throw new Error(attachments.error);
             }
             if (attachments.images.length > 0
               && (typeof msg.runId !== 'string' || !msg.runId.trim() || !clientRuns.get(ws)?.has(msg.runId))) {
-              throw new Error('이미지 첨부를 현재 실행에 연결할 수 없습니다.');
+              throw new Error(tForLocale(requestLocale, 'bridge.attachments.cannotLinkRun'));
             }
             rememberRunImages(ws, msg.runId, attachments.images);
             const images = runImagesFor(ws, msg.runId);
             if (!hasPreviousAnswer
               && (msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
-              throw Object.assign(new Error('이미지 첨부를 복구하지 못해 현재 실행을 중단했습니다. 이미지를 다시 첨부해 새 실행을 시작해 주세요.'), {
+              throw Object.assign(new Error(tForLocale(requestLocale, 'bridge.attachments.missing')), {
                 attachmentsMissing: true,
               });
             }
             queueMs = Date.now() - receivedAt;
             const scope = normalizeExecScope(msg.scope);
             if (!imageAttachmentsAllowed(scope) && images.length > 0) {
-              throw new Error(imageAttachmentScopeMessage());
+              throw new Error(withLocale(requestLocale, imageAttachmentScopeMessage));
             }
-            const screenshot = normalizeUserImages(msg.screenshot ? [msg.screenshot] : []);
+            const screenshot = withLocale(requestLocale, () => normalizeUserImages(msg.screenshot ? [msg.screenshot] : []));
             if (!screenshot.ok) {
               throw new Error(screenshot.error);
             }
             if (!agentSupportsImages(msg.backend) && (attachments.images.length > 0 || msg.screenToModel || screenshot.images.length > 0)) {
-              throw new Error(`${msg.backend} does not support images in the browser bridge.`);
+              throw new Error(tForLocale(requestLocale, 'bridge.screen.backendUnsupported', { backend: msg.backend }));
             }
             if (screenshot.images.length > 0) {
-              if (msg.screenToModel !== true) throw new Error('화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
-              if (!imageAttachmentsAllowed(scope)) throw new Error(imageAttachmentScopeMessage());
-              if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error('화면 캡처가 모델 전송 크기 제한을 넘습니다.');
+              if (msg.screenToModel !== true) throw new Error(tForLocale(requestLocale, 'bridge.screen.disabled'));
+              if (!imageAttachmentsAllowed(scope)) throw new Error(withLocale(requestLocale, imageAttachmentScopeMessage));
+              if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error(tForLocale(requestLocale, 'bridge.session.screenTooLarge'));
             }
             const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
             console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
@@ -578,17 +629,20 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
             let error;
             if (waitingForExit) {
-              error = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
+              error = tForLocale(requestLocale, 'bridge.session.previousProcessPending');
             } else if (paused) {
-              error = '질의가 일시정지되었습니다.';
+              error = tForLocale(requestLocale, 'bridge.session.paused');
             } else if (aborted) {
-              error = abortReason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
+              error = tForLocale(requestLocale, abortReason === LIMIT_OUTCOME.TIME ? 'bridge.session.timeLimitExceeded' : 'bridge.session.aborted');
             } else if (authFailed) {
-              error = 'CLI에 다시 로그인해 주세요.';
+              error = tForLocale(requestLocale, 'bridge.session.authFailed');
             } else if (err instanceof AgentSessionError) {
-              error = SESSION_ERROR_MESSAGES.get(err.code) ?? 'CLI 요청에 실패했습니다.';
+              const key = SESSION_ERROR_KEYS.get(err.code);
+              error = tForLocale(requestLocale, key ?? 'bridge.session.requestFailed');
+            } else if (err?.code === 'AGENT_BUDGET_EXHAUSTED' || (err?.budgetExhausted && !err?.message)) {
+              error = tForLocale(requestLocale, 'bridge.session.budgetExhausted');
             } else {
-              error = err?.message || '행동 결정 실패';
+              error = err?.message || tForLocale(requestLocale, 'bridge.session.actionFailed');
             }
             const usage = err?.usage || null;
             const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
@@ -679,6 +733,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       forgetMcpPanel(ws);
       unmarkRunPaused(ws);
       clientRuns.delete(ws);
+      clientLocales.delete(ws);
       mcpGoalRuns.delete(ws);
       console.log('[Bridge] Client disconnected');
     });

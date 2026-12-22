@@ -11,22 +11,26 @@ export const MCP_GOAL_ERRORS = Object.freeze({
   mcp_host_not_allowed: 'MCP goal destination is unknown or outside allowedHosts',
 });
 
+function allowedHostsError(key) {
+  return Object.assign(new Error(t(key)), { i18nKey: key });
+}
+
 export function normalizeMcpAllowedHosts(value = []) {
-  if (!Array.isArray(value)) throw new Error(t('mcp.error.allowedHosts.notArray'));
+  if (!Array.isArray(value)) throw allowedHostsError('mcp.error.allowedHosts.notArray');
   return [...new Set(value.map((host) => {
-    if (typeof host !== 'string' || !host || /[\s/\\?#@*%]/u.test(host)) throw new Error(t('mcp.error.allowedHosts.exactOnly'));
+    if (typeof host !== 'string' || !host || /[\s/\\?#@*%]/u.test(host)) throw allowedHostsError('mcp.error.allowedHosts.exactOnly');
     let url;
-    try { url = new URL(`https://${host}`); } catch { throw new Error(t('mcp.error.allowedHosts.invalidHost')); }
+    try { url = new URL(`https://${host}`); } catch { throw allowedHostsError('mcp.error.allowedHosts.invalidHost'); }
     if (!url.hostname || url.port || url.host !== url.hostname || (host.includes(':') && !/^\[[0-9a-f:.]+\]$/i.test(host))) {
-      throw new Error(t('mcp.error.allowedHosts.noPortOrUrl'));
+      throw allowedHostsError('mcp.error.allowedHosts.noPortOrUrl');
     }
     if (/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) && host !== url.hostname) {
-      throw new Error(t('mcp.error.allowedHosts.exactIpOnly'));
+      throw allowedHostsError('mcp.error.allowedHosts.exactIpOnly');
     }
     if (!url.hostname.startsWith('[')) {
       const hostname = url.hostname;
       if (hostname.length > 253 || !hostname.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
-        throw new Error(t('mcp.error.allowedHosts.invalidHost'));
+        throw allowedHostsError('mcp.error.allowedHosts.invalidHost');
       }
     }
     return url.hostname.toLowerCase();

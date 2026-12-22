@@ -64,8 +64,8 @@ const USAGE_FIELDS = {
   totalTokens: 'totalTokens',
 };
 
-function grokError(message, code) {
-  return Object.assign(new Error(message), { code });
+function grokError(message, code, extra) {
+  return Object.assign(new Error(message), { code, ...extra });
 }
 
 function normalizeUsage(raw, includeTotal = true) {
@@ -85,7 +85,11 @@ function rpcError(error, method) {
   const code = error.code === -32000 || error.data?.http_status === 401
     ? 'notLoggedIn'
     : undefined;
-  const failure = grokError(code ? LOGIN_HINT : `Grok ${method}: ${detail || error.message || 'ACP request failed'}`, code);
+  const failure = grokError(
+    code ? LOGIN_HINT : `Grok ${method}: ${detail || error.message || 'ACP request failed'}`,
+    code,
+    code ? { errorKey: 'bridge.status.grok.notLoggedIn' } : undefined,
+  );
   if (usage) failure.usage = usage;
   return failure;
 }
@@ -264,9 +268,16 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
 
   async function launch(signal) {
     signal?.throwIfAborted();
-    if (!cli) throw grokError(`Install the Grok Build CLI or set GROK_PATH. ${SUPPORT_HINT}`, 'notInstalled');
+    if (!cli) {
+      throw grokError(`Install the Grok Build CLI or set GROK_PATH. ${SUPPORT_HINT}`, 'notInstalled', {
+        errorKey: 'bridge.status.grok.notInstalled',
+      });
+    }
     if (typeof protocol?.isTurnComplete !== 'function' || await protocol.supportsCli(cli, signal, run) !== true) {
-      throw grokError(UNSUPPORTED, 'unsupported');
+      throw grokError(UNSUPPORTED, 'unsupported', {
+        errorKey: 'bridge.status.grok.unsupported',
+        errorParams: { version: SUPPORTED_VERSION },
+      });
     }
     root = await mkdtemp(path.join(sessionRoot || os.tmpdir(), 'browser-bridge-grok-'));
     await writeFile(path.join(root, '.owner-pid'), String(process.pid));
@@ -315,14 +326,16 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     const methods = new Set((init.authMethods ?? []).map(({ id }) => id));
     const methodId = !apiKeyDisabled && methods.has('xai.api_key') && (hasApiKey || !methods.has('cached_token')) ? 'xai.api_key'
       : methods.has('cached_token') ? 'cached_token' : null;
-    if (!methodId) throw grokError(LOGIN_HINT, 'notLoggedIn');
+    if (!methodId) throw grokError(LOGIN_HINT, 'notLoggedIn', { errorKey: 'bridge.status.grok.notLoggedIn' });
     await requestRpc('authenticate', { methodId, _meta: { headless: true } }, signal);
     const session = await requestRpc('session/new', { cwd, mcpServers: [] }, signal);
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Grok did not return an ACP session ID');
     const tools = protocol.effectiveTools(session, observedTools.get(session.sessionId));
     observedTools.clear();
     if (!Array.isArray(tools) || tools.length !== 0) {
-      throw grokError(`Grok did not confirm an empty effective tool list. ${SUPPORT_HINT}`, 'unsupported');
+      throw grokError(`Grok did not confirm an empty effective tool list. ${SUPPORT_HINT}`, 'unsupported', {
+        errorKey: 'bridge.status.grok.emptyToolsRequired',
+      });
     }
     sessionId = session.sessionId;
     const models = session.models?.availableModels ?? init._meta?.modelState?.availableModels;
@@ -429,7 +442,16 @@ export function createGrokBackend(protocol) {
     supportsImages: false,
     createTransport: (options) => createTransport(options, protocol),
     async checkStatus({ cli, signal, run }) {
-      if (!protocol) return { installed: Boolean(cli), loggedIn: false, reason: 'unsupported', error: UNSUPPORTED };
+      if (!protocol) {
+        return {
+          installed: Boolean(cli),
+          loggedIn: false,
+          reason: 'unsupported',
+          error: UNSUPPORTED,
+          errorKey: 'bridge.status.grok.unsupported',
+          errorParams: { version: SUPPORTED_VERSION },
+        };
+      }
       const transport = createTransport({ cli, run }, protocol);
       try {
         const timeoutSignal = AbortSignal.timeout(STATUS_TIMEOUT_MS);
@@ -446,7 +468,14 @@ export function createGrokBackend(protocol) {
         const reason = (error?.name === 'TimeoutError' || code === 'timeout') ? 'timeout'
           : ['notLoggedIn', 'unsupported'].includes(code) ? code
             : ['notInstalled', 'ENOENT', 'EACCES'].includes(code) ? 'notInstalled' : 'exited';
-        return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error?.message };
+        return {
+          installed: reason !== 'notInstalled',
+          loggedIn: false,
+          reason,
+          error: error?.message,
+          ...(error?.errorKey ? { errorKey: error.errorKey } : {}),
+          ...(error?.errorParams ? { errorParams: error.errorParams } : {}),
+        };
       } finally {
         await transport.close().catch((err) => {
           throw err?.code === 'cliCleanupFailed' ? err : cleanupError(err);

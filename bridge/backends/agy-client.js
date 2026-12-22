@@ -350,8 +350,16 @@ function firstOutputLine(...texts) {
   return '';
 }
 
-function failedAgyStatus({ installed, reason, error }) {
-  return { installed, loggedIn: false, error, reason, availableModels: [] };
+function failedAgyStatus({ installed, reason, error, errorKey, errorParams }) {
+  return {
+    installed,
+    loggedIn: false,
+    error,
+    ...(errorKey ? { errorKey } : {}),
+    ...(errorParams ? { errorParams } : {}),
+    reason,
+    availableModels: [],
+  };
 }
 
 export async function checkAgyStatus(options = {}) {
@@ -388,6 +396,7 @@ async function runAgyStatusCheck({
         installed: true,
         reason: 'exited',
         error: 'agy 상태 확인이 중단되었습니다.',
+        errorKey: 'bridge.status.agy.aborted',
       }),
       cliPath,
     };
@@ -458,6 +467,7 @@ async function runAgyStatusCheck({
         installed: true,
         reason: 'exited',
         error: 'agy 상태 확인이 중단되었습니다.',
+        errorKey: 'bridge.status.agy.aborted',
       }));
     };
 
@@ -468,6 +478,8 @@ async function runAgyStatusCheck({
         installed: false,
         reason: 'notInstalled',
         error: 'agy CLI가 설치되어 있지 않습니다: ' + err.message,
+        errorKey: 'bridge.status.agy.notInstalled',
+        errorParams: { message: err.message },
       }));
     }
 
@@ -481,12 +493,14 @@ async function runAgyStatusCheck({
     timer = setTimeout(async () => {
       stopping = true;
       let error = 'agy 상태 확인 시간 초과 (응답이 없어 로그인 여부를 알 수 없습니다)';
+      let errorKey = 'bridge.status.agy.timeout';
       try {
         await cleanupChild();
       } catch {
         error += ' — CLI 프로세스 종료를 확인하지 못했습니다.';
+        errorKey = 'bridge.status.agy.timeoutCleanupFailed';
       }
-      settle(failedAgyStatus({ installed: true, reason: 'timeout', error }));
+      settle(failedAgyStatus({ installed: true, reason: 'timeout', error, errorKey }));
     }, timeoutMs);
 
     const trackLoginHint = (tail, chunk) => {
@@ -566,6 +580,8 @@ async function runAgyStatusCheck({
         installed: false,
         reason: 'notInstalled',
         error: 'agy CLI를 실행할 수 없습니다: ' + err.message,
+        errorKey: 'bridge.status.agy.spawnFailed',
+        errorParams: { message: err.message },
       }));
     });
 
@@ -594,6 +610,8 @@ async function runAgyStatusCheck({
           installed: true,
           reason: 'noModels',
           error: `agy 모델 목록이 상한(${maxModels}개)을 초과해 파싱을 중단했습니다.`,
+          errorKey: 'bridge.status.agy.modelsOverflow',
+          errorParams: { maxModels },
         }));
       }
       const models = code === 0 ? collectedModels : [];
@@ -604,16 +622,20 @@ async function runAgyStatusCheck({
           loggedIn: true,
           error: null,
           details: 'agy 정상 연결됨',
+          detailsKey: 'bridge.status.agy.connected',
           availableModels: models,
         });
       }
-      const summary = firstOutputLine(errorOutput, output) || '출력이 없습니다';
+      const rawSummary = firstOutputLine(errorOutput, output);
+      const summary = rawSummary || '출력이 없습니다';
       if (loginHintSummary || isAgyLoginFailure(`${errorOutput}\n${output}`)) {
         if (statusGeneration === generation) cachedAvailableModels = [];
         return settle(failedAgyStatus({
           installed: true,
           reason: 'notLoggedIn',
           error: 'agy CLI에 로그인되어 있지 않습니다: ' + (loginHintSummary || summary),
+          errorKey: 'bridge.status.agy.notLoggedIn',
+          errorParams: { summary: loginHintSummary || rawSummary },
         }));
       }
       if (code === 0) {
@@ -621,12 +643,16 @@ async function runAgyStatusCheck({
           installed: true,
           reason: 'noModels',
           error: 'agy가 사용 가능한 모델 목록을 돌려주지 않았습니다: ' + summary,
+          errorKey: 'bridge.status.agy.noModels',
+          errorParams: { summary: rawSummary },
         }));
       }
       settle(failedAgyStatus({
         installed: true,
         reason: 'exited',
         error: `agy CLI가 비정상 종료했습니다 (종료 코드 ${code ?? '없음'}): ${summary}`,
+        errorKey: 'bridge.status.agy.exited',
+        errorParams: { code: code ?? '', summary: rawSummary },
       }));
     });
   });

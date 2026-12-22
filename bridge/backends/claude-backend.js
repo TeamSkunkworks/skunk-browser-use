@@ -10,7 +10,13 @@ const CLAUDE_DEFAULT_MODELS = ['sonnet', 'opus', 'haiku'];
 
 async function checkStatus({ cli, signal, run }) {
   if (!cli) {
-    return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Claude Code CLI or set CLAUDE_PATH.' };
+    return {
+      installed: false,
+      loggedIn: false,
+      reason: 'notInstalled',
+      error: 'Install Claude Code CLI or set CLAUDE_PATH.',
+      errorKey: 'bridge.status.claude.notInstalled',
+    };
   }
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'claude' }));
   try {
@@ -38,6 +44,7 @@ async function checkStatus({ cli, signal, run }) {
           reason: 'incompatible',
           cliVersion,
           error: 'Update Claude Code to 2.1.169 or later for --safe-mode.',
+          errorKey: 'bridge.status.claude.incompatible',
           statusCode: 'incompatible',
           statusParams: { backend: 'claude', cliVersion },
         };
@@ -47,14 +54,27 @@ async function checkStatus({ cli, signal, run }) {
         loggedIn: false,
         reason: 'incompatible',
         error: 'Update Claude Code to 2.1.169 or later for --safe-mode.',
+        errorKey: 'bridge.status.claude.incompatible',
         statusCode: 'incompatible',
         statusParams: { backend: 'claude' },
       };
     }
     if (status?.loggedIn === false || isCliAuthFailure(`${stdout}\n${stderr}`, CLAUDE_AUTH_FAILURE)) {
-      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run claude auth login or configure credentials for Claude Code.' };
+      return {
+        installed: true,
+        loggedIn: false,
+        reason: 'notLoggedIn',
+        error: 'Run claude auth login or configure credentials for Claude Code.',
+        errorKey: 'bridge.status.claude.notLoggedIn',
+      };
     }
-    return { installed: true, loggedIn: false, reason: 'exited', error: 'Claude Code authentication status could not be determined.' };
+    return {
+      installed: true,
+      loggedIn: false,
+      reason: 'exited',
+      error: 'Claude Code authentication status could not be determined.',
+      errorKey: 'bridge.status.claude.unknownStatus',
+    };
   } catch (err) {
     const missing = err.code === 'ENOENT';
     return {
@@ -62,6 +82,7 @@ async function checkStatus({ cli, signal, run }) {
       loggedIn: false,
       reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
       error: missing ? 'Claude Code CLI could not be launched.' : err.message,
+      ...(missing ? { errorKey: 'bridge.status.claude.launchFailed' } : {}),
     };
   }
 }

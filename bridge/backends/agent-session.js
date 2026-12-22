@@ -502,7 +502,7 @@ export class AgentSession {
     const budget = params?.remainingTokenBudget;
     const budgetExhausted = () => Number.isSafeInteger(budget) && budget >= 0 && reportedTokens >= budget;
     if (signal?.aborted) throw spent(this.userAbortError(signal));
-    if (budgetExhausted()) throw spent(Object.assign(new Error('토큰 예산에 도달했습니다.'), { budgetExhausted: true }));
+    if (budgetExhausted()) throw spent(Object.assign(new Error('토큰 예산에 도달했습니다.'), { code: 'AGENT_BUDGET_EXHAUSTED', budgetExhausted: true }));
     let lastError = null;
     const correction = typeof params?.resultSchemaPreviousAnswer === 'string' || params?.resultSchemaError;
     const phase = params?.planOnly === true ? 'plan' : correction ? 'correction' : 'action';

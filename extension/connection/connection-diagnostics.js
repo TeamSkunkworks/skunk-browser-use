@@ -49,8 +49,28 @@ async function tokenStatus(bridgeClient, fetchBridgeToken, connected) {
   return ['fail', 'diag.token.mismatch', 'diag.token.guidance'];
 }
 
+function localizeStatusError(status) {
+  if (!status?.errorKey) return status?.error;
+  const params = status.errorParams ? { ...status.errorParams } : {};
+  if ('summary' in params && !params.summary) {
+    params.summary = t('bridge.status.agy.noOutput');
+  }
+  if ('code' in params && (params.code === '' || params.code == null)) {
+    params.code = t('bridge.status.agy.noExitCode');
+  }
+  return t(status.errorKey, params);
+}
+
+function localizeStatusDetails(status) {
+  if (!status?.detailsKey) return status?.details;
+  const params = status.detailsParams ? { ...status.detailsParams } : {};
+  return t(status.detailsKey, params);
+}
+
 function statusGuidance(status, guidance) {
-  return [...new Set([guidance, status.error, status.details].filter((value) => typeof value === 'string' && value.trim()))].join(' ');
+  const error = localizeStatusError(status);
+  const details = localizeStatusDetails(status);
+  return [...new Set([guidance, error, details].filter((value) => typeof value === 'string' && value.trim()))].join(' ');
 }
 
 export function codexModelGuidance(status) {

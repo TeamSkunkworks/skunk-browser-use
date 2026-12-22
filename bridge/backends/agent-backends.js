@@ -101,6 +101,8 @@ async function refreshExternalStatus(backend, cached, force) {
           ...base,
           ...checked,
           error: pathErrorMessage,
+          errorKey: undefined,
+          errorParams: undefined,
           statusCode: checked.reason === 'unsupported' ? 'unsupported' : pathError,
           statusParams: { backend, cliPath: configuredPath, pathEnv: `${backend.toUpperCase()}_PATH` },
         };
