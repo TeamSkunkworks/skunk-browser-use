@@ -94,14 +94,31 @@ function settleBeforeDeadline(task, deadline) {
 
 async function runLimited(items, limit, fn) {
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
-      const item = items[next];
+    while (!failed && next < items.length) {
+      const index = next;
+      const item = items[index];
       next += 1;
-      await fn(item);
+      try {
+        await fn(item, index);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+function compareKeyTuples(a, b) {
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const left = String(a[index] ?? '');
+    const right = String(b[index] ?? '');
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return 0;
 }
 
 function createCommandLimiter(limit) {
@@ -769,10 +786,9 @@ export class CdpController extends CdpSessionManager {
     }
     const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
     try {
-      const nodes = [];
-      const roles = [];
+      const resolvedEntries = new Array(active.length);
       let incomplete = false;
-      for (const item of active) {
+      await runLimited(active, MAX_FRAME_CONCURRENCY, async (item, index) => {
         try {
           const resolved = await this.frameCommand(scope, 'DOM.resolveNode', {
             backendNodeId: item.backendDOMNodeId,
@@ -781,14 +797,23 @@ export class CdpController extends CdpSessionManager {
           });
           if (!resolved?.object?.objectId) {
             incomplete = true;
-            continue;
+            return;
           }
-          nodes.push({ objectId: resolved.object.objectId });
-          roles.push(item.role);
+          resolvedEntries[index] = {
+            node: { objectId: resolved.object.objectId },
+            role: item.role,
+          };
         } catch (err) {
           if (err?.isDialogOpened || isContextLostError(err)) throw err;
           incomplete = true;
         }
+      });
+      const nodes = [];
+      const roles = [];
+      for (const entry of resolvedEntries) {
+        if (!entry) continue;
+        nodes.push(entry.node);
+        roles.push(entry.role);
       }
       if (!nodes.length) {
         const value = await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
@@ -1200,7 +1225,7 @@ export class CdpController extends CdpSessionManager {
       if (complete && page.needsExternalFrames) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
         const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
-          concurrency: 1,
+          concurrency: MAX_FRAME_CONCURRENCY,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
           deadline: Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS),
           filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
@@ -1234,6 +1259,7 @@ export class CdpController extends CdpSessionManager {
         discovery = await this.discoverCustomRoles(scoped);
         if (discovery.signature == null) complete = false;
       }
+      keys.sort(compareKeyTuples);
       fingerprint = complete && !this.temporaryFrameSessions.has(target)
         ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
     } catch (err) {

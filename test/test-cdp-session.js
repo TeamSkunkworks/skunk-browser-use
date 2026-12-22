@@ -1564,3 +1564,183 @@ test('AgentLoop skips automatic observePage retry after a CDP command timeout wh
   assert.equal(transientResult.success, true);
   assert.equal(transientObservations, 2);
 });
+
+test('snapshotWithMatches resolves custom-role nodes with bounded concurrency, preserves order, and marks partial failures', async () => {
+  const controller = new CdpController();
+  const matches = Array.from({ length: 10 }, (_, index) => ({
+    backendDOMNodeId: index + 1,
+    role: index % 2 === 0 ? 'button' : 'tab',
+  }));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let callFunctionArgs = null;
+  const releasedGroups = [];
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'DOM.resolveNode') {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const delay = (matches.length - params.backendNodeId) * 4;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      inFlight -= 1;
+      if (params.backendNodeId === 3) return { object: {} };
+      if (params.backendNodeId === 7) throw new Error('No node with given id found');
+      return { object: { objectId: `obj-${params.backendNodeId}` } };
+    }
+    if (method === 'Runtime.evaluate') {
+      return { result: { objectId: 'holder-1' } };
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      callFunctionArgs = params.arguments;
+      return { result: { value: { url: 'https://example.com/', interactiveElements: [] } } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  const result = await controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, matches);
+  assert.ok(maxInFlight > 1, `expected parallel DOM.resolveNode calls, got maxInFlight=${maxInFlight}`);
+  assert.ok(maxInFlight <= MAX_FRAME_CONCURRENCY, `maxInFlight=${maxInFlight} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.equal(result.customRoleIncomplete, true);
+  assert.equal(releasedGroups.length, 1);
+
+  const expectedIds = [1, 2, 4, 5, 6, 8, 9, 10];
+  assert.deepEqual(
+    callFunctionArgs.slice(1).map((arg) => arg.objectId),
+    expectedIds.map((id) => `obj-${id}`),
+  );
+  assert.deepEqual(
+    callFunctionArgs[0].value,
+    expectedIds.map((id) => ((id - 1) % 2 === 0 ? 'button' : 'tab')),
+  );
+});
+
+test('snapshotWithMatches propagates dialog and context-lost errors while releasing the object group', async () => {
+  for (const makeError of [
+    () => Object.assign(new Error('dialog opened'), { isDialogOpened: true }),
+    () => new Error('Execution context was destroyed'),
+  ]) {
+    const controller = new CdpController();
+    const matches = Array.from({ length: 8 }, (_, index) => ({
+      backendDOMNodeId: index + 1,
+      role: 'button',
+    }));
+    const releasedGroups = [];
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'DOM.resolveNode') {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (params.backendNodeId === 2) throw makeError();
+        return { object: { objectId: `obj-${params.backendNodeId}` } };
+      }
+      if (method === 'Runtime.releaseObjectGroup') {
+        releasedGroups.push(params.objectGroup);
+        return {};
+      }
+      return {};
+    };
+
+    await assert.rejects(
+      () => controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, matches),
+      (err) => Boolean(err?.isDialogOpened || /Execution context was destroyed/.test(err?.message || '')),
+    );
+    assert.equal(releasedGroups.length, 1);
+  }
+});
+
+test('captureSnapshot fingerprints external child frames concurrently and produces deterministic cache fingerprints regardless of completion order', async () => {
+  const childCount = MAX_FRAME_CONCURRENCY + 2;
+  const runWithDelays = async (delayForIndex) => {
+    const controller = new CdpController();
+    controller.childSessions = new Map(Array.from({ length: childCount }, (_, index) => [
+      `child-${index}`,
+      { type: 'iframe', sessionId: `child-${index}`, url: `https://frame-${index}.example/` },
+    ]));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let readDomCalls = 0;
+
+    controller.sendCommand = async (target, method) => {
+      const sessionId = target.sessionId || '';
+      if (method === 'Page.getFrameTree') {
+        if (sessionId) {
+          return { frameTree: { frame: { id: `${sessionId}-root`, url: `https://${sessionId}.example/` } } };
+        }
+        return { frameTree: { frame: { id: 'root', url: 'https://example.com/' } } };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 1 };
+      }
+      if (method === 'Runtime.evaluate') {
+        if (sessionId) {
+          const index = Number(sessionId.replace('child-', ''));
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, delayForIndex(index)));
+          inFlight -= 1;
+          return {
+            result: {
+              value: {
+                url: `https://${sessionId}.example/`,
+                fingerprint: `fp-${sessionId}`,
+                roleCandidateCount: 0,
+                externalFrameUrls: [],
+              },
+            },
+          };
+        }
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/',
+              fingerprint: 'fp-main',
+              needsExternalFrames: true,
+              externalFrameUrls: [],
+              roleCandidateCount: 0,
+            },
+          },
+        };
+      }
+      return {};
+    };
+    controller.readDomSnapshot = async () => {
+      readDomCalls += 1;
+      return {
+        url: 'https://example.com/',
+        viewport: { width: 1280, height: 800 },
+        crossOriginFrames: [],
+        interactiveElements: [],
+        visibleText: 'cached-body',
+      };
+    };
+    controller.collectChildFrames = async () => {};
+
+    await controller.captureSnapshot(7, { tabId: 7 }, false);
+    return { controller, fingerprint: controller.cachedFingerprint, maxInFlight, readDomCalls };
+  };
+
+  const forward = await runWithDelays((index) => (index + 1) * 6);
+  const reverse = await runWithDelays((index) => (childCount - index) * 6);
+
+  assert.ok(forward.maxInFlight > 1, `expected parallel child-frame fingerprinting, got maxInFlight=${forward.maxInFlight}`);
+  assert.ok(forward.maxInFlight <= MAX_FRAME_CONCURRENCY, `maxInFlight=${forward.maxInFlight} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.ok(reverse.maxInFlight > 1, `expected parallel child-frame fingerprinting, got maxInFlight=${reverse.maxInFlight}`);
+  assert.ok(reverse.maxInFlight <= MAX_FRAME_CONCURRENCY, `maxInFlight=${reverse.maxInFlight} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.ok(forward.fingerprint);
+  assert.equal(forward.fingerprint, reverse.fingerprint);
+
+  const originalSend = forward.controller.sendCommand;
+  forward.controller.sendCommand = async (target, method, params, timeoutMs, options) => {
+    if (method === 'Runtime.evaluate' && target.sessionId) {
+      const index = Number(target.sessionId.replace('child-', ''));
+      await new Promise((resolve) => setTimeout(resolve, (childCount - index) * 6));
+    }
+    return originalSend(target, method, params, timeoutMs, options);
+  };
+  const cached = await forward.controller.captureSnapshot(7, { tabId: 7 }, false);
+  assert.equal(cached.visibleText, 'cached-body');
+  assert.equal(forward.readDomCalls, 1);
+});
+
