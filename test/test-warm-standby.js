@@ -3,8 +3,11 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createSecretVault } from '../extension/settings/secret-values.js';
-import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from '../extension/settings/user-instructions.js';
-import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { createConnectionController } from '../extension/connection/sidepanel-connection.js';
+import { createSettingsController } from '../extension/settings/settings-controller.js';
+import { createRunController } from '../extension/ui/run-controller.js';
+import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
+import { USER_INSTRUCTIONS_LIMIT } from '../extension/settings/user-instructions.js';
 import { AgentSessionError } from '../bridge/backends/agent-session-error.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
@@ -226,17 +229,25 @@ test('late startup failure does not close a replacement or claimed session', asy
 });
 
 test('panel throttles preparation while typing and retries after idle expiry', () => {
-  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const startMarker = 'let preparedStandby =';
-  const endMarker = 'let agentState =';
-  const startIdx = source.indexOf(startMarker);
-  const endIdx = source.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
-  assert.notEqual(startIdx, -1, `Expected "${startMarker}" in extension/sidepanel.js`);
-  assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in extension/sidepanel.js`);
-  const prepare = source.slice(startIdx, endIdx);
+  const connSource = fs.readFileSync(new URL('../extension/connection/sidepanel-connection.js', import.meta.url), 'utf8');
+  const startMarker = '  function maybePrepareSession() {';
+  const endMarker = '  function connectionStates() {';
+  const startIdx = connSource.indexOf(startMarker);
+  const endIdx = connSource.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
+  assert.notEqual(startIdx, -1, `Expected "${startMarker}" in sidepanel-connection.js`);
+  assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in sidepanel-connection.js`);
+  const prepare = connSource.slice(startIdx, endIdx)
+    .replaceAll('state.', '')
+    .replaceAll('dom.', '')
+    .replaceAll('callbacks.', '');
   let now = 0;
   const calls = [];
   const context = vm.createContext({
+    preparedStandby: false,
+    lastStandbyPrepareAt: 0,
+    lastPreparedUrl: '',
+    conversationId: 'chat-1',
+    savedUserInstructions: '',
     runActive: false,
     secretVaultLoaded: true,
     secretVault: createSecretVault([]),
@@ -282,225 +293,286 @@ test('panel throttles preparation while typing and retries after idle expiry', (
 
 test('panel debounces instruction storage and standby updates, then flushes on blur and pagehide', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const listeners = new Map();
   const editor = { value: '', addEventListener: (event, handler) => listeners.set(event, handler) };
   const count = {};
   const noticeClasses = new Set(['hidden']);
   const prepared = [];
   const saved = [];
-  const { context, queries, run } = createPanelRunHarness(source, {
-    drawerUserInstructions: editor,
-    drawerUserInstructionsCount: count,
-    drawerUserInstructionsNotice: { classList: {
-      add: (name) => noticeClasses.add(name),
-      toggle: (name, force) => force ? noticeClasses.add(name) : noticeClasses.delete(name),
-    } },
-    USER_INSTRUCTIONS_LIMIT,
-    document: { activeElement: null },
-    window: { addEventListener: (event, handler) => listeners.set(event, handler) },
-    setTimeout,
-    clearTimeout,
-    promptInput: { value: 'goal' },
-    chrome: { storage: { local: {
-      get: async () => ({}),
-      set: async (settings) => saved.push(settings.userInstructions),
-    } } },
+  const noop = () => {};
+  const stubEl = () => ({ addEventListener: noop, classList: { add: noop, remove: noop, toggle: noop } });
+  const state = createSidepanelState();
+  Object.assign(state, {
+    conversationId: 'manual-session',
+    execScope: 'browser',
     runActive: false,
     secretVaultLoaded: true,
     secretVault: createSecretVault(),
     currentTab: { url: 'https://example.com' },
-    performance: { now: () => 0 },
-    bridgeClient: { isConnected: true, prepareSession: ({ userInstructions }) => prepared.push(userInstructions) },
     agentState: { loggedIn: true },
-    selectedAgent: () => ({ supportsImages: false }),
-    execScope: 'browser',
   });
-  vm.runInContext(section('let preparedStandby =', 'let agentState ='), context);
-  vm.runInContext(section('  if (drawerUserInstructions) {', '  if (drawerUserInstructionsScheduled) {'), context);
-  const onStorageChange = vm.runInContext(`(changes) => {
-${section('    if (changes.userInstructions', '    if (changes.applyUserInstructionsToScheduled)')}
-  }`, context);
-  const receive = (newValue) => onStorageChange({ userInstructions: { newValue } });
+  const bridgeClient = {
+    isConnected: true,
+    prepareSession: ({ userInstructions }) => prepared.push(userInstructions),
+    endConversation: noop,
+  };
+  const mockChrome = {
+    storage: {
+      local: {
+        get: async () => ({}),
+        set: async (settings) => saved.push(settings.userInstructions),
+      },
+    },
+  };
+  const mockDocument = { activeElement: null, visibilityState: 'visible' };
+  const mockWindow = { addEventListener: (event, handler) => listeners.set(event, handler) };
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  globalThis.chrome = mockChrome;
+  globalThis.document = mockDocument;
+  globalThis.window = mockWindow;
+  try {
+    const connection = createConnectionController({
+      state,
+      dom: { promptInput: { value: 'goal' } },
+      bridgeClient,
+      runHistoryStore: {},
+      callbacks: {
+        selectedAgent: () => ({ supportsImages: false }),
+      },
+    });
+    const settings = createSettingsController({
+      state,
+      dom: {
+        drawerUserInstructions: editor,
+        drawerUserInstructionsCount: count,
+        drawerUserInstructionsNotice: {
+          classList: {
+            add: (name) => noticeClasses.add(name),
+            toggle: (name, force) => (force ? noticeClasses.add(name) : noticeClasses.delete(name)),
+          },
+        },
+        promptInput: { value: 'goal' },
+        btnOpenSettings: stubEl(),
+        btnCloseSettings: stubEl(),
+        drawerBackendSelect: stubEl(),
+        settingsDrawer: stubEl(),
+        btnChooseBridgeTokenFile: stubEl(),
+        btnSaveDrawerToken: stubEl(),
+        btnRunDiagnostics: stubEl(),
+        btnRunDiagnosticsForce: stubEl(),
+        drawerHistoryToggle: stubEl(),
+        drawerHistoryMaskToggle: stubEl(),
+        drawerLocaleSelect: stubEl(),
+        drawerSendKey: stubEl(),
+        drawerThemeSelect: stubEl(),
+        drawerScheduledNotificationsToggle: stubEl(),
+        drawerInteractiveNotificationsToggle: stubEl(),
+        drawerHistoryMaxEntriesInput: stubEl(),
+        drawerHistoryMaxDaysInput: stubEl(),
+        btnClearHistorySettings: stubEl(),
+        schedType: stubEl(),
+        schedWatchField: stubEl(),
+        btnCreateShortcut: stubEl(),
+        btnExportSettings: stubEl(),
+        btnImportSettings: stubEl(),
+        settingsImportInput: stubEl(),
+      },
+      services: {
+        settingsTransferUi: { handleImportSettingsFile: noop },
+      },
+      api: {
+        maybePrepareSession: () => connection.maybePrepareSession(),
+      },
+    });
+    settings.setupSettingsDrawerListeners();
 
-  receive('old');
-  context.maybePrepareSession();
-  receive('latest');
-  assert.equal(editor.value, 'latest');
-  assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
-  context.maybePrepareSession();
-  assert.deepEqual(prepared, ['old', 'latest']);
-  await run('clean editor');
-  assert.equal(queries.at(-1).userInstructions, 'latest');
-  assert.ok(noticeClasses.has('hidden'));
+    const { queries, run } = createPanelRunHarness({ state, bridgeClient });
+    const receive = (newValue) => settings.applySavedUserInstructions(newValue);
 
-  context.document.activeElement = editor;
-  editor.value = 'local';
-  listeners.get('input')();
-  t.mock.timers.tick(200);
-  editor.value = 'local draft';
-  listeners.get('input')();
-  assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
-  t.mock.timers.tick(399);
-  assert.deepEqual(saved, []);
-  assert.deepEqual(prepared, ['old', 'latest']);
-  await run('unflushed editor');
-  assert.equal(queries.at(-1).userInstructions, 'local draft');
-  t.mock.timers.tick(1);
-  assert.deepEqual(saved, ['local draft']);
-  assert.deepEqual(prepared, ['old', 'latest', 'local draft']);
-  receive('local draft');
-  assert.ok(noticeClasses.has('hidden'));
-  receive('remote');
-  assert.ok(!noticeClasses.has('hidden'));
-  assert.deepEqual(saved, ['local draft']);
-  assert.equal(editor.value, 'local draft');
-  assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
-  context.maybePrepareSession();
-  assert.deepEqual(prepared, ['old', 'latest', 'local draft', 'remote']);
-  await run('edited editor');
-  assert.equal(queries.at(-1).userInstructions, 'remote');
+    receive('old');
+    connection.maybePrepareSession();
+    receive('latest');
+    assert.equal(editor.value, 'latest');
+    assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+    connection.maybePrepareSession();
+    assert.deepEqual(prepared, ['old', 'latest']);
+    await run('clean editor');
+    assert.equal(queries.at(-1).userInstructions, 'latest');
+    assert.ok(noticeClasses.has('hidden'));
 
-  context.document.activeElement = null;
-  listeners.get('blur')();
-  assert.equal(editor.value, 'remote');
-  assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
-  assert.ok(noticeClasses.has('hidden'));
+    mockDocument.activeElement = editor;
+    editor.value = 'local';
+    listeners.get('input')();
+    t.mock.timers.tick(200);
+    editor.value = 'local draft';
+    listeners.get('input')();
+    assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
+    t.mock.timers.tick(399);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(prepared, ['old', 'latest']);
+    await run('unflushed editor');
+    assert.equal(queries.at(-1).userInstructions, 'local draft');
+    t.mock.timers.tick(1);
+    assert.deepEqual(saved, ['local draft']);
+    assert.deepEqual(prepared, ['old', 'latest', 'local draft']);
+    receive('local draft');
+    assert.ok(noticeClasses.has('hidden'));
+    receive('remote');
+    assert.ok(!noticeClasses.has('hidden'));
+    assert.deepEqual(saved, ['local draft']);
+    assert.equal(editor.value, 'local draft');
+    assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
+    connection.maybePrepareSession();
+    assert.deepEqual(prepared, ['old', 'latest', 'local draft', 'remote']);
+    await run('edited editor');
+    assert.equal(queries.at(-1).userInstructions, 'remote');
 
-  context.document.activeElement = editor;
-  receive(undefined);
-  context.maybePrepareSession();
-  assert.equal(editor.value, 'remote');
-  assert.equal(prepared.at(-1), '');
-  assert.ok(!noticeClasses.has('hidden'));
+    mockDocument.activeElement = null;
+    listeners.get('blur')();
+    assert.equal(editor.value, 'remote');
+    assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+    assert.ok(noticeClasses.has('hidden'));
 
-  editor.value = 'remote edited';
-  listeners.get('input')();
-  assert.deepEqual(saved, ['local draft']);
-  context.document.activeElement = null;
-  listeners.get('blur')();
-  assert.equal(editor.value, 'remote edited');
-  assert.deepEqual(saved, ['local draft', 'remote edited']);
-  assert.equal(prepared.at(-1), 'remote edited');
-  assert.ok(noticeClasses.has('hidden'));
+    mockDocument.activeElement = editor;
+    receive(undefined);
+    connection.maybePrepareSession();
+    assert.equal(editor.value, 'remote');
+    assert.equal(prepared.at(-1), '');
+    assert.ok(!noticeClasses.has('hidden'));
 
-  context.document.activeElement = editor;
-  editor.value = 'final edit';
-  listeners.get('input')();
-  listeners.get('pagehide')();
-  assert.equal(prepared.at(-1), 'final edit');
-  t.mock.timers.tick(500);
-  assert.deepEqual(saved, ['local draft', 'remote edited', 'final edit']);
+    editor.value = 'remote edited';
+    listeners.get('input')();
+    assert.deepEqual(saved, ['local draft']);
+    mockDocument.activeElement = null;
+    listeners.get('blur')();
+    assert.equal(editor.value, 'remote edited');
+    assert.deepEqual(saved, ['local draft', 'remote edited']);
+    assert.equal(prepared.at(-1), 'remote edited');
+    assert.ok(noticeClasses.has('hidden'));
+
+    mockDocument.activeElement = editor;
+    editor.value = 'final edit';
+    listeners.get('input')();
+    listeners.get('pagehide')();
+    assert.equal(prepared.at(-1), 'final edit');
+    t.mock.timers.tick(500);
+    assert.deepEqual(saved, ['local draft', 'remote edited', 'final edit']);
+  } finally {
+    globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+  }
 });
 
-function createPanelRunHarness(source, overrides = {}) {
-  const start = source.indexOf('async function executeAgentTurn(');
-  const end = source.indexOf('\n}', source.indexOf('async function saveTurnToHistory(', start)) + 2;
-  const submitHelpersStart = source.indexOf('function releaseSubmit(', end);
-  const submitHelpersEnd = source.indexOf('function submitBusy(', submitHelpersStart);
+function createPanelRunHarness({ state = createSidepanelState(), bridgeClient } = {}) {
   const queries = [];
   const history = [];
   const closedConversations = [];
   const noop = () => {};
-  const context = vm.createContext({
-    conversationId: 'manual-session',
-    threadTurns: [],
-    chatHistory: {},
-    chatGeneration: 0,
-    activeSubmit: null,
-    submitQueue: [],
-    readContinuations: new Map(),
-    readContinuationGeneration: 0,
-    renderSubmitControls: noop,
-    bridgeClient: { endConversation: (id) => closedConversations.push(id) },
-    chrome: { storage: { local: { get: async () => ({}) } } },
-    cdpController: {},
-    DEFAULT_EXEC_SCOPE: 'default',
-    execScope: 'manual',
-    RISKY_HOST_RULES_KEY: 'riskyHostRules',
-    resolveConfirmRiskyActions,
-    normalizeRiskyHostRules: () => [],
-    normalizeExecScope: (scope) => scope ?? 'default',
-    isCurrentBridgeSettings: () => true,
-    positiveTokenBudget: noop,
-    drawerVisionToggle: null,
-    drawerHistoryMaskToggle: null,
-    userInstructions: '',
-    applyUserInstructionsToScheduled: false,
-    instructionsForRun,
-    secretVault: createSecretVault(),
-    AgentLoop: class {
-      observedHosts = new Set();
+  if (!state.conversationId) state.conversationId = 'manual-session';
+  if (!state.secretVault) state.secretVault = createSecretVault();
+  const resolvedBridgeClient = bridgeClient || { endConversation: (id) => closedConversations.push(id) };
+  const runHistoryStore = {
+    async recordTurn(record) {
+      const id = record.threadId ?? `thread-${history.length}`;
+      history.push({ ...record, id });
+      return { id };
+    },
+  };
+  const submitQueue = [];
+  class FakeAgentLoop {
+    observedHosts = new Set();
 
-      async start(query) {
-        queries.push(query);
-        return { ok: true, text: `${query.goal} 답변` };
-      }
+    async start(query) {
+      queries.push(query);
+      return { success: true, message: `${query.goal} 답변` };
+    }
+  }
+  const btnStub = () => ({ disabled: false, classList: { toggle: noop } });
+  const controller = createRunController({
+    state,
+    dom: {
+      btnNewChat: btnStub(),
+      drawerBackendSelect: btnStub(),
+      tabContextPill: btnStub(),
+      promptInput: { placeholder: '' },
+      btnSend: btnStub(),
+      btnStop: btnStub(),
+      btnSteer: btnStub(),
+      submitQueuePanel: { classList: { toggle: noop }, contains: () => false },
+      submitQueueStatus: { textContent: '' },
+      submitQueueList: { replaceChildren: noop },
     },
-    describeRunResult: (result) => result,
-    createTurnMetricsRenderer: () => noop,
-    activeBatch: null,
-    currentAgentLoop: null,
-    runActive: false,
-    preparedStandby: false,
-    bridgeSettingsDeferred: false,
-    applyBridgeSettings: noop,
-    submitGate: { leave: noop },
-    renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
-    renderInThreadError: (message) => assert.fail(message),
-    hideExtractSaveTools: noop,
-    setRunningUI: noop,
-    showExtractSaveTool: noop,
-    finishTurn: noop,
-    refreshSecretVault: async () => {},
-    runHistoryStore: {
-      async recordTurn(record) {
-        const id = record.threadId ?? `thread-${history.length}`;
-        history.push({ ...record, id });
-        return { id };
-      },
+    services: {
+      readContinuations: new Map(),
+      bridgeClient: resolvedBridgeClient,
+      cdpController: {},
+      AgentLoopClass: FakeAgentLoop,
+      submitGate: { leave: noop },
+      submitQueue,
+      runHistoryStore,
+      historyView: { syncRetryState: noop },
+      boundTabId: 1,
+      lateRunUsage: { remember: noop },
     },
-    notifyScheduledRunFinished: noop,
-    notifyInteractiveRun: noop,
-    document: { visibilityState: 'visible' },
-    containsSecretReference: () => false,
-    boundTabId: 1,
-    finishRunGif: noop,
-    refreshActiveTab: noop,
-    ...overrides,
+    api: {
+      isCurrentBridgeSettings: () => true,
+      createTurnMetricsRenderer: () => noop,
+      hideExtractSaveTools: noop,
+      renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
+      renderInThreadError: (message) => assert.fail(message),
+      renderAgentSettingAvailability: noop,
+      renderSendKeyHints: noop,
+      closeTabPicker: noop,
+      applyBridgeSettings: noop,
+      showExtractSaveTool: noop,
+      finishTurn: noop,
+      refreshSecretVault: async () => {},
+      finishRunGif: noop,
+      refreshActiveTab: noop,
+      saveTurnToHistory: (turn, params) => controller.saveTurnToHistory(turn, params),
+    },
   });
-  vm.runInContext(source.slice(start, end) + source.slice(submitHelpersStart, submitHelpersEnd), context);
-  const run = (goal, options) => context.executeAgentTurn(
+  const run = (goal, options) => controller.executeAgentTurn(
     goal,
     { card: { classList: { remove: noop } } },
     { agent: {}, ...options },
     { conversationId: 'manual-session' },
   );
-  return { context, run, queries, history, closedConversations };
+  return { controller, run, queries, history, closedConversations };
 }
 
 test('scheduled and MCP runs keep manual conversation and history separate', async () => {
-  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const { run, queries, history, closedConversations } = createPanelRunHarness(source);
-  await run('수동 첫 질문');
-  await run('예약 목표', { isScheduled: true });
-  await run('MCP 목표', { mcp: true, mcpGoal: true });
-  await run('MCP 단축어', { mcp: true });
-  await run('수동 후속 질문');
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  globalThis.chrome = { storage: { local: { get: async () => ({}) } } };
+  globalThis.document = { visibilityState: 'visible', activeElement: null };
+  try {
+    const { run, queries, history, closedConversations } = createPanelRunHarness();
+    await run('수동 첫 질문');
+    await run('예약 목표', { isScheduled: true });
+    await run('MCP 목표', { mcp: true, mcpGoal: true });
+    await run('MCP 단축어', { mcp: true });
+    await run('수동 후속 질문');
 
-  assert.deepEqual(queries.map((query) => query.conversationId), ['manual-session', '', '', '', 'manual-session']);
-  assert.deepEqual(closedConversations, []);
-  assert.deepEqual(structuredClone(queries.map((query) => query.threadContext)), [
-    [], [], [], [], [{ goal: '수동 첫 질문', result: '수동 첫 질문 답변' }],
-  ]);
-  assert.deepEqual(history.map(({ id, turn }) => [id, turn.result]), [
-    ['thread-0', '수동 첫 질문 답변'],
-    ['thread-1', '예약 목표 답변'],
-    ['thread-2', 'MCP 목표 답변'],
-    ['thread-3', 'MCP 단축어 답변'],
-    ['thread-0', '수동 후속 질문 답변'],
-  ]);
+    assert.deepEqual(queries.map((query) => query.conversationId), ['manual-session', '', '', '', 'manual-session']);
+    assert.deepEqual(closedConversations, []);
+    assert.deepEqual(structuredClone(queries.map((query) => query.threadContext)), [
+      [], [], [], [], [{ goal: '수동 첫 질문', result: '수동 첫 질문 답변' }],
+    ]);
+    assert.deepEqual(history.map(({ id, turn }) => [id, turn.result]), [
+      ['thread-0', '수동 첫 질문 답변'],
+      ['thread-1', '예약 목표 답변'],
+      ['thread-2', 'MCP 목표 답변'],
+      ['thread-3', 'MCP 단축어 답변'],
+      ['thread-0', '수동 후속 질문 답변'],
+    ]);
+  } finally {
+    globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
+  }
 });
 
 test('idle and standby timers do not retain the event loop', async (t) => {

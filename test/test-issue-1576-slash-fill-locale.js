@@ -5,7 +5,8 @@ import { runInNewContext } from 'node:vm';
 import { messages as panelMessages } from '../extension/locales/panel.js';
 import { parseShortcutTemplate } from '../extension/schedule/shortcut-template.js';
 
-const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+const slashSource = readFileSync(new URL('../extension/ui/slash-batch-controller.js', import.meta.url), 'utf8');
+const settingsSource = readFileSync(new URL('../extension/settings/settings-controller.js', import.meta.url), 'utf8');
 
 function makeDocument() {
   const documentFake = {
@@ -195,13 +196,22 @@ function setup() {
     allowedHostsInput: null,
   };
   const names = [
-    'renderLocale', 'hideSlashPopup', 'resetSlashPopup', 'setSlashListStatus',
-    'restoreSlashPopupChrome', 'openSlashFill', 'closeSlashFill',
+    ['renderLocale', settingsSource],
+    ['hideSlashPopup', slashSource],
+    ['resetSlashPopup', slashSource],
+    ['setSlashListStatus', slashSource],
+    ['restoreSlashPopupChrome', slashSource],
+    ['openSlashFill', slashSource],
+    ['closeSlashFill', slashSource],
   ];
-  const functions = names.map((name) => {
-    const matched = source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'));
+  const functions = names.map(([name, fileSource]) => {
+    const matched = fileSource.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
     assert.ok(matched, `${name} missing`);
-    return matched[0];
+    return matched[0]
+      .replaceAll('state.', '')
+      .replaceAll('dom.', '')
+      .replaceAll('api.', '')
+      .replaceAll('services.', '');
   });
   const api = runInNewContext(
     `${functions.join('\n')}\n({ renderLocale, openSlashFill, closeSlashFill });`,

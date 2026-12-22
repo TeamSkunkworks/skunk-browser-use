@@ -10,6 +10,7 @@ import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from '../ui/dr
 import { formatHistoryExport } from './history-export.js';
 import { normalizeReplayPath } from '../agent/replay.js';
 import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
+import { subscribeStorageChanges } from '../shared/storage-hub.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
 const LIST_BATCH_SIZE = 50;
@@ -751,7 +752,7 @@ export function createHistoryView({
     });
   }
 
-  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+  subscribeStorageChanges((changes, area) => {
     if (area === 'local' && (changes[HISTORY_INDEX_KEY] || changes.historyMaxDays || changes.historyMaxEntries)) {
       refreshRetainedHistory();
     }

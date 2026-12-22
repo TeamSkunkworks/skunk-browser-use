@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n.js';
+import { subscribeStorageChanges } from '../shared/storage-hub.js';
 
 export function createSettingsListStorage({ key, withLock, normalize = (value) => value, apply }) {
   const read = async () => (await chrome.storage.local.get(key))[key];
@@ -7,7 +8,7 @@ export function createSettingsListStorage({ key, withLock, normalize = (value) =
     apply(normalize(raw));
   }
 
-  chrome.storage?.onChanged?.addListener((changes, area) => {
+  subscribeStorageChanges((changes, area) => {
     if (area === 'local' && key in changes) applyStored(changes[key].newValue);
   });
 

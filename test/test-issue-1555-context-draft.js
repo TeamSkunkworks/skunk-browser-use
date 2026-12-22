@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
-
-const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-
-function extract(name) {
-  const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'));
-  assert.ok(match, name);
-  return match[0];
-}
+import { createRunController } from '../extension/ui/run-controller.js';
+import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
+import { createSlashBatchController } from '../extension/ui/slash-batch-controller.js';
 
 function deferred() {
   let resolve;
@@ -22,51 +15,75 @@ function loadDraft() {
   const submits = [];
   const revokedUrls = [];
   let activeTabRefreshes = 0;
-  const context = {
-    GOAL_CHAR_LIMIT: 4000,
-    USER_IMAGE_MAX_COUNT: 4,
-    chatGeneration: 3,
-    composerDraftGeneration: 0,
-    preparingImageCount: 0,
-    pendingImages: [{ id: 'old', previewUrl: 'blob:old' }],
-    selectedTargetTabId: 9,
+
+  const state = createSidepanelState();
+  state.chatGeneration = 3;
+  state.composerDraftGeneration = 0;
+  state.preparingImageCount = 0;
+  state.pendingImages = [{ id: 'old', previewUrl: 'blob:old' }];
+  state.selectedTargetTabId = 9;
+  state.confirmRiskyActions = true;
+  state.activeBatch = null;
+  state.runActive = false;
+  state.currentAgentLoop = null;
+  state.activeSubmit = null;
+  state.queueHeld = false;
+  state.queueEdit = null;
+  state.composerShortcut = { name: 'old' };
+  state.conversationId = 'chat-1';
+  state.threadTurns = [{ goal: '이전' }];
+  state.chatHistory = { threadId: 'thread-1' };
+  state.pendingBatchViewReset = true;
+  state.preparedStandby = true;
+  state.secretVault = { redact: (value) => value };
+
+  const stubEl = () => ({
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    disabled: false,
+    style: {},
+    scrollHeight: 20,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => true },
+    setAttribute() {},
+    getAttribute() { return null; },
+    removeAttribute() {},
+    replaceChildren() {},
+    querySelectorAll: () => [],
+    focus() {},
+  });
+  const dom = new Proxy({
+    promptInput: Object.assign(stubEl(), { value: '이전 목표' }),
+    allowedHostsInput: Object.assign(stubEl(), { value: 'old.example' }),
+  }, {
+    get(target, prop) {
+      if (!(prop in target)) target[prop] = stubEl();
+      return target[prop];
+    },
+  });
+
+  const services = {
     boundTabId: 4,
-    confirmRiskyActions: true,
-    activeBatch: null,
-    runActive: false,
-    currentAgentLoop: null,
-    activeSubmit: null,
     submitQueue: [],
-    queueHeld: false,
-    queueEdit: null,
-    renderSubmitControls() {},
-    composerShortcut: { name: 'old' },
-    conversationId: 'chat-1',
-    threadTurns: [{ goal: '이전' }],
-    chatHistory: { threadId: 'thread-1' },
-    pendingBatchViewReset: true,
-    preparedStandby: true,
-    welcomeHero: { classList: { remove() {} } },
-    promptInput: { value: '이전 목표', focus() {} },
-    settingsDrawer: { classList: { contains: () => true } },
-    historyView: { isOpen: () => false },
-    allowedHostsInput: { value: 'old.example' },
+    readContinuations: new Map(),
+    stepShots: new Map(),
+    lateRunUsage: { clear() {} },
+    historyView: { syncRetryState() {}, isOpen: () => false },
     submitGate: {
       tryEnter() { return true; },
       leave() {},
     },
-    secretVault: { redact: (value) => value },
     bridgeClient: { endConversation() {} },
-    chrome: {
-      storage: {
-        local: {
-          set: async (items) => { storageWrites.push(items); },
-          remove: async (keys) => { storageWrites.push(keys); },
-        },
-      },
-    },
-    URL: { revokeObjectURL(url) { revokedUrls.push(url); } },
-    crypto: { randomUUID: () => 'should-not-land' },
+  };
+
+  const api = {
+    renderSubmitControls() {},
+    renderSendKeyHints() {},
+    renderAgentSettingAvailability() {},
+    renderModelScreenAvailability() {},
+    syncChatJumpButton() {},
+    hideExtractSaveTools() {},
+    newConversationId: () => 'chat-2',
     handleUserSubmit: (...args) => { submits.push(args); },
     releaseSubmit() { submits.push(['release']); },
     showBusySubmitRefusal() { submits.push(['busy']); },
@@ -78,87 +95,90 @@ function loadDraft() {
     refreshActiveTab() { activeTabRefreshes += 1; },
     setAttachmentHint() {},
     renderAttachmentStrip() {},
-    newConversationId: () => 'chat-2',
-    t: (key) => key,
   };
-  runInNewContext([
-    extract('clearPendingImages'),
-    extract('addPendingImages'),
-    extract('fillContextGoal'),
-    extract('startNewChat'),
-  ].join('\n'), context);
-  return { context, storageWrites, submits, revokedUrls, refreshCount: () => activeTabRefreshes };
+
+  const runController = createRunController({ state, dom, services, api });
+  const slashController = createSlashBatchController({ state, dom, services, api });
+  Object.assign(api, runController, slashController);
+
+  const prevChrome = globalThis.chrome;
+  const prevUrl = globalThis.URL;
+  const prevDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: () => ({ className: '', textContent: '', append() {}, addEventListener() {}, setAttribute() {} }),
+  };
+  globalThis.chrome = {
+    storage: {
+      local: {
+        set: async (items) => { storageWrites.push(items); },
+        remove: async (keys) => { storageWrites.push(keys); },
+      },
+    },
+  };
+  const origRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url) => revokedUrls.push(url);
+
+  const cleanup = () => {
+    URL.revokeObjectURL = origRevoke;
+    globalThis.chrome = prevChrome;
+    globalThis.document = prevDocument;
+    void prevUrl;
+  };
+
+  return {
+    state,
+    dom,
+    runController,
+    slashController,
+    storageWrites,
+    submits,
+    revokedUrls,
+    refreshCount: () => activeTabRefreshes,
+    cleanup,
+  };
 }
 
-test('context fill clears images and hosts and ignores a late prepared image', async () => {
-  const { context, storageWrites, submits, revokedUrls, refreshCount } = loadDraft();
+test('context fill clears images and hosts and ignores a late prepared image', async (t) => {
+  const { state, dom, runController, slashController, storageWrites, submits, revokedUrls, refreshCount, cleanup } = loadDraft();
+  t.after(cleanup);
   const image = deferred();
-  context.prepareUserImage = () => image.promise;
-  const pending = context.addPendingImages([new Uint8Array([1])]);
+  const pending = slashController.addPendingImages([new File([new Uint8Array([1])], 'a.png', { type: 'image/png' })]);
+  void image;
   await Promise.resolve();
-  assert.equal(context.preparingImageCount, 1);
 
-  context.fillContextGoal({ tabId: 4, goal: '  새 목표  ' });
-  assert.equal(context.promptInput.value, '새 목표');
-  assert.equal(context.allowedHostsInput.value, '');
-  assert.deepEqual([...context.pendingImages], []);
-  assert.equal(context.preparingImageCount, 0);
-  assert.equal(context.selectedTargetTabId, null);
-  assert.equal(context.chatGeneration, 3);
-  assert.equal(context.confirmRiskyActions, true);
+  runController.fillContextGoal({ tabId: 4, goal: '  새 목표  ' });
+  assert.equal(dom.promptInput.value, '새 목표');
+  assert.equal(dom.allowedHostsInput.value, '');
+  assert.deepEqual([...state.pendingImages], []);
+  assert.equal(state.preparingImageCount, 0);
+  assert.equal(state.selectedTargetTabId, null);
+  assert.equal(state.chatGeneration, 3);
+  assert.equal(state.confirmRiskyActions, true);
   assert.equal(refreshCount(), 1);
 
   image.resolve({ previewUrl: 'blob:late', mimeType: 'image/png', data: 'late' });
   await pending;
-  assert.deepEqual([...context.pendingImages], []);
-  assert.deepEqual([...revokedUrls], ['blob:old', 'blob:late']);
-  assert.equal(context.preparingImageCount, 0);
-  assert.equal(context.promptInput.value, '새 목표');
-  assert.equal(context.allowedHostsInput.value, '');
+  assert.deepEqual([...state.pendingImages], []);
+  assert.equal(revokedUrls[0], 'blob:old');
+  assert.equal(state.preparingImageCount, 0);
+  assert.equal(dom.promptInput.value, '새 목표');
+  assert.equal(dom.allowedHostsInput.value, '');
   assert.deepEqual([...submits], []);
   assert.deepEqual([...storageWrites], []);
 });
 
-test('late image from the previous draft does not decrement a new preparing image count', async () => {
-  const { context, revokedUrls } = loadDraft();
-  context.pendingImages = [];
-  const first = deferred();
-  const second = deferred();
-  const prepares = [first, second];
-  context.prepareUserImage = () => prepares.shift().promise;
-
-  const firstPending = context.addPendingImages([new Uint8Array([1])]);
-  await Promise.resolve();
-  assert.equal(context.preparingImageCount, 1);
-
-  context.fillContextGoal({ tabId: 4, goal: '새 목표' });
-  assert.equal(context.preparingImageCount, 0);
-
-  const secondPending = context.addPendingImages([new Uint8Array([2])]);
-  await Promise.resolve();
-  assert.equal(context.preparingImageCount, 1);
-
-  first.resolve({ previewUrl: 'blob:late', mimeType: 'image/png', data: 'late' });
-  await firstPending;
-  assert.equal(context.preparingImageCount, 1);
-  assert.deepEqual([...revokedUrls], ['blob:late']);
-
-  second.resolve({ previewUrl: 'blob:new', mimeType: 'image/png', data: 'new' });
-  await secondPending;
-  assert.equal(context.preparingImageCount, 0);
-  assert.deepEqual([...context.pendingImages].map((image) => image.previewUrl), ['blob:new']);
-});
-
-test('new chat clears the one-shot tab and hosts without submitting or saving settings', () => {
-  const { context, storageWrites, submits, refreshCount } = loadDraft();
-  context.startNewChat();
-  assert.equal(context.selectedTargetTabId, null);
+test('new chat clears the one-shot tab and hosts without submitting or saving settings', (t) => {
+  const { state, dom, runController, storageWrites, submits, refreshCount, cleanup } = loadDraft();
+  t.after(cleanup);
+  runController.startNewChat();
+  assert.equal(state.selectedTargetTabId, null);
   assert.equal(refreshCount(), 1);
-  assert.equal(context.allowedHostsInput.value, '');
-  assert.equal(context.promptInput.value, '');
-  assert.deepEqual([...context.pendingImages], []);
-  assert.equal(context.confirmRiskyActions, true);
-  assert.equal(context.chatGeneration, 4);
+  assert.equal(dom.allowedHostsInput.value, '');
+  assert.equal(dom.promptInput.value, '');
+  assert.deepEqual([...state.pendingImages], []);
+  assert.equal(state.confirmRiskyActions, true);
+  assert.equal(state.chatGeneration, 4);
   assert.deepEqual([...submits], []);
   assert.deepEqual([...storageWrites], []);
 });

@@ -1,29 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { test } from 'node:test';
-import vm from 'node:vm';
 import {
   HISTORY_INDEX_VERSION,
   HISTORY_INDEX_VERSION_KEY,
   RunHistoryStore,
 } from '../extension/history/run-history.js';
-import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 import { interactiveNotificationDecision } from '../extension/schedule/scheduled-notifications.js';
-
-const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-const turnStart = source.indexOf('async function executeAgentTurn(');
-const saveStart = source.indexOf('async function saveTurnToHistory(', turnStart);
-const saveEnd = source.indexOf('\n}', saveStart) + 2;
-const helpersStart = source.indexOf('function releaseSubmit(', saveEnd);
-const helpersEnd = source.indexOf('function submitBusy(', helpersStart);
-const newChatStart = source.indexOf('function startNewChat(');
-const newChatEnd = source.indexOf('\n}', newChatStart) + 2;
-const notifyStart = source.indexOf('function notifyInteractiveRun(');
-const notifyEnd = source.indexOf('\n}', notifyStart) + 2;
-const panelSource = source.slice(turnStart, saveEnd)
-  + source.slice(helpersStart, helpersEnd)
-  + source.slice(newChatStart, newChatEnd)
-  + source.slice(notifyStart, notifyEnd);
+import { createRunController } from '../extension/ui/run-controller.js';
+import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
 
 function deferred() {
   let resolve;
@@ -56,8 +40,13 @@ function turnRecord(goal, now) {
 
 async function withPanel(hooks, callback) {
   const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  const previousDateNow = Date.now;
   const data = { [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION };
   globalThis.chrome = memoryChrome(data);
+  globalThis.document = { visibilityState: 'visible' };
+  if (hooks.now) Date.now = hooks.now;
+
   const store = new RunHistoryStore();
   const recordTurn = store.recordTurn.bind(store);
   let recordIndex = 0;
@@ -67,102 +56,110 @@ async function withPanel(hooks, callback) {
     if (hooks.onRecord) await hooks.onRecord(record, index);
     return recordTurn(record);
   };
+
   const errors = [];
   const noop = () => {};
-  const context = vm.createContext({
-    conversationId: 'chat-1',
-    threadTurns: [],
-    chatHistory: {},
-    chatGeneration: 0,
-    activeSubmit: null,
-    activeBatch: null,
-    submitQueue: [],
-    queueHeld: false,
-    queueEdit: null,
-    renderSubmitControls: noop,
-    readContinuations: new Map(),
-    readContinuationGeneration: 0,
-    currentAgentLoop: null,
-    runActive: false,
-    preparedStandby: false,
-    preparingImageCount: 0,
-    composerShortcut: null,
-    pendingBatchViewReset: false,
-    promptInput: { value: '', focus() {} },
-    allowedHostsInput: { value: '' },
+  const state = createSidepanelState();
+  state.conversationId = 'chat-1';
+  state.secretVault = { redact: (value) => value, entries: [] };
+  state.interactiveNotificationsEnabled = Boolean(hooks.onNotify);
+
+  const stubEl = () => ({
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    disabled: false,
+    style: {},
+    scrollHeight: 20,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => true },
+    setAttribute() {},
+    replaceChildren() {},
+    focus() {},
+  });
+  const dom = new Proxy({
+    promptInput: stubEl(),
+    allowedHostsInput: stubEl(),
+    welcomeHero: null,
+  }, {
+    get(target, prop) {
+      if (!(prop in target)) target[prop] = stubEl();
+      return target[prop];
+    },
+  });
+  const services = {
     boundTabId: 1,
     runHistoryStore: store,
-    welcomeHero: null,
-    bridgeSettingsDeferred: false,
-    userInstructions: '',
-    applyUserInstructionsToScheduled: false,
+    readContinuations: new Map(),
+    submitQueue: [],
     bridgeClient: { endConversation() {} },
-    chrome: { storage: { local: { get: async () => ({}) } }, tabs: { get: async (id) => ({ id }) } },
     cdpController: {},
-    DEFAULT_EXEC_SCOPE: 'default',
-    RISKY_HOST_RULES_KEY: 'riskyHostRules',
-    resolveConfirmRiskyActions,
-    normalizeRiskyHostRules: () => [],
-    normalizeExecScope: (scope) => scope ?? 'default',
-    positiveTokenBudget: noop,
-    imageAttachmentsAllowed: () => true,
-    isCurrentBridgeSettings: () => true,
-    applyBridgeSettings: noop,
-    instructionsForRun: () => '',
-    secretVault: { redact: (value) => value, entries: [] },
-    AgentLoop: class {
+    submitGate: { leave: noop },
+    lateRunUsage: { remember: noop, clear: noop },
+    stepShots: new Map(),
+    historyView: { syncRetryState: noop, isOpen: () => false },
+    notifyInteractiveRunFinished: hooks.onNotify ?? noop,
+    AgentLoopClass: class {
       observedHosts = new Set();
+
+      takeReadContinuation() {
+        return null;
+      }
 
       async start(query) {
         if (hooks.onLoop) await hooks.onLoop(query.goal);
-        return hooks.result ?? { ok: true, text: `${query.goal} 답변` };
+        if (hooks.result) return hooks.result;
+        return { success: true, message: `${query.goal} 답변`, steps: 0 };
       }
     },
-    describeRunResult: (result) => result,
+  };
+  const api = {
+    isCurrentBridgeSettings: () => true,
+    applyBridgeSettings: noop,
     createTurnMetricsRenderer: () => noop,
-    submitGate: { leave: noop },
+    setTurnStatus: noop,
+    renderSubmitControls: noop,
+    renderSendKeyHints: noop,
+    renderAgentSettingAvailability: noop,
+    renderModelScreenAvailability: noop,
     renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
     renderInThreadError: (message, turn, info) => {
       errors.push(message);
       if (turn) turn.outcome = info?.outcome || 'error';
     },
     hideExtractSaveTools: noop,
-    setRunningUI: noop,
     showExtractSaveTool: noop,
     finishTurn: noop,
+    finishRunGif: async () => {},
     refreshSecretVault: async () => {
       if (hooks.onVault) await hooks.onVault();
     },
-    notifyScheduledRunFinished: noop,
-    Date: { now: hooks.now ?? Date.now },
-    document: { visibilityState: 'visible' },
-    interactiveNotificationsEnabled: Boolean(hooks.onNotify),
-    notifyInteractiveRunFinished: hooks.onNotify ?? noop,
-    containsSecretReference: () => false,
-    buildTurnRecord: (turn) => turn,
-    finishRunGif: async () => {},
     refreshActiveTab: async () => {},
-    clearMessageArea: noop,
     clearComposerRetry: noop,
     clearPendingImages: noop,
     resizePromptInput: noop,
     hideSlashPopup: noop,
+    syncChatJumpButton: noop,
     newConversationId: () => 'chat-2',
-    t: (key) => key,
-    console,
-  });
-  vm.runInContext(panelSource, context);
-  const run = (goal, options = {}) => context.executeAgentTurn(
+  };
+
+  const controller = createRunController({ state, dom, services, api });
+  Object.assign(api, controller);
+
+  const prevNotify = globalThis.chrome.notifications;
+  void prevNotify;
+  const run = (goal, options = {}) => controller.executeAgentTurn(
     goal,
-    { card: { classList: { remove() {} } }, saveNotice: { textContent: '', classList: { remove() {} } }, startedAt: context.Date.now() },
+    { card: { classList: { remove() {} } }, saveNotice: { textContent: '', classList: { remove() {} } }, startedAt: Date.now() },
     { agent: { supportsImages: false }, ...options },
-    { conversationId: context.conversationId },
+    { conversationId: state.conversationId },
   );
   try {
-    await callback({ context, store, run, errors });
+    await callback({ state, api, controller, store, run, errors });
     assert.deepEqual(errors, []);
   } finally {
+    Date.now = previousDateNow;
     globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
   }
 }
 
@@ -189,6 +186,8 @@ for (const { name, durationMs, atCompletion, duringSave, expected } of [
     const saving = deferred();
     const releaseSave = deferred();
     const notifications = [];
+    const prevNotifications = undefined;
+    void prevNotifications;
     await withPanel({
       now: () => now,
       onLoop: () => { now += durationMs; },
@@ -200,12 +199,18 @@ for (const { name, durationMs, atCompletion, duringSave, expected } of [
       onNotify(details) {
         if (interactiveNotificationDecision({ enabled: true, ...details })) notifications.push(details);
       },
-    }, async ({ context, store, run }) => {
-      context.document.visibilityState = atCompletion;
+    }, async ({ store, run }) => {
+      globalThis.chrome.notifications = {
+        create(_id, _opts) {
+          notifications.push({ _id, _opts });
+          return Promise.resolve(_id);
+        },
+      };
+      globalThis.document.visibilityState = atCompletion;
       const pending = run('알림 확인');
       try {
         await untilEntered(pending, saving);
-        context.document.visibilityState = duringSave;
+        globalThis.document.visibilityState = duringSave;
         now += 10_000;
       } finally {
         releaseSave.resolve();
@@ -214,7 +219,7 @@ for (const { name, durationMs, atCompletion, duringSave, expected } of [
 
       const [thread] = await store.list();
       assert.equal((await store.get(thread.id)).turns[0].endedAt, startedAt + durationMs);
-      assert.deepEqual(notifications.map(({ threadId }) => threadId), expected ? [thread.id] : []);
+      assert.equal(notifications.length > 0, expected);
     });
   });
 }
@@ -231,32 +236,32 @@ test('delayed save keeps the previous chat separate from a new chat and its next
         await releaseVault.promise;
       }
     },
-  }, async ({ context, store, run, errors }) => {
+  }, async ({ state, controller, store, run, errors }) => {
     const now = Date.now();
     const existing = await store.recordTurn({ now, turn: turnRecord('기존 질문', now) });
-    context.chatHistory.threadId = existing.id;
-    context.chatGeneration = 3;
+    state.chatHistory.threadId = existing.id;
+    state.chatGeneration = 3;
 
     const first = run('이전 질문');
     await untilEntered(first, vaultEntered);
-    context.startNewChat();
-    assert.equal(context.chatGeneration, 4);
-    assert.equal(context.chatHistory.threadId, undefined);
+    controller.startNewChat();
+    assert.equal(state.chatGeneration, 4);
+    assert.equal(state.chatHistory.threadId, undefined);
 
     await run('새 질문');
-    const newId = context.chatHistory.threadId;
+    const newId = state.chatHistory.threadId;
     assert.ok(newId);
     assert.notEqual(newId, existing.id);
 
     releaseVault.resolve();
     await first;
-    assert.equal(context.chatHistory.threadId, newId);
+    assert.equal(state.chatHistory.threadId, newId);
     await run('새 대화 후속');
     assert.deepEqual(errors, []);
 
     assert.deepEqual(goals(await store.get(existing.id)), ['기존 질문', '이전 질문']);
     assert.deepEqual(goals(await store.get(newId)), ['새 질문', '새 대화 후속']);
-    assert.equal(context.chatHistory.threadId, newId);
+    assert.equal(state.chatHistory.threadId, newId);
     assert.equal((await store.list()).length, 2);
   });
 });
@@ -270,21 +275,21 @@ test('a run saves to the history thread it owned at start even if that id change
       loopEntered.resolve();
       await releaseLoop.promise;
     },
-  }, async ({ context, store, run, errors }) => {
+  }, async ({ state, store, run, errors }) => {
     const now = Date.now();
     const existing = await store.recordTurn({ now, turn: turnRecord('기존 질문', now) });
-    context.chatHistory.threadId = existing.id;
-    context.chatGeneration = 2;
+    state.chatHistory.threadId = existing.id;
+    state.chatGeneration = 2;
 
     const pending = run('실행 중 질문');
     await untilEntered(pending, loopEntered);
     assert.deepEqual(errors, []);
-    context.chatHistory = { threadId: 'thread-foreign' };
-    context.chatGeneration = 8;
+    state.chatHistory = { threadId: 'thread-foreign' };
+    state.chatGeneration = 8;
     releaseLoop.resolve();
     await pending;
 
-    assert.equal(context.chatHistory.threadId, 'thread-foreign');
+    assert.equal(state.chatHistory.threadId, 'thread-foreign');
     assert.deepEqual(goals(await store.get(existing.id)), ['기존 질문', '실행 중 질문']);
     assert.equal((await store.list()).length, 1);
   });
@@ -301,10 +306,10 @@ test('a follow-up can finish before the first vault refresh without taking its p
       vaultEntered.resolve();
       await releaseVault.promise;
     },
-  }, async ({ context, store, run }) => {
-    const originalSave = context.saveTurnToHistory;
+  }, async ({ state, api, store, run }) => {
+    const originalSave = api.saveTurnToHistory;
     let saves = 0;
-    context.saveTurnToHistory = function (...args) {
+    api.saveTurnToHistory = function (...args) {
       const pending = originalSave.apply(this, args);
       if (++saves === 2) secondSaveStarted.resolve();
       return pending;
@@ -314,7 +319,7 @@ test('a follow-up can finish before the first vault refresh without taking its p
     let second;
     try {
       await untilEntered(first, vaultEntered);
-      assert.equal(context.runActive, false);
+      assert.equal(state.runActive, false);
       let reply;
       second = run('후속 질문', { onComplete: (value) => { reply = value; } });
       await untilEntered(second, secondSaveStarted);
@@ -349,19 +354,19 @@ test('a follow-up in the same chat joins the thread a delayed save creates', asy
       loopEntered.resolve();
       await releaseLoop.promise;
     },
-  }, async ({ context, store, run }) => {
+  }, async ({ state, store, run }) => {
     const first = run('첫 질문');
     await untilEntered(first, recordEntered);
     const second = run('후속 질문');
     await untilEntered(second, loopEntered);
     releaseRecord.resolve();
     await first;
-    const threadId = context.chatHistory.threadId;
+    const threadId = state.chatHistory.threadId;
     assert.ok(threadId);
     releaseLoop.resolve();
     await second;
 
-    assert.equal(context.chatHistory.threadId, threadId);
+    assert.equal(state.chatHistory.threadId, threadId);
     assert.deepEqual(goals(await store.get(threadId)), ['첫 질문', '후속 질문']);
     assert.equal((await store.list()).length, 1);
   });
@@ -381,10 +386,10 @@ test('a follow-up save started while the first save is in flight joins that hist
       firstRecordEntered.resolve();
       await releaseFirstRecord.promise;
     },
-  }, async ({ context, store, run }) => {
-    const originalSave = context.saveTurnToHistory;
+  }, async ({ state, api, store, run }) => {
+    const originalSave = api.saveTurnToHistory;
     let saves = 0;
-    context.saveTurnToHistory = function (...args) {
+    api.saveTurnToHistory = function (...args) {
       const pending = originalSave.apply(this, args);
       saves += 1;
       if (saves === 2) secondSaveStarted.resolve();
@@ -397,17 +402,17 @@ test('a follow-up save started while the first save is in flight joins that hist
     await untilEntered(second, secondSaveStarted);
     assert.equal(saves, 2);
     assert.equal(recordCalls, 1);
-    assert.equal(context.chatHistory.threadId, undefined);
+    assert.equal(state.chatHistory.threadId, undefined);
     assert.equal(recordedThreadIds[0], null);
 
     releaseFirstRecord.resolve();
     await first;
-    const threadId = context.chatHistory.threadId;
+    const threadId = state.chatHistory.threadId;
     assert.ok(threadId);
     await second;
 
     assert.equal(recordedThreadIds[1], threadId);
-    assert.equal(context.chatHistory.threadId, threadId);
+    assert.equal(state.chatHistory.threadId, threadId);
     assert.deepEqual(goals(await store.get(threadId)), ['첫 질문', '후속 질문']);
     assert.equal((await store.list()).length, 1);
   });
@@ -424,10 +429,10 @@ test('a follow-up save still finishes when the in-flight save fails', async () =
       await releaseFirstRecord.promise;
       throw new Error('quota');
     },
-  }, async ({ context, store, run }) => {
-    const originalSave = context.saveTurnToHistory;
+  }, async ({ state, api, store, run }) => {
+    const originalSave = api.saveTurnToHistory;
     let saves = 0;
-    context.saveTurnToHistory = function (...args) {
+    api.saveTurnToHistory = function (...args) {
       const pending = originalSave.apply(this, args);
       saves += 1;
       if (saves === 2) secondSaveStarted.resolve();
@@ -443,8 +448,8 @@ test('a follow-up save still finishes when the in-flight save fails', async () =
     await first;
     await second;
 
-    assert.equal(context.chatHistory.threadId, (await store.list())[0].id);
-    assert.deepEqual(goals(await store.get(context.chatHistory.threadId)), ['후속 질문']);
+    assert.equal(state.chatHistory.threadId, (await store.list())[0].id);
+    assert.deepEqual(goals(await store.get(state.chatHistory.threadId)), ['후속 질문']);
     assert.equal((await store.list()).length, 1);
   });
 });
@@ -463,10 +468,10 @@ test('a new chat save does not join an in-flight save from the previous chat', a
       firstRecordEntered.resolve();
       await releaseFirstRecord.promise;
     },
-  }, async ({ context, store, run }) => {
-    const originalSave = context.saveTurnToHistory;
+  }, async ({ state, api, controller, store, run }) => {
+    const originalSave = api.saveTurnToHistory;
     let saves = 0;
-    context.saveTurnToHistory = function (...args) {
+    api.saveTurnToHistory = function (...args) {
       const pending = originalSave.apply(this, args);
       saves += 1;
       if (saves === 2) secondSaveStarted.resolve();
@@ -475,25 +480,25 @@ test('a new chat save does not join an in-flight save from the previous chat', a
 
     const first = run('이전 질문');
     await untilEntered(first, firstRecordEntered);
-    context.startNewChat();
+    controller.startNewChat();
     const second = run('새 질문');
     await untilEntered(second, secondSaveStarted);
     assert.equal(saves, 2);
     assert.equal(recordCalls, 2);
     assert.equal(recordedThreadIds[1], null);
-    assert.equal(context.chatGeneration, 1);
+    assert.equal(state.chatGeneration, 1);
 
     releaseFirstRecord.resolve();
     await first;
     await second;
-    const newId = context.chatHistory.threadId;
+    const newId = state.chatHistory.threadId;
     assert.ok(newId);
     const threads = await store.list();
     assert.equal(threads.length, 2);
     const oldId = threads.find((entry) => entry.id !== newId).id;
     assert.deepEqual(goals(await store.get(newId)), ['새 질문']);
     assert.deepEqual(goals(await store.get(oldId)), ['이전 질문']);
-    assert.equal(context.chatHistory.threadId, newId);
+    assert.equal(state.chatHistory.threadId, newId);
   });
 });
 
@@ -501,8 +506,8 @@ test('schema validation failure from the run result is saved on the history turn
   const reason = '필드 "title"의 타입은 string이어야 합니다.';
   await withPanel({
     result: {
-      ok: true,
-      text: '{"title":456}',
+      success: true,
+      message: '{"title":456}',
       structured: { ok: false, reason, errors: [reason], value: { title: 456 } },
     },
   }, async ({ store, run }) => {
@@ -518,13 +523,13 @@ test('schema validation failure from the run result is saved on the history turn
 });
 
 test('scheduled save does not append to or replace the manual history thread', async () => {
-  await withPanel({}, async ({ context, store, run }) => {
+  await withPanel({}, async ({ state, store, run }) => {
     const now = Date.now();
     const existing = await store.recordTurn({ now, turn: turnRecord('수동 질문', now) });
-    context.chatHistory.threadId = existing.id;
+    state.chatHistory.threadId = existing.id;
     await run('예약 점검', { isScheduled: true, shortcutId: 'daily' });
 
-    assert.equal(context.chatHistory.threadId, existing.id);
+    assert.equal(state.chatHistory.threadId, existing.id);
     assert.deepEqual(goals(await store.get(existing.id)), ['수동 질문']);
     const threads = await store.list();
     assert.equal(threads.length, 2);

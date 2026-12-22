@@ -52,14 +52,16 @@ test('an empty composer and empty snapshot resume with no note', () => {
 });
 
 test('continue, keyboard resume, and no-guidance resume use decideResumeDraft', () => {
-  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  assert.match(source, /import \{ decideResumeDraft \} from '\.\/ui\/resume-draft\.js'/);
-  const resume = source.match(/function resumeCurrentExecution\(\) \{[\s\S]*?\n\}/);
+  const runSource = readFileSync(new URL('../extension/ui/run-controller.js', import.meta.url), 'utf8');
+  const slashSource = readFileSync(new URL('../extension/ui/slash-batch-controller.js', import.meta.url), 'utf8');
+  const entrySource = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  assert.match(runSource, /import \{ decideResumeDraft \} from '\.\.\/ui\/resume-draft\.js'/);
+  const resume = runSource.match(/function resumeCurrentExecution\(\) \{[\s\S]*?\n  \}/);
   assert.ok(resume, 'resumeCurrentExecution missing');
   assert.match(resume[0], /decideResumeDraft\(/);
-  assert.match(resume[0], /currentAgentLoop\.resume\(decision\.note\)/);
-  assert.match(resume[0], /promptInput\.value = decision\.composer/);
-  assert.match(resume[0], /if \(decision\.note\) composerShortcut = null/);
-  assert.match(source, /if \(btnResume\) btnResume\.onclick = resumeCurrentExecution/);
-  assert.match(source, /if \(currentAgentLoop\?\.isPaused\) \{\r?\n\s*resumeCurrentExecution\(\);/);
+  assert.match(resume[0], /state\.currentAgentLoop\.resume\(decision\.note\)/);
+  assert.match(resume[0], /dom\.promptInput\.value = decision\.composer/);
+  assert.match(resume[0], /if \(decision\.note\) state\.composerShortcut = null/);
+  assert.match(entrySource, /if \(dom\.btnResume\) dom\.btnResume\.onclick = api\.resumeCurrentExecution/);
+  assert.match(slashSource, /if \(state\.currentAgentLoop\?\.isPaused\) \{\r?\n\s*api\.resumeCurrentExecution\(\);/);
 });

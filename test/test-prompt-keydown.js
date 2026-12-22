@@ -9,7 +9,21 @@ import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js'
 import { containsSecretReference } from '../extension/schedule/scheduled-runner.js';
 import { createBatchTabTracker, formatBatchRefusalReason, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from '../extension/schedule/shortcut-batch.js';
 
-const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+const entrySource = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+const slashSource = readFileSync(new URL('../extension/ui/slash-batch-controller.js', import.meta.url), 'utf8');
+const runSource = readFileSync(new URL('../extension/ui/run-controller.js', import.meta.url), 'utf8');
+const settingsSource = readFileSync(new URL('../extension/settings/settings-controller.js', import.meta.url), 'utf8');
+const connSource = readFileSync(new URL('../extension/connection/sidepanel-connection.js', import.meta.url), 'utf8');
+const allModularSource = [entrySource, slashSource, runSource, settingsSource, connSource].join('\n');
+function extractModFn(name, fileSource = allModularSource) {
+  const m = fileSource.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+  assert.ok(m, `${name} missing`);
+  return m[0]
+    .replaceAll('state.', '')
+    .replaceAll('dom.', '')
+    .replaceAll('api.', '')
+    .replaceAll('services.', '');
+}
 function makeElement(id) {
   const attributes = new Map();
   const classes = new Set(['hidden']);
@@ -54,10 +68,10 @@ function setup({ sendKey = 'enter', isMac = false, pauseState = 'none', shortcut
   const selected = [];
   const pending = new Map();
   const names = [
-    'handlePromptInput', 'renderSlashPopup', 'selectSlashItem', 'updateSlashSelection',
+    'handlePromptInput', 'refreshSlashSearch', 'renderSlashPopup', 'selectSlashItem', 'updateSlashSelection',
     'hideSlashPopup', 'resetSlashPopup', 'setSlashListStatus', 'restoreSlashPopupChrome', 'handlePromptKeydown',
   ];
-  const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]);
+  const functions = names.map((name) => extractModFn(name, slashSource));
   const context = {
     sendKey, isMac, promptCombobox, promptInput, slashPopup, slashPopupList, slashPopupStatus, slashQuery,
     promptRevision: 0,
@@ -511,7 +525,7 @@ test('Steer sends text without a new turn, keeps attachments intact and is unava
 });
 
 function loadPanelFunctions(fixture, names) {
-  const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]);
+  const functions = names.map((name) => extractModFn(name, allModularSource));
   runInNewContext(functions.join('\n'), fixture);
 }
 
@@ -526,7 +540,13 @@ for (const [kind, replayPath, resultSchema] of [
     fixture.promptInput.setRangeText = (text) => { fixture.promptInput.value = text; };
     fixture.collectReplayInputs = () => ({});
     loadPanelFunctions(fixture, ['insertSlashPrompt']);
-    const reuseGoal = runInNewContext(source.match(/^  onReuseGoal: (\(goal\) => \{[\s\S]*?^  \}),$/m)[1], fixture);
+    const reuseGoal = runInNewContext(
+      entrySource.match(/^  onReuseGoal: (\(goal\) => \{[\s\S]*?^  \}),$/m)[1]
+        .replaceAll('state.', '')
+        .replaceAll('dom.', '')
+        .replaceAll('api.', ''),
+      fixture,
+    );
     const selectShortcut = () => fixture.insertSlashPrompt(
       goal, { start: 0, end: fixture.promptInput.value.length }, { replayPath, resultSchema },
     );
