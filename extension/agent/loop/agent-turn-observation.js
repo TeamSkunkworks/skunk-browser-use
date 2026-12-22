@@ -7,6 +7,13 @@ import { riskyHostnameOf } from '../../settings/risky-host-rules.js';
 
 const redactedSnapshotVaults = new WeakMap();
 
+function freezeSnapshotTree(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const entry of Object.values(value)) freezeSnapshotTree(entry);
+  return value;
+}
+
 export function isSnapshotRedactedBy(snapshot, secretVault) {
   return Boolean(snapshot && typeof snapshot === 'object' && secretVault && redactedSnapshotVaults.get(snapshot) === secretVault);
 }
@@ -194,7 +201,15 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     loop.filterMcpSnapshotSources(snapshot);
     loop.filterMcpSnapshotLogs(snapshot);
   }
+  if (snapshot?.blockingDialog && !snapshot.blockingDialog.reason) {
+    snapshot = {
+      ...snapshot,
+      dialogMessage: snapshot.dialogMessage || snapshot.blockingDialog.message || '',
+      dialogType: snapshot.dialogType || snapshot.blockingDialog.type || 'alert',
+    };
+  }
   if (snapshot && typeof snapshot === 'object' && loop.secretVault) {
+    freezeSnapshotTree(snapshot);
     redactedSnapshotVaults.set(snapshot, loop.secretVault);
   }
   if (loop.isStopped) return TURN_STOPPED;

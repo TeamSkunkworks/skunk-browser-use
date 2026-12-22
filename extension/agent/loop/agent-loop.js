@@ -273,6 +273,7 @@ export class AgentLoop {
   #readContinuationDocument;
   #pendingReadContinuation;
   #hasReadEvidence = false;
+  #panelShots = new WeakMap();
 
   constructor({
     cdpController,
@@ -634,6 +635,10 @@ export class AgentLoop {
     return { mimeType: 'image/jpeg', data };
   }
 
+  panelShotOf(snapshot) {
+    return (snapshot && typeof snapshot === 'object' ? this.#panelShots.get(snapshot) : undefined) ?? snapshot?.screenshot;
+  }
+
   startPanelShot(snapshot) {
     if (this.mcpGoal || !this.vision || this.panelShotPending || this.panelShotTimeouts >= 2 || typeof this.cdpController?.capturePanelShot !== 'function') {
       return { promise: Promise.resolve(''), discard() {} };
@@ -647,7 +652,10 @@ export class AgentLoop {
       const image = shot || '';
       if (!active || this.runId !== runId || !image) return '';
       this.assertRunTimeRemaining(signal);
-      snapshot.screenshot = image;
+      if (snapshot && typeof snapshot === 'object') {
+        this.#panelShots.set(snapshot, image);
+        if (!Object.isFrozen(snapshot)) snapshot.screenshot = image;
+      }
       this.onObservation({ screenshot: image });
       return image;
     }).catch(() => '').finally(() => {
@@ -1667,7 +1675,7 @@ export class AgentLoop {
       status: (actionType === 'save_pdf' || actionType === 'save_download') && outcome?.downloadState !== 'completed'
         ? t('step.status.downloadUnconfirmed')
         : t('history.markdown.stepAutoSucceeded'),
-      screenshot: snapshot.screenshot,
+      screenshot: this.panelShotOf(snapshot),
     });
   }
 
@@ -1964,6 +1972,12 @@ export class AgentLoop {
     const interactiveElements = Array.isArray(snapshot.interactiveElements)
       ? observationEntries(snapshotRedacted ? snapshot.interactiveElements : this.secretVault.redact(snapshot.interactiveElements))
       : snapshot.interactiveElements;
+    const screenshotData = screenshot && typeof screenshot === 'object' && typeof screenshot.data === 'string'
+      ? screenshot.data
+      : undefined;
+    const screenshotMeta = screenshotData !== undefined
+      ? Object.fromEntries(Object.entries(screenshot).filter(([key]) => key !== 'data'))
+      : screenshot;
     const redactedQuery = this.secretVault.redact({
       ...queryContext,
       ...(snapshotRedacted ? {} : snapshotFields),
@@ -1978,6 +1992,7 @@ export class AgentLoop {
       controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
       lastResults,
       ...(readResultArchive ? { readResultArchive } : {}),
+      screenshot: screenshotMeta,
       screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
       siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
@@ -1987,7 +2002,9 @@ export class AgentLoop {
       ...redactedQuery,
       ...(snapshotRedacted ? snapshotFields : {}),
       interactiveElements,
-      screenshot,
+      screenshot: screenshotData !== undefined
+        ? { ...redactedQuery.screenshot, data: screenshotData }
+        : redactedQuery.screenshot,
     };
   }
 

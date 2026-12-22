@@ -1,4 +1,4 @@
-export const MESSAGE_CONTRACT_ID = 'bridge-messages-2';
+export const MESSAGE_CONTRACT_ID = 'bridge-messages-3';
 
 export const EXTENSION_SOURCES = Object.freeze([
   '_locales/en/messages.json',

@@ -1895,7 +1895,7 @@ test('buildActionQuery slices history before redaction, projects elements, and s
     action: 'click',
     reason: index === 0 ? `old ${SECRET}` : `step ${index + 1} ${SECRET}`,
   }));
-  const screenshot = { mimeType: 'image/jpeg', data: `BASE64_${SECRET}_BLOB` };
+  const screenshot = { mimeType: 'image/jpeg', caption: `Caption ${SECRET}`, data: `BASE64_${SECRET}_BLOB` };
   const query = loop.buildActionQuery(
     {
       url: LOGIN,
@@ -1915,11 +1915,12 @@ test('buildActionQuery slices history before redaction, projects elements, and s
   assert.equal(query.snapshotText, 'Visible {{secret:pw}}');
   assert.deepEqual(query.interactiveElements, [{ ref: 1, region: 'main', line: '[1] button "Send {{secret:pw}}"' }]);
   assert.equal(query.consoleText, 'log {{secret:pw}}');
-  assert.deepEqual(query.screenshot, screenshot);
+  assert.deepEqual(query.screenshot, { mimeType: 'image/jpeg', caption: 'Caption {{secret:pw}}', data: screenshot.data });
   const queryRedactInput = redactedInputs.find((input) => input && typeof input === 'object' && 'history' in input);
   assert.ok(queryRedactInput);
   assert.equal(queryRedactInput.history.length, QUERY_ACTION_HISTORY_LIMIT);
-  assert.equal('screenshot' in queryRedactInput, false);
+  assert.deepEqual(queryRedactInput.screenshot, { mimeType: 'image/jpeg', caption: `Caption ${SECRET}` });
+  assert.equal('data' in queryRedactInput.screenshot, false);
 });
 
 test('refreshSecretVault preserves vault identity when unchanged and re-redacts snapshot when secrets change mid-run', async (t) => {
@@ -1948,6 +1949,7 @@ test('refreshSecretVault preserves vault identity when unchanged and re-redacts 
         url: LOGIN,
         title: `Login ${SECRET} ${OTHER}`,
         visibleText: `Body ${SECRET} ${OTHER}`,
+        blockingDialog: { type: 'confirm', message: `Confirm ${SECRET}` },
         interactiveElements: [
           { ref: 1, tag: 'button', role: 'button', text: `Go ${SECRET} ${OTHER}`, region: 'main' },
         ],
@@ -2006,9 +2008,62 @@ test('refreshSecretVault preserves vault identity when unchanged and re-redacts 
   assert.equal(redactInputsOnStep1.length, 1);
   assert.equal('snapshotText' in redactInputsOnStep1[0], false, 'already-redacted snapshot fields must not be re-redacted');
   assert.equal('interactiveElements' in redactInputsOnStep1[0], false, 'already-redacted elements must not be re-redacted');
+  assert.equal(queries[0].dialogMessage, 'Confirm {{secret:pw}}');
+  assert.equal(queries[0].dialogType, 'confirm');
+  assert.equal(Object.isFrozen(observedSnapshot), true, 'registered snapshot must be frozen after observeTurn');
+  assert.equal(Object.isFrozen(observedSnapshot.interactiveElements), true);
+  assert.equal(Object.isFrozen(observedSnapshot.interactiveElements[0]), true);
+  assert.throws(() => { observedSnapshot.visibleText = `raw ${SECRET}`; }, TypeError);
+  assert.throws(() => { observedSnapshot.interactiveElements[0].text = `raw ${SECRET}`; }, TypeError);
   assert.deepEqual(queries[0].interactiveElements, [{ ref: 1, region: 'main', line: `[1] button "Go {{secret:pw}} ${OTHER}"` }]);
   assert.notEqual(loop.secretVault, vaultAfterStep1, 'changed secret entries must produce a new vault instance');
   assert.equal(reRedactedAfterVaultChange.title, 'Login {{secret:pw}} {{secret:other}}');
   assert.equal(reRedactedAfterVaultChange.snapshotText, 'Body {{secret:pw}} {{secret:other}}');
   assert.deepEqual(reRedactedAfterVaultChange.interactiveElements, [{ ref: 1, region: 'main', line: '[1] button "Go {{secret:pw}} {{secret:other}}"' }]);
+});
+
+test('startPanelShot delivers panel screenshot to step logs without mutating frozen snapshots', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+    },
+    storage: {
+      local: {
+        get: async () => ({ secretValues: [] }),
+      },
+    },
+  };
+  const stepLogs = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      beginSession: async () => {},
+      endSession: async () => {},
+      takeSnapshot: async () => ({
+        url: LOGIN,
+        title: 'Login',
+        visibleText: 'Ready',
+        interactiveElements: [],
+      }),
+      capturePanelShot: async () => 'panel-shot-data',
+    },
+    onStepLog: (entry) => stepLogs.push(entry),
+  });
+  const result = await loop.start({
+    goal: 'Done',
+    targetTabId: tab.id,
+    bridgeClient: {
+      async queryAction() {
+        return { success: true, action: { action: 'done', message: 'finished' } };
+      },
+      stop() {},
+    },
+    vision: true,
+    maxSteps: 2,
+  });
+  assert.equal(result.success, true);
+  assert.equal(stepLogs.at(-1)?.screenshot, 'panel-shot-data');
 });

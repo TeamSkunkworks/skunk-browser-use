@@ -4308,10 +4308,12 @@ function testQueryActionPayloadCarriesAttachments() {
   const mixedEntries = observationEntries([
     projectedPayload.interactiveElements[0],
     { ref: 4, tag: 'button', text: '추가', region: 'aside', inViewport: true },
+    { ref: 5, text: '행 버튼', line: 'raw-line-meta', region: 'aside' },
   ]);
   assert.deepStrictEqual(mixedEntries, [
     projectedPayload.interactiveElements[0],
     { ref: 4, region: 'aside', line: '[4] button "추가"' },
+    { ref: 5, region: 'aside', line: '[5] element "행 버튼"' },
   ]);
   assert.strictEqual(
     buildObservation({

@@ -389,8 +389,12 @@ function observationKeyOf(item) {
   ]);
 }
 
+const OBSERVATION_ENTRY_KEYS = new Set(['ref', 'region', 'line']);
+
 function isObservationEntry(item) {
-  return typeof item.line === 'string' && typeof item.region === 'string' && !item.tag && !item.role;
+  return typeof item.line === 'string'
+    && typeof item.region === 'string'
+    && Object.keys(item).every((key) => OBSERVATION_ENTRY_KEYS.has(key));
 }
 
 export function observationEntries(items) {
