@@ -645,7 +645,10 @@ async function init() {
   applyTranslations();
   dom.drawerSendKey.querySelector('input[value="mod-enter"] + span').textContent = services.modifiedEnterLabel;
   api.applySendKey(stored.sendKey);
-  onLocaleChange(api.renderLocale);
+  onLocaleChange((locale) => {
+    api.renderLocale(locale);
+    bridgeClient.sendLocale(locale);
+  });
   api.applyBridgeSettings({ bridgePort: stored.bridgePort, bridgeToken: stored.bridgeToken });
   dom.contextIcon.innerHTML = icon('globe', 14);
 

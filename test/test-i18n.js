@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { messages as panelMessages } from '../extension/locales/panel.js';
 import { effectiveTheme, normalizeThemePreference } from '../extension/ui/ui-theme.js';
 import { messages as moduleMessages } from '../extension/locales/modules.js';
-import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/shared/i18n.js';
+import { EventEmitter } from 'node:events';
+import { getLocale, normalizeLocale, normalizeLocalePreference, resolveLocale, setLocale, t, tForLocale, withLocale } from '../extension/shared/i18n.js';
+import { createWsConnectionHandler } from '../bridge/core/ws-connection.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 import { describeTokenSuffix, formatDuration } from '../extension/agent/run-metrics.js';
 import { classifyRiskyAction, hostDisplayOf, parseAllowedHosts } from '../extension/agent/risky-actions.js';
@@ -211,5 +214,160 @@ test('manifest description uses _locales message key in both languages', () => {
     const file = path.join(EXTENSION_DIR, '_locales', locale, 'messages.json');
     const messages = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.ok(messages.extensionDescription?.message);
+  }
+});
+
+test('tForLocale and withLocale isolate locale without mutating global state', () => {
+  setLocale('ko');
+  assert.equal(normalizeLocale('en'), 'en');
+  assert.equal(normalizeLocale('jp'), 'ko');
+  assert.equal(tForLocale('en', 'bridge.session.ended'), 'The CLI session has ended.');
+  assert.equal(getLocale(), 'ko');
+  const inside = withLocale('en', () => t('bridge.screen.disabled'));
+  assert.match(inside, /Screenshots can only be sent/);
+  assert.equal(getLocale(), 'ko');
+  assert.throws(() => withLocale('en', () => { throw new Error('boom'); }), /boom/);
+  assert.equal(getLocale(), 'ko');
+});
+
+class MockSocket extends EventEmitter {
+  constructor() {
+    super();
+    this.readyState = 1;
+    this.sent = [];
+  }
+  send(data) {
+    this.sent.push(JSON.parse(data));
+  }
+  emitMessage(payload) {
+    this.emit('message', Buffer.from(JSON.stringify(payload)));
+  }
+  async waitFor(predicate) {
+    for (let i = 0; i < 100; i += 1) {
+      const found = this.sent.find(predicate);
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('Timed out waiting for socket message');
+  }
+}
+
+test('ws-connection tracks locale per client and translates bridge error messages', async () => {
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const enWs = new MockSocket();
+  const koWs = new MockSocket();
+  handleConnection(enWs);
+  handleConnection(koWs);
+
+  enWs.emitMessage({ type: 'set_locale', locale: 'en' });
+  const ack = await enWs.waitFor((m) => m.type === 'set_locale_ok');
+  assert.equal(ack.locale, 'en');
+
+  const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  enWs.emitMessage({
+    type: 'query_action',
+    id: 'en-screen',
+    runId: 'run-en-1',
+    scope: 'full',
+    backend: 'agy',
+    screenToModel: false,
+    screenshot: { mimeType: 'image/png', data: tinyPng },
+  });
+  koWs.emitMessage({
+    type: 'query_action',
+    id: 'ko-screen',
+    runId: 'run-ko-1',
+    scope: 'full',
+    backend: 'agy',
+    screenToModel: false,
+    screenshot: { mimeType: 'image/png', data: tinyPng },
+  });
+
+  const enResult = await enWs.waitFor((m) => m.type === 'action_result' && m.id === 'en-screen');
+  const koResult = await koWs.waitFor((m) => m.type === 'action_result' && m.id === 'ko-screen');
+  assert.equal(enResult.success, false);
+  assert.equal(enResult.error, 'Screenshots can only be sent when "Send screen to model" is enabled for the query.');
+  assert.equal(koResult.success, false);
+  assert.equal(koResult.error, '화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
+
+  enWs.emitMessage({
+    type: 'query_action',
+    id: 'en-scope',
+    runId: 'run-en-2',
+    scope: 'browser',
+    backend: 'agy',
+    attachments: [{ mimeType: 'image/png', data: tinyPng }],
+  });
+  const enScopeResult = await enWs.waitFor((m) => m.type === 'action_result' && m.id === 'en-scope');
+  assert.equal(enScopeResult.success, false);
+  assert.equal(enScopeResult.error, tForLocale('en', 'scope.imageAttachmentDisallowed'));
+
+  koWs.emitMessage({
+    type: 'query_action',
+    id: 'ko-override',
+    runId: 'run-ko-2',
+    locale: 'en',
+    scope: 'full',
+    backend: 'agy',
+    attachmentsExpected: true,
+  });
+  const koOverride = await koWs.waitFor((m) => m.type === 'action_result' && m.id === 'ko-override');
+  assert.equal(koOverride.success, false);
+  assert.equal(koOverride.error, tForLocale('en', 'bridge.attachments.missing'));
+  assert.equal(koOverride.attachmentsMissing, true);
+
+  enWs.emit('close');
+  koWs.emit('close');
+});
+
+test('BridgeClient sends set_locale on connect, sendLocale, and includes locale in requests', async () => {
+  const originalWebSocket = globalThis.WebSocket;
+  const sent = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor() {
+      this.readyState = FakeWebSocket.OPEN;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data) {
+      const msg = JSON.parse(data);
+      sent.push(msg);
+      if (msg.type === 'check_status') {
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'status_result', id: msg.id, installed: true, loggedIn: true }) }));
+      }
+      if (msg.type === 'query_action') {
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'done' } }) }));
+      }
+      if (msg.type === 'local_action') {
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail: 'ok' }) }));
+      }
+    }
+    close() {}
+  }
+  globalThis.WebSocket = FakeWebSocket;
+  try {
+    setLocale('en');
+    const client = new BridgeClient({ port: 8765, token: 'tok' });
+    await client.connect();
+    assert.deepEqual(sent.find((m) => m.type === 'set_locale'), { type: 'set_locale', locale: 'en' });
+
+    await client.checkStatus({ backend: 'agy' });
+    assert.equal(sent.find((m) => m.type === 'check_status').locale, 'en');
+
+    await client.queryAction({ goal: 'hi', backend: 'agy' });
+    assert.equal(sent.find((m) => m.type === 'query_action').locale, 'en');
+
+    await client.runLocalAction({ action: 'system_info' }, 'local-read', 'r1');
+    assert.equal(sent.find((m) => m.type === 'local_action').locale, 'en');
+
+    setLocale('ko');
+    client.sendLocale();
+    assert.deepEqual(sent.at(-1), { type: 'set_locale', locale: 'ko' });
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
   }
 });

@@ -23,12 +23,16 @@ export function resolveLocale(preference, uiLanguage) {
   return /^en(?:[-_]|$)/i.test(String(uiLanguage || '')) ? 'en' : DEFAULT_LOCALE;
 }
 
+export function normalizeLocale(locale) {
+  return SUPPORTED_LOCALES.includes(locale) ? locale : DEFAULT_LOCALE;
+}
+
 export function getLocale() {
   return currentLocale;
 }
 
 export function setLocale(locale) {
-  const next = SUPPORTED_LOCALES.includes(locale) ? locale : DEFAULT_LOCALE;
+  const next = normalizeLocale(locale);
   if (next === currentLocale) return false;
   currentLocale = next;
   for (const listener of listeners) listener(next);
@@ -44,10 +48,25 @@ export function numberLocale() {
   return currentLocale === 'en' ? 'en-US' : 'ko-KR';
 }
 
-export function t(key, params) {
-  const template = catalog[currentLocale][key] ?? catalog[DEFAULT_LOCALE][key] ?? key;
+export function tForLocale(locale, key, params) {
+  const resolved = normalizeLocale(locale);
+  const template = catalog[resolved][key] ?? catalog[DEFAULT_LOCALE][key] ?? key;
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+}
+
+export function withLocale(locale, fn) {
+  const previous = currentLocale;
+  currentLocale = normalizeLocale(locale);
+  try {
+    return fn();
+  } finally {
+    currentLocale = previous;
+  }
+}
+
+export function t(key, params) {
+  return tForLocale(currentLocale, key, params);
 }
 
 const ATTRIBUTE_BINDINGS = [
