@@ -7,6 +7,7 @@
 - 재현 단계, 기대 동작, 실제 동작을 적어 주세요.
 - 확장 프로그램 버전(`extension/manifest.json`), Chrome 버전, Node.js 버전, 실행 방식(`npm start` 또는 `npm run dev`)을 함께 적어 주세요.
 - 토큰, 비밀번호, 실행 기록 원문 등 개인정보나 비밀 값은 이슈에 붙이지 마세요.
+- 보안 취약점은 공개 이슈 대신 [SECURITY.md](SECURITY.md) 절차에 따라 제보해 주세요.
 
 ## 풀 리퀘스트
 
@@ -27,7 +28,7 @@
 - 머지는 README의 "CI 및 머지 절차"를 따릅니다. PR 체크아웃 밖에서 신뢰하는 `main`의 검사기를 임시 파일로 내려받아 `node`로 직접 실행합니다. 워크플로, 검사기, merge 진입점 또는 CI가 실행하는 npm 스크립트가 바뀌면 차이를 검토한 뒤 같은 명령에 `--bootstrap <baseSHA>:<headSHA>`를 전달합니다. 바뀐 CI 스크립트로 실행한 검사는 bootstrap에서도 인정하지 않습니다. PR HEAD 검사기는 실행하지 않습니다. base에 검사기가 없는 최초 설치는 자동 머지하지 않고 저장소 관리자가 README의 최초 설치 절차를 따릅니다.
 - bootstrap으로 `security`를 건너뛸 수 없습니다. 통합 `security` 작업이나 신뢰 입력을 바꾸거나 base에 항상 실행하는 `security` 작업이 없으면 README의 최초 설치 절차를 따릅니다. 별도 `.github/workflows/security.yml`을 추가하거나 바꿔도 그 결과는 `ci.yml`의 `security` 결과를 대신하지 않습니다.
 - 워크플로 전환 PR이나 `scripts/*`, `test/*`, `.github/workflows/ci.yml` 공통부(`changes` 잡 등)처럼 신뢰 입력이 바뀌어 `--bootstrap` 실행 시 `no-unchanged-checks`로 중단되는 경우, 저장소 관리자가 아래 검증을 직접 확인한 뒤 `gh pr merge <PR번호> --squash --match-head-commit <headSHA>`(또는 GitHub 웹의 Merge 버튼)로 수동 머지합니다.
-  1. PR의 변경 차이를 검토하고 GitHub Actions `CI` 워크플로의 모든 해당 잡(`changes`, `security`, 변경 범위에 따른 `lint`/`test (24)`/`test-windows`/`docs`)이 현재 HEAD에서 통과했는지 확인합니다.
+  1. PR의 변경 차이를 검토하고 GitHub Actions `CI` 워크플로의 모든 해당 잡(`changes`, `security`, 변경 범위에 따른 `lint`/`test (24)`/`test-windows`/`chromium-125`/`docs`)이 현재 HEAD에서 통과했는지 확인합니다.
   2. 로컬에서 변경 범위에 맞는 검증(`node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js`, `node scripts/check-docs.js`, 필요 시 `npm run lint`·`npm test`)을 실행해 통과를 확인합니다.
 - 비공개 저장소의 현재 플랜은 브랜치 보호로 필수 검사를 강제할 수 없습니다. 마지막 base·CI 작업 조회와 GitHub 머지 요청은 원자적이지 않습니다. 조회 직후 base가 바뀌거나 같은 HEAD에서 CI 재실행이 시작되면, `--match-head-commit`은 HEAD만 고정하므로 새 base에 머지되거나 이전 CI 성공으로 머지될 수 있습니다. 이 경합까지 막으려면 GitHub가 머지 시점에 필수 검사를 강제하거나 merge queue에서 검사해야 합니다. GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사도 건너뛸 수 있습니다. README의 최초 설치 절차와 위의 `no-unchanged-checks` 관리자 수동 머지 절차 외에는 이 경로를 사용하지 마세요. PR 본문에는 실행한 로컬 명령과 결과를 적습니다.
 - `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
