@@ -57,7 +57,7 @@ CLI의 `--json-schema`는 단발 실행 옵션입니다. 브리지가 쓰는 ACP
 `bridgePort`와 `chromePort`는 서로 달라야 합니다.
 
 ```bash
-npm run eval:tasks -- --compare comparison.json report.json
+npm run eval:tasks -- compare --allow-real comparison.json report.json
 ```
 
 리포트에서 실제 완수율, 쿼리 지연, 첫 유효 응답까지의 호출 수와 형식
@@ -147,6 +147,8 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
 | `AGY_BRIDGE_PORT` | `8765` | 브리지가 바인딩하는 포트 |
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 먼저 씁니다. |
+| `AGY_BRIDGE_TOKEN_FILE` | `bridge/secret.token` | 공유 토큰 파일의 절대 경로. 상대 경로는 거부합니다. |
+| `XAI_API_KEY` | 비어 있음 | `grok` 백엔드 API 키. `grok login` 대신 사용할 수 있으며 `GROK_DISABLE_API_KEY_AUTH`로 API 키 인증을 끄면 무시합니다. |
 | `AGY_EXTENSION_ID` | (내장 확장 ID) | 브리지에서 허용할 확장 ID 목록(쉼표 구분). 포크한 빌드를 로드했을 때 그 빌드의 ID를 넣으세요. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1`이면 지원용 dev 로그를 남깁니다. `npm run dev`가 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | 지원용 JSONL 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
@@ -439,6 +441,9 @@ npm test
 `npm test`는 실제 `agy` 설치 여부와 관계없이 모의 `agy`를
 사용합니다. 실제 `agy`로 실행하려면
 `AGY_TEST_USE_REAL_AGY=1` 환경 변수를 설정하세요.
+`test/test-observation-masking.js`는 Chrome, Edge 또는
+Playwright Chromium이 필요합니다(`CHROME_PATH`로 실행 파일
+경로를 직접 지정할 수 있습니다).
 
 Chromium 통합 테스트는 Playwright 브라우저가 필요합니다.
 
@@ -447,8 +452,10 @@ npx playwright install chromium
 npm run test:chromium
 ```
 
-특정 회귀만 실행하려면 `TEST_NAME_FILTER`에 테스트 이름의
-정규식을 지정하세요.
+`TEST_NAME_FILTER`는 `test/test-chromium-integration.js`에서만
+시나리오 이름 정규식으로 적용됩니다. 나머지 테스트 스위트에서
+특정 테스트만 실행하려면 Node의 `--test-name-pattern` 옵션을
+사용하세요(예: `node --test --test-name-pattern="정규식" test/test-파일.js`).
 
 최소 지원 버전인 Chromium 125로 교차 사이트 iframe 회귀(#1293)만 확인하려면 Playwright 1.44.1을 임시 폴더에 설치해 Chromium 125 실행 파일을 구한 뒤 `CHROMIUM_125_EXECUTABLE`과 `CHROMIUM_125_REQUIRED=1`을 지정하고 `node --test test/test-chromium-integration.js`를 실행합니다. `node scripts/check-chromium-125.js`로 실행 파일과 버전을 먼저 확인할 수 있습니다. 실행 파일이 없거나 열린 브라우저가 125가 아니면 실패하고, 최신 Chromium으로 대신 실행하지 않습니다.
 
@@ -480,7 +487,9 @@ node "$checker" "$PR_NUMBER" --repo "$REPO"
 $PR_NUMBER = 1501
 $REPO = 'TeamSkunkworks/skunk-browser-use'
 $tmpdir = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString())
+$previousOutputEncoding = [Console]::OutputEncoding
 try {
+  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
   $mainSha = gh api "repos/$REPO/commits/main" --jq .sha
   if ($LASTEXITCODE -ne 0) { throw "main 커밋을 확인하지 못했습니다." }
   $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$mainSha"
@@ -494,6 +503,7 @@ try {
   node $checker $PR_NUMBER --repo $REPO
   if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
 } finally {
+  [Console]::OutputEncoding = $previousOutputEncoding
   Remove-Item $tmpdir -Recurse -Force -ErrorAction SilentlyContinue
 }
 ```
