@@ -623,7 +623,7 @@ export function createRunController({ state, dom, services, api }) {
 
   function renderSubmitQueue() {
     const focused = document.activeElement;
-    const focusedInQueue = Boolean(focused && dom.submitQueueList?.contains(focused));
+    const focusedInQueue = Boolean(focused && typeof dom.submitQueueList?.contains === 'function' && dom.submitQueueList.contains(focused));
     const restoreEditor = focused?.tagName === 'TEXTAREA' && dom.submitQueuePanel.contains(focused);
     const restoreActionKey = focusedInQueue && focused.tagName === 'BUTTON' ? focused.dataset.queueAction || null : null;
     const restoreEntryIndex = focusedInQueue ? Number(focused.closest('li')?.dataset.queueIndex) : -1;
