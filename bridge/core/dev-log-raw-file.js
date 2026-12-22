@@ -261,7 +261,7 @@ function restrictToOwner(resolvedPath, fd, created = false) {
     return;
   }
   if (!verifiedRawInodes.has(identity)) {
-    throw new Error('dev log already exists without verified owner-only creation');
+    throw new Error('dev log already exists without verified owner-only creation (after restart on POSIX, remove or rotate the existing .raw.jsonl file so a new owner-only file can be created)');
   }
 }
 

@@ -5,7 +5,7 @@ import { cleanupStaleDirs } from '../backends/session-directories.js';
 import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from '../build-identity.js';
 import { forgetMcpPanel } from '../mcp/mcp-hub.js';
 import { AUTH_SUBPROTOCOL, ensureSharedToken, extractWsToken, getSharedTokenFile, isAllowedExtensionOrigin, isAllowedHost, isLoopbackAddress, tokensMatch } from './auth.js';
-import { flushDevLog, isDevMode, isDevRawMode } from './dev-log.js';
+import { devLogFilePath, devLogRawFilePath, flushDevLog, isDevMode, isDevRawMode } from './dev-log.js';
 import { createHttpHandler } from './http-handler.js';
 import { drainSessionWork } from './session-registry.js';
 import { createWsConnectionHandler } from './ws-connection.js';
@@ -20,6 +20,15 @@ function bridgeIdentityFields() {
     extensionSourceRevision: extensionSourceRevision(),
     messageContract: MESSAGE_CONTRACT_ID,
   };
+}
+
+function formatListenUrl(host, port) {
+  const needsBrackets = host.includes(':') && !host.startsWith('[');
+  return `ws://${needsBrackets ? `[${host}]` : host}:${port}`;
+}
+
+function isLoopbackHost(host) {
+  return host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === 'localhost';
 }
 
 export function createBridge({ host: defaultHost, port: defaultPort }) {
@@ -154,6 +163,10 @@ export function createBridge({ host: defaultHost, port: defaultPort }) {
       const onListenError = (err) => {
         if (err.code === 'EADDRINUSE') {
           console.error(`[Bridge Error] Port ${port} is already in use by another process. Please stop the existing bridge or set AGY_BRIDGE_PORT=<port>.`);
+        } else if (err.code === 'EACCES') {
+          console.error(`[Bridge Error] Permission denied binding to ${host}:${port}. Choose a port above 1024 with AGY_BRIDGE_PORT=<port> or check permissions.`);
+        } else if (err.code === 'EADDRNOTAVAIL') {
+          console.error(`[Bridge Error] Address ${host}:${port} is not available on this machine. Check AGY_BRIDGE_HOST (default: 127.0.0.1).`);
         }
         reject(err);
       };
@@ -170,13 +183,20 @@ export function createBridge({ host: defaultHost, port: defaultPort }) {
         const boundPort = httpServer.address().port;
         console.log(`=================================================`);
         console.log(`agy-browser-use Bridge Server`);
-        console.log(`Listening on: ws://${host}:${boundPort}`);
+        console.log(`Listening on: ${formatListenUrl(host, boundPort)}`);
+        if (!isLoopbackHost(host)) {
+          console.warn(`[Bridge Warning] AGY_BRIDGE_HOST="${host}" is not a loopback address, but the bridge rejects all non-loopback client connections for security.`);
+        }
         const tokenLocation = process.env.AGY_BRIDGE_TOKEN?.trim() ? 'AGY_BRIDGE_TOKEN' : getSharedTokenFile();
         console.log(`Shared token source: ${tokenLocation}`);
         if (isDevMode()) {
+          const supportPath = devLogFilePath();
+          const rawPath = devLogRawFilePath();
           console.log(isDevRawMode()
             ? 'Dev mode: recording prompts, reasoning, and actions (page content included; owner-only raw log)'
             : 'Dev mode: support log only (latency, tokens, error type, version; page content omitted)');
+          if (supportPath) console.log(`Support log: ${supportPath}`);
+          if (rawPath) console.log(`Raw log: ${rawPath}`);
         }
         console.log(`=================================================`);
         resolve({ server: httpServer, port: boundPort, host, token });

@@ -292,6 +292,7 @@ test('Default Grok waits for the matching completion and end_turn in either orde
     installed: true,
     loggedIn: true,
     availableModels: ['grok-build'],
+    defaultModel: 'grok-build',
   });
   const transport = grokBackend.createTransport({ cli });
   t.after(() => transport.close());
@@ -572,7 +573,7 @@ test('Grok status uses the API key only through the process environment without 
   const { cli, launches } = await fixture(t, {
     apiKey: 'fake-api-key', authMethods: [{ id: 'xai.api_key' }, { id: 'cached_token' }],
   });
-  assert.deepEqual(await verifiedBackend.checkStatus({ cli }), { installed: true, loggedIn: true, availableModels: ['grok-build'] });
+  assert.deepEqual(await verifiedBackend.checkStatus({ cli }), { installed: true, loggedIn: true, availableModels: ['grok-build'], defaultModel: 'grok-build' });
   const [{ args, options, frames, killed }] = launches;
   assert.equal(options.env.XAI_API_KEY, 'fake-api-key');
   assert.equal(args.includes('fake-api-key'), false);
@@ -880,6 +881,7 @@ test('Grok checkStatus bounds cleanup and releases owned resources when pipes st
     installed: true,
     loggedIn: true,
     availableModels: ['grok-build'],
+    defaultModel: 'grok-build',
   });
 });
 

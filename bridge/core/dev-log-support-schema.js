@@ -48,9 +48,24 @@ const KNOWN_ERROR_TYPES = new Set([
   'agy_screen_unsupported',
   'agy_screen_limit',
   'agy_screen_too_large',
+  'agy_stream_line_limit',
+  'agent_stream_line_limit',
+  'agent_output_limit',
+  'agent_rate_limit',
+  'agent_unsupported',
+  'agent_not_installed',
   'agent_not_logged_in',
   'agent_previous_process_pending',
   'agent_request_failed',
+]);
+
+const ERROR_CODE_ALIASES = new Map([
+  ['linelimitexceeded', 'agent_stream_line_limit'],
+  ['outputlimitexceeded', 'agent_output_limit'],
+  ['unsupported', 'agent_unsupported'],
+  ['notinstalled', 'agent_not_installed'],
+  ['notloggedin', 'agent_not_logged_in'],
+  ['ratelimit', 'agent_rate_limit'],
 ]);
 
 
@@ -186,12 +201,19 @@ export function classifySupportError(text) {
   if (/^plan must be\b/i.test(line) || /^plan needs\b/i.test(line)) return 'plan_invalid';
   if (/^failed to start conversation\b/i.test(line)) return 'model_error';
   if (/\b(?:unavailable\s*\(code\s*503\)|no capacity available|our servers are experiencing high traffic)\b/i.test(line)) return 'model_error';
+  if (/\b(?:agy_stream_line_limit|stream record exceeded the line limit)\b/i.test(line)) return 'agent_stream_line_limit';
+  if (/\b(?:turn text exceeded the output limit|output exceeded the status limit)\b/i.test(line)) return 'agent_output_limit';
+  if (/\b(?:rate.?limit|too many requests|quota exceeded|insufficient_quota|usage limit|billing|\bhttp\s*429\b|\bstatus\s*429\b|\bcode\s*429\b)\b/i.test(line)) return 'agent_rate_limit';
+  if (/\b(?:does not confirm an empty effective tool list|bridge requires grok\b|unsupportedWrapper)\b/i.test(line)) return 'agent_unsupported';
   return '';
 }
 
 export function supportErrorType(error) {
   if (error && typeof error === 'object') {
     if (error.budgetExhausted === true) return 'budget';
+    const rawCode = safeType(error.code);
+    const alias = ERROR_CODE_ALIASES.get(rawCode);
+    if (alias) return alias;
     const code = knownErrorType(error.code) || knownErrorType(error.errorType);
     if (code) return code;
     if (error.name === 'AbortError') return 'aborted';

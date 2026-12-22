@@ -184,8 +184,18 @@ export function checkRepo(root) {
   return problems;
 }
 
+const USAGE = 'Usage: node scripts/check-docs.js [--help|-h]';
+
 if (isMainModule(import.meta.url)) {
-  const problems = checkRepo(process.cwd());
-  for (const problem of problems) console.error(problem);
-  if (problems.length > 0) process.exitCode = 1;
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(USAGE);
+  } else if (argv.length > 0) {
+    console.error(`Unknown option: ${argv[0]}\n${USAGE}`);
+    process.exitCode = 1;
+  } else {
+    const problems = checkRepo(process.cwd());
+    for (const problem of problems) console.error(problem);
+    if (problems.length > 0) process.exitCode = 1;
+  }
 }

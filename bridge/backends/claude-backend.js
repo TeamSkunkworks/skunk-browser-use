@@ -6,6 +6,7 @@ import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 const CLAUDE_AUTH_FAILURE = /\b(?:please (?:run )?\/?login|failed to authenticate|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
 const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
+const CLAUDE_DEFAULT_MODELS = ['sonnet', 'opus', 'haiku'];
 
 async function checkStatus({ cli, signal, run }) {
   if (!cli) {
@@ -21,11 +22,34 @@ async function checkStatus({ cli, signal, run }) {
       const match = /^(\d+)\.(\d+)\.(\d+)(?=\s|$)/.exec(version.stdout.trim());
       if (version.code === 0 && match) {
         const [, major, minor, patch] = match.map(Number);
+        const cliVersion = `${major}.${minor}.${patch}`;
         if (major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 169)))) {
-          return { installed: true, loggedIn: true };
+          return {
+            installed: true,
+            loggedIn: true,
+            cliVersion,
+            availableModels: [...CLAUDE_DEFAULT_MODELS],
+            defaultModel: CLAUDE_DEFAULT_MODELS[0],
+          };
         }
+        return {
+          installed: true,
+          loggedIn: false,
+          reason: 'incompatible',
+          cliVersion,
+          error: 'Update Claude Code to 2.1.169 or later for --safe-mode.',
+          statusCode: 'incompatible',
+          statusParams: { backend: 'claude', cliVersion },
+        };
       }
-      return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Claude Code to 2.1.169 or later for --safe-mode.' };
+      return {
+        installed: true,
+        loggedIn: false,
+        reason: 'incompatible',
+        error: 'Update Claude Code to 2.1.169 or later for --safe-mode.',
+        statusCode: 'incompatible',
+        statusParams: { backend: 'claude' },
+      };
     }
     if (status?.loggedIn === false || isCliAuthFailure(`${stdout}\n${stderr}`, CLAUDE_AUTH_FAILURE)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run claude auth login or configure credentials for Claude Code.' };

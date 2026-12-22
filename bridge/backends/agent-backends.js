@@ -3,7 +3,7 @@ import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CA
 import { AgentSession } from './agent-session.js';
 import { AgySession } from './agy-session.js';
 import { AgentSessionError } from './agent-session-error.js';
-import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
+import { createAgentProcessScope, diagnoseAgentCli, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError } from './cli-process-group.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
@@ -26,8 +26,26 @@ export function agentSupportsImages(backend) {
   return backend === 'agy' || externalBackends[backend].supportsImages;
 }
 
-function missingCli(backend) {
-  return `Install ${backend} or set ${backend.toUpperCase()}_PATH to its executable, then restart the bridge.`;
+const RATE_LIMIT_PATTERN = /\b(?:rate.?limit|too many requests|quota exceeded|insufficient_quota|usage limit|billing|\bhttp\s*429\b|\bstatus\s*429\b|\bcode\s*429\b)\b/i;
+
+function missingCli(backend, diagnosis = null) {
+  const envName = `${backend.toUpperCase()}_PATH`;
+  if (diagnosis?.configuredPath && diagnosis?.pathError) {
+    return `${envName} (${diagnosis.configuredPath}) is invalid (${diagnosis.pathError}): ${diagnosis.error}`;
+  }
+  return `Install ${backend} or set ${envName} to its executable, then restart the bridge.`;
+}
+
+function classifyBackendTurnError(err) {
+  if (err?.code === 'sessionEnded') return 'AGENT_SESSION_ENDED';
+  if (err?.code === 'notLoggedIn') return 'AGENT_NOT_LOGGED_IN';
+  if (err?.code === 'timeout') return 'AGENT_SESSION_TIMEOUT';
+  if (err?.code === 'lineLimitExceeded') return 'AGENT_STREAM_LINE_LIMIT';
+  if (err?.code === 'outputLimitExceeded') return 'AGENT_OUTPUT_LIMIT';
+  if (err?.code === 'unsupported') return 'AGENT_UNSUPPORTED';
+  if (err?.code === 'notInstalled') return 'AGENT_NOT_INSTALLED';
+  if (typeof err?.message === 'string' && RATE_LIMIT_PATTERN.test(err.message)) return 'AGENT_RATE_LIMIT';
+  return 'AGENT_REQUEST_FAILED';
 }
 
 export async function getAgentStatus(backend, { force = false } = {}) {
@@ -62,13 +80,31 @@ async function refreshExternalStatus(backend, cached, force) {
     return cached.refresh;
   }
   const adapter = externalBackends[backend];
-  const cli = findAgentCli(backend);
+  const diagnosis = diagnoseAgentCli(backend);
+  const { cli, configuredPath, pathError, error: pathErrorMessage } = diagnosis;
   const scope = createAgentProcessScope(cli, os.tmpdir(), backend);
   let statusCleanupError = null;
   const pending = (async () => {
-    const base = { backend, supportsImages: adapter.supportsImages, availableModels: [], cliPath: cli?.path };
+    const base = {
+      backend,
+      supportsImages: adapter.supportsImages,
+      availableModels: [],
+      cliPath: cli?.path ?? configuredPath ?? undefined,
+      ...(configuredPath ? { configuredPath } : {}),
+      ...(pathError ? { pathError } : {}),
+    };
     try {
-      return { ...base, ...(await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run, force })) };
+      const checked = await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run, force });
+      if (!cli && pathError && pathErrorMessage) {
+        return {
+          ...base,
+          ...checked,
+          error: pathErrorMessage,
+          statusCode: checked.reason === 'unsupported' ? 'unsupported' : pathError,
+          statusParams: { backend, cliPath: configuredPath, pathEnv: `${backend.toUpperCase()}_PATH` },
+        };
+      }
+      return { ...base, ...checked };
     } catch (err) {
       if (err?.code === 'cliCleanupFailed' || statusShuttingDown) statusCleanupError = err;
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
@@ -160,7 +196,7 @@ export class CliSession extends AgentSession {
   }
 
   async start() {
-    if (!this.cli) throw new Error(missingCli(this.backend));
+    if (!this.cli) throw new Error(missingCli(this.backend, diagnoseAgentCli(this.backend)));
     if (!this.adapter.supportsImages && (this.attachments.length || this.screenToModel)) {
       throw new Error(`${this.backend} does not support images in the browser bridge.`);
     }
@@ -239,11 +275,8 @@ export class CliSession extends AgentSession {
       let error;
       if (signal?.aborted) error = this.userAbortError(signal);
       else if (controller.signal.aborted) error = controller.signal.reason;
-      else if (err.code === 'sessionEnded') error = new AgentSessionError(err.message);
-      else if (err.code === 'notLoggedIn') error = new AgentSessionError(err.message, 'AGENT_NOT_LOGGED_IN');
-      else if (err.code === 'timeout') error = new AgentSessionError(err.message, 'AGENT_SESSION_TIMEOUT');
       else if (waitingForExit) error = new AgentSessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
-      else error = new AgentSessionError(err.message, 'AGENT_REQUEST_FAILED');
+      else error = new AgentSessionError(err.message, classifyBackendTurnError(err));
       error.usage = err.usage;
       throw error;
     } finally {

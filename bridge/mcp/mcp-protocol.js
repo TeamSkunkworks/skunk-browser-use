@@ -192,8 +192,11 @@ export function validateToolArguments(name, args) {
   if (name === 'get_run_history') {
     const next = {};
     if (args.query != null) {
-      if (typeof args.query !== 'string' || args.query.trim().length > QUERY_MAX) {
-        return { ok: false, error: 'query가 너무 깁니다.' };
+      if (typeof args.query !== 'string') {
+        return { ok: false, error: 'query는 문자열이어야 합니다.' };
+      }
+      if (args.query.trim().length > QUERY_MAX) {
+        return { ok: false, error: `query는 ${QUERY_MAX}자 이하여야 합니다.` };
       }
       next.query = args.query.trim();
     }

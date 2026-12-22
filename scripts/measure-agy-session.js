@@ -7,12 +7,15 @@ import { findAgyPath, readAgyVersion } from '../bridge/backends/agy-client.js';
 
 const MIB = 1024 * 1024;
 
+const USAGE = 'Usage: node scripts/measure-agy-session.js [--label NAME] [--settle-ms MS] [--timeout-ms MS] [--help|-h]';
+
 function parseOptions(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) return { help: true };
   const options = { label: 'run', settleMs: 4000, timeoutMs: 60000 };
   for (let i = 0; i < argv.length; i += 2) {
     const key = argv[i];
     const value = argv[i + 1];
-    if (value === undefined) throw new Error(`missing value for ${key}`);
+    if (value === undefined) throw new Error(`missing value for ${key}\n${USAGE}`);
     if (key === '--label') options.label = value;
     else if (key === '--settle-ms' || key === '--timeout-ms') {
       const ms = Number(value);
@@ -21,7 +24,7 @@ function parseOptions(argv) {
       }
       options[key === '--settle-ms' ? 'settleMs' : 'timeoutMs'] = ms;
     }
-    else throw new Error(`unknown option: ${key}`);
+    else throw new Error(`unknown option: ${key}\n${USAGE}`);
   }
   return options;
 }
@@ -163,7 +166,14 @@ async function measure(options) {
 }
 
 if (isMainModule(import.meta.url)) {
-  Promise.resolve().then(() => measure(parseOptions(process.argv.slice(2)))).catch((err) => {
+  Promise.resolve().then(() => {
+    const options = parseOptions(process.argv.slice(2));
+    if (options.help) {
+      console.log(USAGE);
+      return;
+    }
+    return measure(options);
+  }).catch((err) => {
     console.error(err.message);
     process.exitCode = 1;
   });
