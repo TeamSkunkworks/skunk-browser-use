@@ -10,6 +10,7 @@ import { diagnoseAgentCli } from '../bridge/backends/agent-process.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { supportErrorType, classifySupportError } from '../bridge/core/dev-log-support-schema.js';
 import { loadSharedToken } from '../bridge/core/auth.js';
+import { createBridge } from '../bridge/core/bridge-factory.js';
 import { parseBridgePort } from '../bridge/server.js';
 import { validateToolArguments } from '../bridge/mcp/mcp-protocol.js';
 import { postRpc } from '../bridge/mcp.js';
@@ -26,6 +27,10 @@ test('support error classification covers stream limit, output limit, unsupporte
   assert.equal(classifySupportError('CLI stream record exceeded the line limit'), 'agent_stream_line_limit');
   assert.equal(classifySupportError('HTTP 429: Too Many Requests'), 'agent_rate_limit');
   assert.equal(classifySupportError('quota exceeded for this billing period'), 'agent_rate_limit');
+  assert.equal(classifySupportError('billing limit reached'), 'agent_rate_limit');
+  assert.equal(classifySupportError('insufficient_quota'), 'agent_rate_limit');
+  assert.equal(classifySupportError('billing 페이지를 수정했습니다'), '');
+  assert.equal(supportErrorType('billing 페이지를 수정했습니다'), 'unclassified');
 });
 
 test('diagnoseAgentCli reports configuredPath and pathError for missing, non-executable, and wrapper paths', (t) => {
@@ -107,6 +112,18 @@ test('parseBridgePort validates AGY_BRIDGE_PORT strictly', () => {
   assert.throws(() => parseBridgePort('-1'), /Invalid AGY_BRIDGE_PORT/);
   assert.throws(() => parseBridgePort('70000'), /Invalid AGY_BRIDGE_PORT/);
   assert.throws(() => parseBridgePort('8765abc'), /Invalid AGY_BRIDGE_PORT/);
+});
+
+test('createBridge throws on invalid AGY_BRIDGE_PORT when port option is omitted', (t) => {
+  const prevPort = process.env.AGY_BRIDGE_PORT;
+  process.env.AGY_BRIDGE_PORT = 'not-a-port';
+  t.after(() => {
+    if (prevPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = prevPort;
+  });
+
+  assert.throws(() => createBridge({ host: '127.0.0.1' }), /Invalid AGY_BRIDGE_PORT/);
+  assert.doesNotThrow(() => createBridge({ host: '127.0.0.1', port: 0 }));
 });
 
 test('loadSharedToken explains missing parent directory clearly without creating it', (t) => {

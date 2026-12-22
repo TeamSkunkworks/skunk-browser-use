@@ -1136,3 +1136,38 @@ test('the bridge stops retrying and reviving at the reported token budget', { ti
     resetSessionFactory();
   }
 });
+
+test('CliSession classifies rate-limit errors narrowly without overriding explicit error codes', async () => {
+  const cases = [
+    { err: new Error('billing 페이지를 수정했습니다'), expected: 'AGENT_REQUEST_FAILED' },
+    { err: new Error('billing limit reached'), expected: 'AGENT_RATE_LIMIT' },
+    { err: new Error('HTTP 429: Too Many Requests'), expected: 'AGENT_RATE_LIMIT' },
+    { err: Object.assign(new Error('billing limit reached'), { code: 'notLoggedIn' }), expected: 'AGENT_NOT_LOGGED_IN' },
+  ];
+
+  for (const { err, expected } of cases) {
+    const session = new CliSession({ backend: 'codex' }, {
+      supportsImages: true,
+      createTransport() {
+        return {
+          async request() {
+            throw err;
+          },
+          async close() {},
+        };
+      },
+    }, {});
+    await session.start();
+    try {
+      await assert.rejects(
+        session.sendTurn([{ text: 'test' }], undefined, undefined, {}, {}, {}),
+        (caught) => {
+          assert.equal(caught.code, expected);
+          return true;
+        },
+      );
+    } finally {
+      await session.close();
+    }
+  }
+});

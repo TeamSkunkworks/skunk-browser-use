@@ -203,7 +203,7 @@ export function classifySupportError(text) {
   if (/\b(?:unavailable\s*\(code\s*503\)|no capacity available|our servers are experiencing high traffic)\b/i.test(line)) return 'model_error';
   if (/\b(?:agy_stream_line_limit|stream record exceeded the line limit)\b/i.test(line)) return 'agent_stream_line_limit';
   if (/\b(?:turn text exceeded the output limit|output exceeded the status limit)\b/i.test(line)) return 'agent_output_limit';
-  if (/\b(?:rate.?limit|too many requests|quota exceeded|insufficient_quota|usage limit|billing|\bhttp\s*429\b|\bstatus\s*429\b|\bcode\s*429\b)\b/i.test(line)) return 'agent_rate_limit';
+  if (/\b(?:rate.?limit|too many requests|quota exceeded|insufficient_quota|usage limit|billing\s*(?:limit|hard\s*limit|quota|exceeded|disabled|error|account)|(?:http|status|code)\s*[:=]?\s*429)\b/i.test(line)) return 'agent_rate_limit';
   if (/\b(?:does not confirm an empty effective tool list|bridge requires grok\b|unsupportedWrapper)\b/i.test(line)) return 'agent_unsupported';
   return '';
 }

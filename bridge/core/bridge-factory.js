@@ -31,7 +31,21 @@ function isLoopbackHost(host) {
   return host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === 'localhost';
 }
 
-export function createBridge({ host: defaultHost, port: defaultPort }) {
+export function parseBridgePort(raw = process.env.AGY_BRIDGE_PORT) {
+  if (raw == null || String(raw).trim() === '') return 8765;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new Error(`Invalid AGY_BRIDGE_PORT "${text}". Expected an integer between 0 and 65535.`);
+  }
+  const port = Number(text);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid AGY_BRIDGE_PORT "${text}". Expected an integer between 0 and 65535.`);
+  }
+  return port;
+}
+
+export function createBridge({ host: defaultHost = process.env.AGY_BRIDGE_HOST || '127.0.0.1', port } = {}) {
+  const defaultPort = port === undefined ? parseBridgePort(process.env.AGY_BRIDGE_PORT) : port;
   let server;
   let shuttingDown = false;
   let shutdownFailed = false;

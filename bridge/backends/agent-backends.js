@@ -26,7 +26,7 @@ export function agentSupportsImages(backend) {
   return backend === 'agy' || externalBackends[backend].supportsImages;
 }
 
-const RATE_LIMIT_PATTERN = /\b(?:rate.?limit|too many requests|quota exceeded|insufficient_quota|usage limit|billing|\bhttp\s*429\b|\bstatus\s*429\b|\bcode\s*429\b)\b/i;
+const RATE_LIMIT_PATTERN = /\b(?:rate.?limit|too many requests|quota exceeded|insufficient_quota|usage limit|billing\s*(?:limit|hard\s*limit|quota|exceeded|disabled|error|account)|(?:http|status|code)\s*[:=]?\s*429)\b/i;
 
 function missingCli(backend, diagnosis = null) {
   const envName = `${backend.toUpperCase()}_PATH`;
@@ -44,6 +44,7 @@ function classifyBackendTurnError(err) {
   if (err?.code === 'outputLimitExceeded') return 'AGENT_OUTPUT_LIMIT';
   if (err?.code === 'unsupported') return 'AGENT_UNSUPPORTED';
   if (err?.code === 'notInstalled') return 'AGENT_NOT_INSTALLED';
+  if (err?.code === 'rateLimit') return 'AGENT_RATE_LIMIT';
   if (typeof err?.message === 'string' && RATE_LIMIT_PATTERN.test(err.message)) return 'AGENT_RATE_LIMIT';
   return 'AGENT_REQUEST_FAILED';
 }

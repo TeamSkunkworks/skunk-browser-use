@@ -1,4 +1,4 @@
-import { createBridge } from './core/bridge-factory.js';
+import { createBridge, parseBridgePort } from './core/bridge-factory.js';
 import { isMainModule } from './core/main-module.js';
 
 export {
@@ -40,23 +40,12 @@ export {
   standbySessions,
   summarizeTurnMetrics,
 } from './core/session-registry.js';
-export { WS_MAX_PAYLOAD_BYTES } from './core/bridge-factory.js';
+export { parseBridgePort, WS_MAX_PAYLOAD_BYTES } from './core/bridge-factory.js';
 
-export function parseBridgePort(raw = process.env.AGY_BRIDGE_PORT) {
-  if (raw == null || String(raw).trim() === '') return 8765;
-  const text = String(raw).trim();
-  if (!/^\d+$/.test(text)) {
-    throw new Error(`Invalid AGY_BRIDGE_PORT "${text}". Expected an integer between 0 and 65535.`);
-  }
-  const port = Number(text);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`Invalid AGY_BRIDGE_PORT "${text}". Expected an integer between 0 and 65535.`);
-  }
-  return port;
-}
-
+const defaultHost = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
 const isEntrypoint = isMainModule(import.meta.url);
-let configuredPort = 8765;
+let configuredPort;
+let configuredPortError = null;
 try {
   configuredPort = parseBridgePort(process.env.AGY_BRIDGE_PORT);
 } catch (err) {
@@ -64,12 +53,22 @@ try {
     console.error(`[Bridge Error] ${err.message}`);
     process.exit(1);
   }
+  configuredPortError = err;
 }
 
-export const { startBridge, shutdownBridge, installBridgeShutdown, wss } = createBridge({
-  host: process.env.AGY_BRIDGE_HOST || '127.0.0.1',
-  port: configuredPort,
+const bridge = createBridge({
+  host: defaultHost,
+  port: configuredPortError ? null : configuredPort,
 });
+
+export function startBridge(port = configuredPort, host = defaultHost) {
+  if (port === undefined && configuredPortError) {
+    return Promise.reject(configuredPortError);
+  }
+  return bridge.startBridge(port, host);
+}
+
+export const { shutdownBridge, installBridgeShutdown, wss } = bridge;
 
 installBridgeShutdown();
 
