@@ -736,3 +736,71 @@ test('ws-connection localizes claude, codex, and grok check_status errors and pr
 
   ws.emit('close');
 });
+
+test('ws-connection prefers AgentSessionError errorKey over SESSION_ERROR_KEYS fallback', async (t) => {
+  class StubSession {
+    constructor({ onTurn }) {
+      this.onTurn = onTurn;
+      this.dead = false;
+      this.transportIdentity = {};
+      this.modelSettings = { model: '', effort: undefined };
+    }
+    isLive() {
+      return !this.dead;
+    }
+    async start() {}
+    async ask() {
+      return this.onTurn();
+    }
+    async close() {
+      this.dead = true;
+    }
+  }
+
+  t.after(() => resetSessionFactory());
+
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = new MockSocket();
+  handleConnection(ws);
+
+  const sendQuery = (payload) => {
+    ws.emitMessage({
+      type: 'query_action',
+      scope: 'full',
+      backend: 'agy',
+      ...payload,
+    });
+    return ws.waitFor((m) => m.type === 'action_result' && m.id === payload.id);
+  };
+
+  setSessionFactory(() => new StubSession({
+    onTurn: () => {
+      throw new AgentSessionError('active tools remain', 'AGENT_UNSUPPORTED', {
+        errorKey: 'bridge.status.grok.toolsNotEmpty',
+        errorParams: { count: 2 },
+      });
+    },
+  }));
+  const koSpecific = await sendQuery({ id: 'errkey-ko', runId: 'run-errkey-ko', locale: 'ko' });
+  assert.equal(koSpecific.success, false);
+  assert.equal(koSpecific.error, tForLocale('ko', 'bridge.status.grok.toolsNotEmpty', { count: 2 }));
+
+  const enSpecific = await sendQuery({ id: 'errkey-en', runId: 'run-errkey-en', locale: 'en' });
+  assert.equal(enSpecific.success, false);
+  assert.equal(enSpecific.error, tForLocale('en', 'bridge.status.grok.toolsNotEmpty', { count: 2 }));
+
+  setSessionFactory(() => new StubSession({
+    onTurn: () => {
+      throw new AgentSessionError('unsupported CLI', 'AGENT_UNSUPPORTED');
+    },
+  }));
+  const koFallback = await sendQuery({ id: 'fallback-ko', runId: 'run-fallback-ko', locale: 'ko' });
+  assert.equal(koFallback.success, false);
+  assert.equal(koFallback.error, tForLocale('ko', 'bridge.session.unsupported'));
+
+  ws.emit('close');
+});

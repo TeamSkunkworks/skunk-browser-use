@@ -371,6 +371,9 @@ export const messages = {
     'bridge.status.grok.unsupported': '브리지는 {version}, 첫 프롬프트 전 빈 모델 도구 목록, 모든 도구 이벤트 이후 턴 완료 알림 보장을 요구합니다. README.md의 "Grok 지원 조건"을 참고하세요. 조건을 충족할 수 없으면 다른 공급자를 선택하세요.',
     'bridge.status.grok.notLoggedIn': 'grok login으로 로그인하거나 브리지에 XAI_API_KEY를 설정하세요.',
     'bridge.status.grok.emptyToolsRequired': 'Grok이 빈 유효 도구 목록을 확인하지 못했습니다. README.md의 "Grok 지원 조건"을 참고하세요.',
+    'bridge.status.grok.toolsUnreported': 'Grok이 세션의 유효 도구 목록을 보고하지 않았습니다. README.md의 "Grok 지원 조건"을 참고하세요.',
+    'bridge.status.grok.toolsNotEmpty': 'Grok이 도구를 비활성화하지 못했습니다 (활성 도구 {count}개). README.md의 "Grok 지원 조건"을 참고하세요.',
+    'bridge.status.grok.unsupportedFlag': '설치된 Grok CLI가 브리지가 사용하는 실행 옵션을 지원하지 않습니다. README.md의 "Grok 지원 조건"을 참고하세요.',
 
     'mcp.error.allowedHosts.notArray': 'allowedHosts는 호스트 이름 배열이어야 합니다.',
     'mcp.error.allowedHosts.exactOnly': 'allowedHosts에는 정확한 호스트 이름만 사용할 수 있습니다.',
@@ -874,6 +877,9 @@ export const messages = {
     'bridge.status.grok.unsupported': 'The bridge requires {version}, an empty model tool registry before the first prompt, and a turn-completion notification guaranteed to follow all tool events. See “Grok 지원 조건” in README.md. Select another provider if these conditions cannot be met.',
     'bridge.status.grok.notLoggedIn': 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.',
     'bridge.status.grok.emptyToolsRequired': 'Grok did not confirm an empty effective tool list. See “Grok 지원 조건” in README.md.',
+    'bridge.status.grok.toolsUnreported': 'Grok did not report an effective tool list for the session. See “Grok 지원 조건” in README.md.',
+    'bridge.status.grok.toolsNotEmpty': 'Grok did not disable all tools ({count} active). See “Grok 지원 조건” in README.md.',
+    'bridge.status.grok.unsupportedFlag': 'The installed Grok CLI does not support a launch flag required by the bridge. See “Grok 지원 조건” in README.md.',
 
     'mcp.error.allowedHosts.notArray': 'allowedHosts must be an array of hostnames.',
     'mcp.error.allowedHosts.exactOnly': 'allowedHosts only accepts exact hostnames.',

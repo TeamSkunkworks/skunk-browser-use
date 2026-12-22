@@ -6,11 +6,16 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { WebSocket } from 'ws';
 import { CliSession } from '../bridge/backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { AgentSessionError } from '../bridge/backends/agent-session-error.js';
 import { spawnCliProcess, stopCliGroup } from '../bridge/backends/cli-process-group.js';
 import { REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from '../bridge/backends/cli-output-limits.js';
 import { createGrokBackend, grokBackend } from '../bridge/backends/grok-backend.js';
+import { resetSessionFactory, setSessionFactory } from '../bridge/core/session-registry.js';
+import { createWsConnectionHandler } from '../bridge/core/ws-connection.js';
+import { tForLocale } from '../extension/shared/i18n.js';
 
 const SESSION = 'grok-session-1';
 const withRpc = (message) => ({ jsonrpc: '2.0', ...message });
@@ -314,19 +319,146 @@ test('Default Grok waits for the matching completion and end_turn in either orde
 });
 
 test('Default Grok requires an empty registry from its own session', { timeout: 5000 }, async (t) => {
-  for (const availableCommandTools of [undefined, ['run_terminal_command']]) {
+  for (const [availableCommandTools, expectedKey, expectedParams] of [
+    [undefined, 'bridge.status.grok.toolsUnreported', undefined],
+    [['run_terminal_command'], 'bridge.status.grok.toolsNotEmpty', { count: 1 }],
+  ]) {
     const { cli } = await fixture(t, { availableCommandTools, foreignCommandTools: [] });
     const status = await grokBackend.checkStatus({ cli });
     assert.equal(status.installed, true);
     assert.equal(status.loggedIn, false);
     assert.equal(status.reason, 'unsupported');
+    assert.equal(status.errorKey, expectedKey);
+    assert.deepEqual(status.errorParams, expectedParams);
     assert.match(status.error, /empty effective tool list/);
   }
 });
 
+test('Default Grok accepts version 1.0.104 (c886b8920efa) [stable]', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, {
+    version: 'grok 1.0.104 (c886b8920efa) [stable]',
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      emit(chunk('{"action":"done","message":"ok"}'), grokComplete(frame), {
+        id: frame.id,
+        result: {
+          stopReason: 'end_turn',
+          _meta: {
+            usage: { inputTokens: 100, outputTokens: 10, reasoningTokens: 4, cachedReadTokens: 20, totalTokens: 110 },
+          },
+        },
+      });
+    },
+  });
+  const status = await grokBackend.checkStatus({ cli });
+  assert.deepEqual(status, {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+    defaultModel: 'grok-build',
+  });
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  assert.deepEqual(await transport.request('page text'), {
+    text: '{"action":"done","message":"ok"}',
+    usage: { inputTokens: 100, outputTokens: 10, thinkingTokens: 4, cacheReadTokens: 20, totalTokens: 110 },
+  });
+  assert.equal(launches.length, 2);
+});
+
+test('Default Grok classifies unsupported CLI flags during startup', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, {
+    version: 'grok 1.0.104 (c886b8920efa) [stable]',
+    onPrompt() {},
+  });
+  const originalSpawn = cli.spawn;
+  let acpLaunches = 0;
+  cli.spawn = (args, options) => {
+    if (args[0] === '--version') return originalSpawn(args, options);
+    acpLaunches += 1;
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => true;
+    queueMicrotask(() => {
+      proc.stderr.end("error: unexpected argument '--agent-profile' found\n");
+      proc.stdout.end();
+      proc.emit('close', 2);
+    });
+    return proc;
+  };
+  const status = await grokBackend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
+  assert.equal(status.errorKey, 'bridge.status.grok.unsupportedFlag');
+  assert.match(status.error, /unexpected argument/);
+  assert.equal(acpLaunches, 1);
+});
+
+test('Default Grok preserves unsupportedFlag when stdin EPIPE arrives before close', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, {
+    version: 'grok 1.0.104 (c886b8920efa) [stable]',
+    onPrompt() {},
+  });
+  const originalSpawn = cli.spawn;
+  cli.spawn = (args, options) => {
+    if (args[0] === '--version') return originalSpawn(args, options);
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => true;
+    proc.stdin.on('data', () => {
+      const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+      proc.stdin.emit('error', epipe);
+      proc.stderr.end("error: unexpected argument '--agent-profile' found\n");
+      proc.stdout.end();
+      setImmediate(() => proc.emit('close', 2));
+    });
+    return proc;
+  };
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  await assert.rejects(transport.start(), (err) => {
+    assert.equal(err.code, 'unsupported');
+    assert.equal(err.errorKey, 'bridge.status.grok.unsupportedFlag');
+    assert.match(err.message, /unexpected argument/);
+    return true;
+  });
+});
+
+test('Grok times out and closes when stdin errors without process exit', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, { onPrompt() {} });
+  let killed = false;
+  cli.spawn = () => {
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => {
+      killed = true;
+      queueMicrotask(() => proc.emit('close', null, 'SIGKILL'));
+      return true;
+    };
+    proc.stdin.on('data', () => {
+      proc.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    });
+    return proc;
+  };
+  const transport = verifiedBackend.createTransport({ cli, closeTimeoutMs: 50 });
+  await assert.rejects(transport.start(), {
+    code: 'sessionEnded',
+    message: 'Grok stdin closed: write EPIPE',
+  });
+  await transport.close();
+  assert.equal(killed, true);
+});
+
 test('Default Grok never opens ACP for an unverified version or failed version command', { timeout: 5000 }, async (t) => {
   for (const options of [
-    { version: 'grok 1.0.104 (c886b8920efa) [stable]' },
+    { version: 'grok 1.0.105 (unknown) [stable]' },
     { version: 'grok 1.0.45 (unknown) [stable]' },
     { version: 'grok 1.0.45-rc.1 (c33bff361a6f)' },
     { versionExitCode: 1 },
@@ -335,6 +467,7 @@ test('Default Grok never opens ACP for an unverified version or failed version c
     const status = await grokBackend.checkStatus({ cli });
     assert.equal(status.reason, 'unsupported');
     assert.match(status.error, /1\.0\.45 \(c33bff361a6f\)/);
+    assert.match(status.error, /1\.0\.104 \(c886b8920efa\)/);
     const transport = grokBackend.createTransport({ cli });
     await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
     await transport.close();
@@ -911,4 +1044,124 @@ test('Grok fails an in-flight prompt when the process exits with open pipes and 
   const next = verifiedBackend.createTransport({ cli: healthyCli });
   t.after(() => next.close());
   assert.deepEqual(await next.request('retry'), { text: 'recovered' });
+});
+
+test('Grok turn failures preserve distinct errorKey and errorParams through CliSession and ws-connection', { timeout: 5000 }, async (t) => {
+  t.after(() => resetSessionFactory());
+
+  const makeMockSocket = () => {
+    const ws = new EventEmitter();
+    ws.readyState = WebSocket.OPEN;
+    const sent = [];
+    const waiters = [];
+    ws.send = (raw) => {
+      const msg = JSON.parse(raw);
+      sent.push(msg);
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        if (waiters[i].predicate(msg)) {
+          const [waiter] = waiters.splice(i, 1);
+          waiter.resolve(msg);
+        }
+      }
+    };
+    ws.emitMessage = (msg) => ws.emit('message', Buffer.from(JSON.stringify(msg)));
+    ws.waitFor = (predicate) => {
+      const existing = sent.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve) => waiters.push({ predicate, resolve }));
+    };
+    return ws;
+  };
+
+  const makeUnsupportedFlagCli = async (t) => {
+    const { cli } = await fixture(t, { version: 'grok 1.0.104 (c886b8920efa) [stable]', onPrompt() {} });
+    const originalSpawn = cli.spawn;
+    cli.spawn = (args, options) => {
+      if (args[0] === '--version') return originalSpawn(args, options);
+      const proc = new EventEmitter();
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => true;
+      queueMicrotask(() => {
+        proc.stderr.end("error: unexpected argument '--agent-profile' found\n");
+        proc.stdout.end();
+        proc.emit('close', 2);
+      });
+      return proc;
+    };
+    return cli;
+  };
+
+  const cases = [
+    {
+      name: 'toolsUnreported',
+      makeCli: async (t) => (await fixture(t, { availableCommandTools: undefined, foreignCommandTools: [] })).cli,
+      expectedKey: 'bridge.status.grok.toolsUnreported',
+      expectedParams: undefined,
+    },
+    {
+      name: 'toolsNotEmpty',
+      makeCli: async (t) => (await fixture(t, { availableCommandTools: ['run_terminal_command'], foreignCommandTools: [] })).cli,
+      expectedKey: 'bridge.status.grok.toolsNotEmpty',
+      expectedParams: { count: 1 },
+    },
+    {
+      name: 'unsupportedFlag',
+      makeCli: makeUnsupportedFlagCli,
+      expectedKey: 'bridge.status.grok.unsupportedFlag',
+      expectedParams: undefined,
+    },
+  ];
+
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = makeMockSocket();
+  handleConnection(ws);
+
+  const page = { url: 'https://example.test/', snapshotText: 'Page', history: [], step: 1 };
+
+  for (const item of cases) {
+    await t.test(item.name, async (t) => {
+      const cli = await item.makeCli(t);
+      const session = new CliSession({ backend: 'grok', scope: 'full', goal: 'test' }, grokBackend, cli);
+      await session.start();
+      t.after(() => session.close());
+
+      await assert.rejects(
+        session.ask(page),
+        (err) => {
+          assert.ok(err instanceof AgentSessionError);
+          assert.equal(err.code, 'AGENT_UNSUPPORTED');
+          assert.equal(err.errorKey, item.expectedKey);
+          assert.deepEqual(err.errorParams, item.expectedParams);
+          return true;
+        },
+      );
+
+      for (const locale of ['ko', 'en']) {
+        setSessionFactory((options) => new CliSession(options, grokBackend, cli));
+        const id = `grok-${item.name}-${locale}`;
+        ws.emitMessage({
+          type: 'query_action',
+          id,
+          runId: `run-${id}`,
+          backend: 'grok',
+          scope: 'full',
+          locale,
+          goal: 'test',
+          ...page,
+        });
+        const result = await ws.waitFor((m) => m.type === 'action_result' && m.id === id);
+        assert.equal(result.success, false);
+        assert.equal(result.error, tForLocale(locale, item.expectedKey, item.expectedParams));
+        assert.notEqual(result.error, tForLocale(locale, 'bridge.session.unsupported'));
+      }
+    });
+  }
+
+  ws.emit('close');
 });
