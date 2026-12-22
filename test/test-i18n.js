@@ -324,6 +324,74 @@ test('ws-connection tracks locale per client and translates bridge error message
   koWs.emit('close');
 });
 
+test('ws-connection preserves queued request locale after set_locale changes', async () => {
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = new MockSocket();
+  handleConnection(ws);
+
+  const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  ws.emitMessage({
+    type: 'query_action',
+    id: 'queued-en',
+    runId: 'run-queued-en',
+    locale: 'en',
+    scope: 'full',
+    backend: 'agy',
+    screenToModel: false,
+    screenshot: { mimeType: 'image/png', data: tinyPng },
+  });
+  ws.emitMessage({ type: 'set_locale', locale: 'ko' });
+  ws.emitMessage({
+    type: 'query_action',
+    id: 'queued-ko',
+    runId: 'run-queued-ko',
+    scope: 'full',
+    backend: 'agy',
+    screenToModel: false,
+    screenshot: { mimeType: 'image/png', data: tinyPng },
+  });
+
+  const enResult = await ws.waitFor((m) => m.type === 'action_result' && m.id === 'queued-en');
+  const koResult = await ws.waitFor((m) => m.type === 'action_result' && m.id === 'queued-ko');
+  assert.equal(enResult.success, false);
+  assert.equal(enResult.error, tForLocale('en', 'bridge.screen.disabled'));
+  assert.equal(koResult.success, false);
+  assert.equal(koResult.error, tForLocale('ko', 'bridge.screen.disabled'));
+
+  ws.emit('close');
+});
+
+test('ws-connection translates mcpGoal allowedHosts validation errors in request locale', async () => {
+  setLocale('ko');
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = new MockSocket();
+  handleConnection(ws);
+
+  ws.emitMessage({
+    type: 'query_action',
+    id: 'mcp-en-hosts',
+    runId: 'run-mcp-en-hosts',
+    locale: 'en',
+    mcpGoal: true,
+    allowedHosts: 'example.com',
+    backend: 'agy',
+  });
+
+  const result = await ws.waitFor((m) => m.type === 'action_result' && m.id === 'mcp-en-hosts');
+  assert.equal(result.success, false);
+  assert.equal(result.error, tForLocale('en', 'mcp.error.allowedHosts.notArray'));
+
+  ws.emit('close');
+});
+
 test('BridgeClient sends set_locale on connect, sendLocale, and includes locale in requests', async () => {
   const originalWebSocket = globalThis.WebSocket;
   const sent = [];

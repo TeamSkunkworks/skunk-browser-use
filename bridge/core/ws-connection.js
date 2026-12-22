@@ -89,15 +89,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     clientLocales.set(ws, normalizeLocale(locale));
   }
 
-  function translateFor(ws, key, params) {
-    return tForLocale(clientLocale(ws), key, params);
-  }
-
-  function inClientLocale(ws, fn) {
-    return withLocale(clientLocale(ws), fn);
-  }
-
-  function goalRestriction(ws, msg) {
+  function goalRestriction(ws, msg, locale) {
     let runs = mcpGoalRuns.get(ws);
     const runId = typeof msg.runId === 'string' ? msg.runId : '';
     if (!runId.trim() && (msg.type === 'query_action' || msg.type === 'local_action')
@@ -108,7 +100,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     if (msg.type === 'query_action' && msg.mcpGoal === true && !restriction) {
       let error = '';
       let allowedHosts = [];
-      try { allowedHosts = normalizeMcpAllowedHosts(msg.allowedHosts); } catch (err) { error = err.message; }
+      try { allowedHosts = withLocale(locale, () => normalizeMcpAllowedHosts(msg.allowedHosts)); } catch (err) { error = err.message; }
       restriction = { allowedHosts, error };
       if (!runs) { runs = new Map(); mcpGoalRuns.set(ws, runs); }
       runs.set(runId, restriction);
@@ -215,8 +207,9 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
         return;
       }
 
+      const requestLocale = typeof msg.locale === 'string' ? normalizeLocale(msg.locale) : clientLocale(ws);
       if (typeof msg.locale === 'string') {
-        setClientLocale(ws, msg.locale);
+        setClientLocale(ws, requestLocale);
       }
 
       let queryAbortCtrl = null;
@@ -258,7 +251,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
         }
       }
 
-      const restriction = goalRestriction(ws, msg);
+      const restriction = goalRestriction(ws, msg, requestLocale);
       if (msg.type === 'query_action' && (msg.mcp === true || restriction)) {
         msg.scope = incomingQueryScope(msg.scope, true);
         msg.screenToModel = false;
@@ -498,38 +491,38 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             if (restriction && (msg.screenshot || (Array.isArray(msg.attachments) && msg.attachments.length))) {
               throw new Error('Files and screenshots are forbidden for MCP goals');
             }
-            const attachments = inClientLocale(ws, () => normalizeUserImages(msg.attachments));
+            const attachments = withLocale(requestLocale, () => normalizeUserImages(msg.attachments));
             if (!attachments.ok) {
               throw new Error(attachments.error);
             }
             if (attachments.images.length > 0
               && (typeof msg.runId !== 'string' || !msg.runId.trim() || !clientRuns.get(ws)?.has(msg.runId))) {
-              throw new Error(translateFor(ws, 'bridge.attachments.cannotLinkRun'));
+              throw new Error(tForLocale(requestLocale, 'bridge.attachments.cannotLinkRun'));
             }
             rememberRunImages(ws, msg.runId, attachments.images);
             const images = runImagesFor(ws, msg.runId);
             if (!hasPreviousAnswer
               && (msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
-              throw Object.assign(new Error(translateFor(ws, 'bridge.attachments.missing')), {
+              throw Object.assign(new Error(tForLocale(requestLocale, 'bridge.attachments.missing')), {
                 attachmentsMissing: true,
               });
             }
             queueMs = Date.now() - receivedAt;
             const scope = normalizeExecScope(msg.scope);
             if (!imageAttachmentsAllowed(scope) && images.length > 0) {
-              throw new Error(inClientLocale(ws, imageAttachmentScopeMessage));
+              throw new Error(withLocale(requestLocale, imageAttachmentScopeMessage));
             }
-            const screenshot = inClientLocale(ws, () => normalizeUserImages(msg.screenshot ? [msg.screenshot] : []));
+            const screenshot = withLocale(requestLocale, () => normalizeUserImages(msg.screenshot ? [msg.screenshot] : []));
             if (!screenshot.ok) {
               throw new Error(screenshot.error);
             }
             if (!agentSupportsImages(msg.backend) && (attachments.images.length > 0 || msg.screenToModel || screenshot.images.length > 0)) {
-              throw new Error(translateFor(ws, 'bridge.screen.backendUnsupported', { backend: msg.backend }));
+              throw new Error(tForLocale(requestLocale, 'bridge.screen.backendUnsupported', { backend: msg.backend }));
             }
             if (screenshot.images.length > 0) {
-              if (msg.screenToModel !== true) throw new Error(translateFor(ws, 'bridge.screen.disabled'));
-              if (!imageAttachmentsAllowed(scope)) throw new Error(inClientLocale(ws, imageAttachmentScopeMessage));
-              if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error(translateFor(ws, 'bridge.session.screenTooLarge'));
+              if (msg.screenToModel !== true) throw new Error(tForLocale(requestLocale, 'bridge.screen.disabled'));
+              if (!imageAttachmentsAllowed(scope)) throw new Error(withLocale(requestLocale, imageAttachmentScopeMessage));
+              if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error(tForLocale(requestLocale, 'bridge.session.screenTooLarge'));
             }
             const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
             console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
@@ -608,20 +601,20 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
             let error;
             if (waitingForExit) {
-              error = translateFor(ws, 'bridge.session.previousProcessPending');
+              error = tForLocale(requestLocale, 'bridge.session.previousProcessPending');
             } else if (paused) {
-              error = translateFor(ws, 'bridge.session.paused');
+              error = tForLocale(requestLocale, 'bridge.session.paused');
             } else if (aborted) {
-              error = translateFor(ws, abortReason === LIMIT_OUTCOME.TIME ? 'bridge.session.timeLimitExceeded' : 'bridge.session.aborted');
+              error = tForLocale(requestLocale, abortReason === LIMIT_OUTCOME.TIME ? 'bridge.session.timeLimitExceeded' : 'bridge.session.aborted');
             } else if (authFailed) {
-              error = translateFor(ws, 'bridge.session.authFailed');
+              error = tForLocale(requestLocale, 'bridge.session.authFailed');
             } else if (err?.budgetExhausted) {
-              error = translateFor(ws, 'bridge.session.budgetExhausted');
+              error = tForLocale(requestLocale, 'bridge.session.budgetExhausted');
             } else if (err instanceof AgentSessionError) {
               const key = SESSION_ERROR_KEYS.get(err.code);
-              error = translateFor(ws, key ?? 'bridge.session.requestFailed');
+              error = tForLocale(requestLocale, key ?? 'bridge.session.requestFailed');
             } else {
-              error = err?.message || translateFor(ws, 'bridge.session.actionFailed');
+              error = err?.message || tForLocale(requestLocale, 'bridge.session.actionFailed');
             }
             const usage = err?.usage || null;
             const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
