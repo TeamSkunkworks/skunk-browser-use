@@ -13,6 +13,9 @@ import { messages as moduleMessages } from '../extension/locales/modules.js';
 import { EventEmitter } from 'node:events';
 import { getLocale, normalizeLocale, normalizeLocalePreference, resolveLocale, setLocale, t, tForLocale, withLocale } from '../extension/shared/i18n.js';
 import { createWsConnectionHandler } from '../bridge/core/ws-connection.js';
+import { resetSessionFactory, setSessionFactory } from '../bridge/core/session-registry.js';
+import { AgentSession } from '../bridge/backends/agent-session.js';
+import { AgentSessionError } from '../bridge/backends/agent-session-error.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 import { describeTokenSuffix, formatDuration } from '../extension/agent/run-metrics.js';
@@ -563,4 +566,100 @@ test('BridgeClient sends set_locale on connect, sendLocale, and includes locale 
   } finally {
     globalThis.WebSocket = originalWebSocket;
   }
+});
+
+test('ws-connection preserves original error message when budgetExhausted is added after an attempt error', async (t) => {
+  class StubSession extends AgentSession {
+    constructor(options) {
+      super(options);
+      this.onTurn = options.onTurn;
+    }
+    async start() {}
+    async turn() {
+      return this.onTurn();
+    }
+    async close() {
+      this.dead = true;
+    }
+  }
+
+  t.after(() => resetSessionFactory());
+
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = new MockSocket();
+  handleConnection(ws);
+
+  const sendQuery = (payload) => {
+    ws.emitMessage({
+      type: 'query_action',
+      scope: 'full',
+      backend: 'agy',
+      locale: 'en',
+      ...payload,
+    });
+    return ws.waitFor((m) => m.type === 'action_result' && m.id === payload.id);
+  };
+
+  setSessionFactory((options) => new StubSession({
+    ...options,
+    onTurn: () => {
+      throw Object.assign(new AgentSessionError('rate limit hit', 'AGENT_RATE_LIMIT'), {
+        usage: { totalTokens: 10 },
+      });
+    },
+  }));
+  const rateLimitResult = await sendQuery({
+    id: 'budget-with-agent-error',
+    runId: 'run-budget-1',
+    remainingTokenBudget: 10,
+  });
+  assert.equal(rateLimitResult.success, false);
+  assert.equal(rateLimitResult.budgetExhausted, true);
+  assert.equal(rateLimitResult.error, tForLocale('en', 'bridge.session.rateLimit'));
+
+  setSessionFactory((options) => new StubSession({
+    ...options,
+    onTurn: () => {
+      throw Object.assign(new Error('JSON parse failed'), {
+        usage: { totalTokens: 10 },
+      });
+    },
+  }));
+  const plainErrorResult = await sendQuery({
+    id: 'budget-with-plain-error',
+    runId: 'run-budget-2',
+    remainingTokenBudget: 10,
+  });
+  assert.equal(plainErrorResult.success, false);
+  assert.equal(plainErrorResult.budgetExhausted, true);
+  assert.equal(plainErrorResult.error, 'JSON parse failed');
+
+  setSessionFactory((options) => new StubSession({
+    ...options,
+    onTurn: () => assert.fail('turn should not run when remaining budget is already exhausted'),
+  }));
+  const enBudgetOnly = await sendQuery({
+    id: 'budget-only-en',
+    runId: 'run-budget-3',
+    remainingTokenBudget: 0,
+  });
+  assert.equal(enBudgetOnly.success, false);
+  assert.equal(enBudgetOnly.budgetExhausted, true);
+  assert.equal(enBudgetOnly.error, tForLocale('en', 'bridge.session.budgetExhausted'));
+
+  const koBudgetOnly = await sendQuery({
+    id: 'budget-only-ko',
+    runId: 'run-budget-4',
+    locale: 'ko',
+    remainingTokenBudget: 0,
+  });
+  assert.equal(koBudgetOnly.success, false);
+  assert.equal(koBudgetOnly.budgetExhausted, true);
+  assert.equal(koBudgetOnly.error, tForLocale('ko', 'bridge.session.budgetExhausted'));
+
+  ws.emit('close');
 });

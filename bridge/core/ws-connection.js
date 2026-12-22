@@ -631,11 +631,11 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
               error = tForLocale(requestLocale, abortReason === LIMIT_OUTCOME.TIME ? 'bridge.session.timeLimitExceeded' : 'bridge.session.aborted');
             } else if (authFailed) {
               error = tForLocale(requestLocale, 'bridge.session.authFailed');
-            } else if (err?.budgetExhausted) {
-              error = tForLocale(requestLocale, 'bridge.session.budgetExhausted');
             } else if (err instanceof AgentSessionError) {
               const key = SESSION_ERROR_KEYS.get(err.code);
               error = tForLocale(requestLocale, key ?? 'bridge.session.requestFailed');
+            } else if (err?.code === 'AGENT_BUDGET_EXHAUSTED' || (err?.budgetExhausted && !err?.message)) {
+              error = tForLocale(requestLocale, 'bridge.session.budgetExhausted');
             } else {
               error = err?.message || tForLocale(requestLocale, 'bridge.session.actionFailed');
             }
