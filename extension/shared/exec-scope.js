@@ -37,8 +37,6 @@ export function normalizeExecScope(value) {
   return EXEC_SCOPES.includes(value) ? value : DEFAULT_EXEC_SCOPE;
 }
 
-export const IMAGE_ATTACHMENT_SCOPE_MESSAGE = t('scope.imageAttachmentDisallowed');
-
 export function imageAttachmentScopeMessage() {
   return t('scope.imageAttachmentDisallowed');
 }
