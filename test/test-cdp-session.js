@@ -1573,15 +1573,26 @@ test('snapshotWithMatches resolves custom-role nodes with bounded concurrency, p
   }));
   let inFlight = 0;
   let maxInFlight = 0;
+  let started = 0;
+  const pending = new Map();
   let callFunctionArgs = null;
   const releasedGroups = [];
 
   controller.sendCommand = async (_target, method, params) => {
     if (method === 'DOM.resolveNode') {
       inFlight += 1;
+      started += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      const delay = (matches.length - params.backendNodeId) * 4;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await new Promise((resolve) => {
+        pending.set(params.backendNodeId, resolve);
+        if (pending.size === MAX_FRAME_CONCURRENCY || started === matches.length) {
+          const batch = [...pending.entries()].reverse();
+          pending.clear();
+          queueMicrotask(() => {
+            for (const [, release] of batch) release();
+          });
+        }
+      });
       inFlight -= 1;
       if (params.backendNodeId === 3) return { object: {} };
       if (params.backendNodeId === 7) throw new Error('No node with given id found');
@@ -1602,8 +1613,7 @@ test('snapshotWithMatches resolves custom-role nodes with bounded concurrency, p
   };
 
   const result = await controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, matches);
-  assert.ok(maxInFlight > 1, `expected parallel DOM.resolveNode calls, got maxInFlight=${maxInFlight}`);
-  assert.ok(maxInFlight <= MAX_FRAME_CONCURRENCY, `maxInFlight=${maxInFlight} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.equal(maxInFlight, MAX_FRAME_CONCURRENCY);
   assert.equal(result.customRoleIncomplete, true);
   assert.equal(releasedGroups.length, 1);
 
@@ -1631,7 +1641,7 @@ test('snapshotWithMatches propagates dialog and context-lost errors while releas
     const releasedGroups = [];
     controller.sendCommand = async (_target, method, params) => {
       if (method === 'DOM.resolveNode') {
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await Promise.resolve();
         if (params.backendNodeId === 2) throw makeError();
         return { object: { objectId: `obj-${params.backendNodeId}` } };
       }
@@ -1652,15 +1662,18 @@ test('snapshotWithMatches propagates dialog and context-lost errors while releas
 
 test('captureSnapshot fingerprints external child frames concurrently and produces deterministic cache fingerprints regardless of completion order', async () => {
   const childCount = MAX_FRAME_CONCURRENCY + 2;
-  const runWithDelays = async (delayForIndex) => {
+  const runWithOrder = async (reverse) => {
     const controller = new CdpController();
     controller.childSessions = new Map(Array.from({ length: childCount }, (_, index) => [
       `child-${index}`,
-      { type: 'iframe', sessionId: `child-${index}`, url: `https://frame-${index}.example/` },
+      { type: 'iframe', sessionId: `child-${index}`, url: `https://child-${index}.example/` },
     ]));
     let inFlight = 0;
     let maxInFlight = 0;
+    let started = 0;
     let readDomCalls = 0;
+    let reverseOrder = reverse;
+    const pending = new Map();
 
     controller.sendCommand = async (target, method) => {
       const sessionId = target.sessionId || '';
@@ -1677,8 +1690,18 @@ test('captureSnapshot fingerprints external child frames concurrently and produc
         if (sessionId) {
           const index = Number(sessionId.replace('child-', ''));
           inFlight += 1;
+          started += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
-          await new Promise((resolve) => setTimeout(resolve, delayForIndex(index)));
+          await new Promise((resolve) => {
+            pending.set(index, resolve);
+            if (pending.size === MAX_FRAME_CONCURRENCY || started % childCount === 0) {
+              const batch = [...pending.entries()].sort((a, b) => (reverseOrder ? b[0] - a[0] : a[0] - b[0]));
+              pending.clear();
+              queueMicrotask(() => {
+                for (const [, release] of batch) release();
+              });
+            }
+          });
           inFlight -= 1;
           return {
             result: {
@@ -1718,30 +1741,27 @@ test('captureSnapshot fingerprints external child frames concurrently and produc
     controller.collectChildFrames = async () => {};
 
     await controller.captureSnapshot(7, { tabId: 7 }, false);
-    return { controller, fingerprint: controller.cachedFingerprint, maxInFlight, readDomCalls };
+    return {
+      controller,
+      fingerprint: controller.cachedFingerprint,
+      maxInFlight,
+      getReadDomCalls: () => readDomCalls,
+      setReverseOrder: (value) => { reverseOrder = value; },
+    };
   };
 
-  const forward = await runWithDelays((index) => (index + 1) * 6);
-  const reverse = await runWithDelays((index) => (childCount - index) * 6);
+  const forward = await runWithOrder(false);
+  const reverse = await runWithOrder(true);
 
-  assert.ok(forward.maxInFlight > 1, `expected parallel child-frame fingerprinting, got maxInFlight=${forward.maxInFlight}`);
-  assert.ok(forward.maxInFlight <= MAX_FRAME_CONCURRENCY, `maxInFlight=${forward.maxInFlight} exceeded ${MAX_FRAME_CONCURRENCY}`);
-  assert.ok(reverse.maxInFlight > 1, `expected parallel child-frame fingerprinting, got maxInFlight=${reverse.maxInFlight}`);
-  assert.ok(reverse.maxInFlight <= MAX_FRAME_CONCURRENCY, `maxInFlight=${reverse.maxInFlight} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.equal(forward.maxInFlight, MAX_FRAME_CONCURRENCY);
+  assert.equal(reverse.maxInFlight, MAX_FRAME_CONCURRENCY);
   assert.ok(forward.fingerprint);
   assert.equal(forward.fingerprint, reverse.fingerprint);
 
-  const originalSend = forward.controller.sendCommand;
-  forward.controller.sendCommand = async (target, method, params, timeoutMs, options) => {
-    if (method === 'Runtime.evaluate' && target.sessionId) {
-      const index = Number(target.sessionId.replace('child-', ''));
-      await new Promise((resolve) => setTimeout(resolve, (childCount - index) * 6));
-    }
-    return originalSend(target, method, params, timeoutMs, options);
-  };
+  forward.setReverseOrder(true);
   const cached = await forward.controller.captureSnapshot(7, { tabId: 7 }, false);
   assert.equal(cached.visibleText, 'cached-body');
-  assert.equal(forward.readDomCalls, 1);
+  assert.equal(forward.getReadDomCalls(), 1);
 });
 
 test('captureSnapshot reads nested frames without sessionId unlocked by inner externalFrameUrls under parallel fingerprinting', async () => {
@@ -1804,7 +1824,7 @@ test('captureSnapshot reads nested frames without sessionId unlocked by inner ex
       }
       evaluatedFrames.push(frameId);
       if (frameId === 'frame-child') {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await Promise.resolve();
         return {
           result: {
             value: {
@@ -1817,7 +1837,7 @@ test('captureSnapshot reads nested frames without sessionId unlocked by inner ex
         };
       }
       if (frameId === 'frame-grandchild') {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await Promise.resolve();
         return {
           result: {
             value: {
@@ -1948,7 +1968,9 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });
   const frameCount = MAX_FRAME_CONCURRENCY;
+  const expectedAxCalls = frameCount * frameCount;
   const evaluationCounts = new Map();
+  const pendingAx = [];
   let activeCommands = 0;
   let peakCommands = 0;
   let activeAxCalls = 0;
@@ -1967,11 +1989,22 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
           activeAxCalls += 1;
           totalAxCalls += 1;
           peakAxCalls = Math.max(peakAxCalls, activeAxCalls);
+          const axId = totalAxCalls;
+          pendingAx.push(() => {
+            activeCommands -= 1;
+            activeAxCalls -= 1;
+            callback({ nodes: [{ ignored: false, role: { value: 'button' }, backendDOMNodeId: axId }] });
+          });
+          if (pendingAx.length === MAX_FRAME_CONCURRENCY || totalAxCalls === expectedAxCalls) {
+            const batch = pendingAx.splice(0, pendingAx.length);
+            queueMicrotask(() => {
+              for (const finish of batch) finish();
+            });
+          }
+          return;
         }
-        const delay = isAx ? 25 : 4;
-        setTimeout(() => {
+        queueMicrotask(() => {
           activeCommands -= 1;
-          if (isAx) activeAxCalls -= 1;
           if (method === 'Page.getFrameTree') {
             const frame = sessionId
               ? { id: `${sessionId}-root`, url: `https://${sessionId}.example/` }
@@ -2027,16 +2060,12 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
             });
             return;
           }
-          if (isAx) {
-            callback({ nodes: [{ ignored: false, role: { value: 'button' }, backendDOMNodeId: totalAxCalls }] });
-            return;
-          }
           if (method === 'Runtime.callFunctionOn') {
             callback({ result: { value: Array.from({ length: frameCount }, () => 'button') } });
             return;
           }
           callback({});
-        }, delay);
+        });
       },
     },
   };
@@ -2057,12 +2086,8 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
 
   await controller.captureSnapshot(9, { tabId: 9 }, false);
 
-  assert.equal(totalAxCalls, frameCount * frameCount);
-  assert.ok(peakCommands > 1, `expected parallel CDP commands, got peakCommands=${peakCommands}`);
-  assert.ok(peakCommands <= MAX_FRAME_CONCURRENCY, `peakCommands=${peakCommands} exceeded ${MAX_FRAME_CONCURRENCY}`);
-  assert.ok(peakAxCalls <= MAX_FRAME_CONCURRENCY, `peakAxCalls=${peakAxCalls} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.equal(totalAxCalls, expectedAxCalls);
+  assert.equal(peakCommands, MAX_FRAME_CONCURRENCY);
+  assert.equal(peakAxCalls, MAX_FRAME_CONCURRENCY);
   assert.ok(controller.cachedFingerprint);
 });
-
-
-
