@@ -252,7 +252,7 @@ export function armStandbySession(ws, options) {
   return standby;
 }
 
-export function claimStandbySession(ws, msg, opts) {
+export async function claimStandbySession(ws, msg, opts) {
   if (resolveAgentBackend(msg?.backend) !== 'agy') return null;
   const standby = standbySessions.get(ws);
   if (!standby) return null;
@@ -272,7 +272,13 @@ export function claimStandbySession(ws, msg, opts) {
     standby.runId = msg.runId;
     standby.attachments = profile.attachments;
     if (standby.attachments.length > 0 && typeof standby.writeAttachments === 'function') {
-      standby.writeAttachments();
+      try {
+        await standby.writeAttachments();
+      } catch (err) {
+        recordStandbyOutcome('unused');
+        await closeTrackedSession(standby).catch(() => {});
+        throw err;
+      }
     }
   }
   if (msg?.goal) standby.goal = msg.goal;
@@ -535,7 +541,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       if (session) await closeSession(ws, slot, false);
       signal?.throwIfAborted();
       const standby = !msg.mcpAllowedHosts && (reanchor || revives === 0)
-        ? claimStandbySession(ws, msg, reanchor ? options : undefined) : null;
+        ? await claimStandbySession(ws, msg, reanchor ? options : undefined) : null;
       if (standby) {
         session = standby;
         fromStandby = true;

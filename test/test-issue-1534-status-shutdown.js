@@ -218,7 +218,7 @@ test('Windows pause reports cleanup failure and closes stdio even without a chil
       return child;
     } };
     const before = scans;
-    const transport = backend.createTransport({ cli });
+    const transport = await backend.createTransport({ cli });
     await assert.rejects(transport.start(), { code: 'sessionEnded' });
     await transport.close();
     assert.equal(scans - before, 1);

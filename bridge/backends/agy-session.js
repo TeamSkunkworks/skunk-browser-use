@@ -13,7 +13,7 @@ import { killProcessTree } from './process-tree.js';
 import { normalizeUsage, usageSincePrevious } from './session-usage.js';
 
 export { AgentSession, formatRawResponse, logRejected, RESULT_SILENCE_LIMIT_MS } from './agent-session.js';
-export { activeSessionDirs, cleanupDir, cleanupStaleDirs, retryPendingCleanup } from './session-directories.js';
+export { activeSessionDirs, cleanupDir, cleanupDirAsync, cleanupStaleDirs, retryPendingCleanup, retryPendingCleanupAsync } from './session-directories.js';
 export { modelTurnCount, PAGE_REUSE_LIMIT, REANCHOR_TURN_LIMIT, shouldReanchor } from './session-reanchor.js';
 export { addUsage, normalizeUsage } from './session-usage.js';
 
@@ -156,8 +156,8 @@ export class AgySession extends AgentSession {
       if (this.#pathError) throw this.#pathError;
       this.#closing = null;
       this.#spawnError = null;
-      this.prepareDirectory();
-      this.writeAgentDefinition();
+      await this.prepareDirectory();
+      await this.writeAgentDefinition();
       this.dead = false;
       this.lineReader = this.#createLineReader();
       this.stderrDecoder = new StringDecoder('utf8');
@@ -167,7 +167,7 @@ export class AgySession extends AgentSession {
       this.cumulativeUsage = null;
       this.usageFieldGaps = null;
       const args = this.args();
-      const env = this.spawnEnv();
+      const env = await this.spawnEnv();
       this.spawnedAt = Date.now();
       this.proc = spawnAgy(this.agyPath, args, {
         cwd: this.dir,
@@ -215,11 +215,11 @@ export class AgySession extends AgentSession {
     }
   }
 
-  spawnEnv() {
+  async spawnEnv() {
     const env = agyProcessEnvironment();
     if (!this.isolateHome) return env;
     const home = path.join(this.dir, 'home');
-    fs.mkdirSync(home, { recursive: true });
+    await fs.promises.mkdir(home, { recursive: true });
     delete env.HOMEDRIVE;
     delete env.HOMEPATH;
     return Object.assign(env, {
@@ -232,11 +232,11 @@ export class AgySession extends AgentSession {
     });
   }
 
-  writeAgentDefinition() {
+  async writeAgentDefinition() {
     this.viewsImages = canViewImages(this);
     const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
-    fs.mkdirSync(agentDir, { recursive: true });
-    fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
+    await fs.promises.mkdir(agentDir, { recursive: true });
+    await fs.promises.writeFile(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
   }
 
   decodeChunk(decoder, data) {

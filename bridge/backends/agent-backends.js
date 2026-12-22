@@ -204,11 +204,11 @@ export class CliSession extends AgentSession {
       throw new Error(`${this.backend} does not support images in the browser bridge.`);
     }
     try {
-      this.prepareDirectory();
+      await this.prepareDirectory();
       this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
       const { model, effort } = this.modelSettings;
       if (this.backend === 'grok') this.#probeScope = createAgentProcessScope(this.cli, this.dir, this.backend);
-      this.transport = this.adapter.createTransport({
+      this.transport = await this.adapter.createTransport({
         cli: this.cli, cwd: this.dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts,
         run: this.#probeScope?.run,
       });

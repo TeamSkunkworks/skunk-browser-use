@@ -30,13 +30,13 @@ test('standby matches model, effort and effective image capabilities before star
   try {
     const auto = armStandbySession(ws, options);
     const explicit = { ...options, model: 'selected-model' };
-    assert.equal(claimStandbySession(ws, explicit), null);
+    assert.equal(await claimStandbySession(ws, explicit), null);
     assert.equal(auto.dead, true);
     const nextAuto = armStandbySession(ws, options);
     const selected = armStandbySession(ws, explicit);
     assert.notEqual(selected, nextAuto);
     assert.equal(nextAuto.dead, true);
-    assert.equal(claimStandbySession(ws, { ...explicit, effort: 'high' }), null);
+    assert.equal(await claimStandbySession(ws, { ...explicit, effort: 'high' }), null);
     const low = armStandbySession(ws, explicit);
     const highOptions = { ...explicit, effort: 'high' };
     const high = armStandbySession(ws, highOptions);
@@ -50,7 +50,7 @@ test('standby matches model, effort and effective image capabilities before star
     const screen = armStandbySession(ws, screenOptions);
     assert.equal(viewer.dead, true);
     assert.equal(armStandbySession(ws, screenOptions), screen);
-    assert.equal(claimStandbySession(ws, screenOptions), screen);
+    assert.equal(await claimStandbySession(ws, screenOptions), screen);
     assert.equal(screen.dead, false);
     await screen.close();
 
@@ -59,7 +59,7 @@ test('standby matches model, effort and effective image capabilities before star
     assert.equal(browser.viewsImages, false);
     assert.equal(browser.screenToModel, false);
     assert.equal(armStandbySession(ws, browserOptions), browser);
-    assert.equal(claimStandbySession(ws, browserOptions), browser);
+    assert.equal(await claimStandbySession(ws, browserOptions), browser);
     await browser.close();
   } finally {
     finishStartup();
@@ -169,14 +169,14 @@ test('standby renews its idle deadline and isolates connections', async (t) => {
     const replacement = armStandbySession(b, { scope: 'local-read' });
     assert.equal(second.dead, true);
     assert.equal(first.dead, false);
-    assert.equal(claimStandbySession(b, { scope: 'local-read' }), replacement);
+    assert.equal(await claimStandbySession(b, { scope: 'local-read' }), replacement);
     t.mock.timers.tick(40000);
     assert.equal(first.dead, true);
     assert.equal(replacement.dead, false);
     assert.equal(standbySessions.has(a), false);
     const renewed = armStandbySession(a, { scope: 'browser' });
     assert.notEqual(renewed, first);
-    assert.equal(claimStandbySession(a, { scope: 'local-read' }), null);
+    assert.equal(await claimStandbySession(a, { scope: 'local-read' }), null);
     assert.equal(renewed.dead, true);
 
     const metrics = log.mock.calls
@@ -215,7 +215,7 @@ test('late startup failure does not close a replacement or claimed session', asy
     assert.equal(standbySessions.get(ws), replacement);
     assert.equal(replacement.dead, false);
     const rejectClaimed = rejectStart;
-    assert.equal(claimStandbySession(ws, { scope: 'local-read' }), replacement);
+    assert.equal(await claimStandbySession(ws, { scope: 'local-read' }), replacement);
     const next = armStandbySession(ws, { scope: 'browser' });
     rejectClaimed(new Error('claimed startup failed'));
     await Promise.resolve();

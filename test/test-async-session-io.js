@@ -1,0 +1,382 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { AgentSession } from '../bridge/backends/agent-session.js';
+import { BRIDGE_AGENT_NAME } from '../bridge/backends/agy-client.js';
+import { AgySession, activeSessionDirs, cleanupDirAsync, retryPendingCleanupAsync } from '../bridge/backends/agy-session.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { codexBackend } from '../bridge/backends/codex-backend.js';
+import { devLog, resetDevLog } from '../bridge/core/dev-log.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const {
+  armStandbySession,
+  claimStandbySession,
+  closeAllStandbySessions,
+  forgetRunImages,
+  rememberRunImages,
+  resetSessionFactory,
+  setSessionFactory,
+} = await import('../bridge/server.js');
+
+const SYNC_FS_METHODS = [
+  'mkdtempSync',
+  'mkdirSync',
+  'writeFileSync',
+  'readFileSync',
+  'rmSync',
+  'unlinkSync',
+  'readdirSync',
+  'openSync',
+  'writeSync',
+  'closeSync',
+];
+
+async function withNoSyncFs(fn) {
+  const originals = new Map();
+  const calls = [];
+  for (const name of SYNC_FS_METHODS) {
+    originals.set(name, fs[name]);
+    fs[name] = (...args) => {
+      calls.push(`${name}(${String(args[0] ?? '')})`);
+      throw new Error(`Unexpected synchronous fs.${name} call during async session lifecycle`);
+    };
+  }
+  try {
+    return await fn(calls);
+  } finally {
+    for (const [name, original] of originals) {
+      fs[name] = original;
+    }
+  }
+}
+
+test('AgentSession prepareDirectory, parallel writeAttachments, turn screenshot, and close perform no sync fs calls', async () => {
+  const png1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]);
+  const png2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02]);
+  const shot = Buffer.from('fake-jpeg-frame');
+
+  class TestSession extends AgentSession {
+    constructor(options) {
+      super(options);
+      this.transport = {};
+    }
+    get transportIdentity() {
+      return this.transport;
+    }
+    async sendTurn(_parts, _signal, onWritten) {
+      onWritten?.();
+      return { event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } } };
+    }
+    readTurnUsage() {
+      return null;
+    }
+  }
+
+  const session = new TestSession({
+    backend: 'agy',
+    scope: 'local-read',
+    goal: 'Inspect images',
+    screenToModel: true,
+    attachments: [
+      { mimeType: 'image/png', data: png1.toString('base64') },
+      { mimeType: 'image/png', data: png2.toString('base64') },
+    ],
+  });
+
+  let createdDir = '';
+  try {
+    await withNoSyncFs(async () => {
+      await session.prepareDirectory();
+      createdDir = session.dir;
+      assert.ok(createdDir);
+      assert.equal(activeSessionDirs.has(createdDir), true);
+
+      const [pidText, file1, file2] = await Promise.all([
+        fs.promises.readFile(path.join(createdDir, '.owner-pid'), 'utf8'),
+        fs.promises.readFile(path.join(createdDir, 'user-image-1.png')),
+        fs.promises.readFile(path.join(createdDir, 'user-image-2.png')),
+      ]);
+      assert.equal(pidText, String(process.pid));
+      assert.deepEqual(file1, png1);
+      assert.deepEqual(file2, png2);
+
+      await session.turn({
+        url: 'https://example.test/',
+        step: 1,
+        history: [],
+        screenshot: { mimeType: 'image/jpeg', data: shot.toString('base64') },
+      });
+      const writtenShot = await fs.promises.readFile(path.join(createdDir, 'screen-1.jpg'));
+      assert.deepEqual(writtenShot, shot);
+
+      await session.close();
+      assert.equal(session.dir, '');
+      assert.equal(activeSessionDirs.has(createdDir), false);
+    });
+    assert.equal(fs.existsSync(createdDir), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test('AgentSession.writeAttachments writes multiple attachments concurrently via Promise.all', async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-parallel-attach-'));
+  const originalWriteFile = fs.promises.writeFile;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  fs.promises.writeFile = async (...args) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    try {
+      return await originalWriteFile(...args);
+    } finally {
+      inFlight -= 1;
+    }
+  };
+  try {
+    const session = new AgentSession({
+      backend: 'agy',
+      scope: 'local-read',
+      attachments: [
+        { mimeType: 'image/png', data: Buffer.from('one').toString('base64') },
+        { mimeType: 'image/png', data: Buffer.from('two').toString('base64') },
+        { mimeType: 'image/png', data: Buffer.from('three').toString('base64') },
+      ],
+    });
+    session.dir = dir;
+    await session.writeAttachments();
+    assert.equal(maxInFlight, 3, 'all attachments should be written in parallel');
+  } finally {
+    fs.promises.writeFile = originalWriteFile;
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AgentSession.turn aborts cleanly if AbortSignal triggers during async screenshot write', async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-abort-screen-'));
+  const originalWriteFile = fs.promises.writeFile;
+  const controller = new AbortController();
+  let exchangeCalled = false;
+
+  fs.promises.writeFile = async (...args) => {
+    const result = await originalWriteFile(...args);
+    controller.abort();
+    return result;
+  };
+  try {
+    const session = new AgySession({ scope: 'local-read', screenToModel: true, agyPath: 'agy' });
+    session.dir = dir;
+    session.proc = {};
+    session.exchange = async () => {
+      exchangeCalled = true;
+      return {};
+    };
+    await assert.rejects(
+      session.turn(
+        {
+          url: 'https://example.test/',
+          step: 1,
+          history: [],
+          screenshot: { mimeType: 'image/png', data: Buffer.from('frame').toString('base64') },
+        },
+        controller.signal,
+      ),
+      { code: 'ABORTED' },
+    );
+    assert.equal(exchangeCalled, false);
+  } finally {
+    fs.promises.writeFile = originalWriteFile;
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AgySession.start runs prepareDirectory, writeAgentDefinition, and isolated spawnEnv without sync fs calls', async () => {
+  const session = new AgySession({
+    goal: 'async start',
+    scope: 'local-read',
+    isolateHome: true,
+    agyPath: process.execPath,
+    attachments: [{ mimeType: 'image/png', data: Buffer.from('img').toString('base64') }],
+  });
+  session.args = () => ['-e', 'setInterval(() => {}, 1000)'];
+
+  let sessionDir = '';
+  try {
+    await withNoSyncFs(async () => {
+      await session.start();
+      sessionDir = session.dir;
+      assert.ok(sessionDir);
+      const agentDef = await fs.promises.readFile(path.join(sessionDir, '.agents', 'agents', BRIDGE_AGENT_NAME, 'agent.md'), 'utf8');
+      assert.ok(agentDef.length > 0);
+      const homeStat = await fs.promises.stat(path.join(sessionDir, 'home'));
+      assert.equal(homeStat.isDirectory(), true);
+      await session.close();
+    });
+    assert.equal(fs.existsSync(sessionDir), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test('codexBackend resolveAuthStore, createTransport, and close perform no sync fs calls and clean up on write failure', async () => {
+  const codexHome = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-home-async-'));
+  const sessionDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-session-async-'));
+  await fs.promises.writeFile(path.join(codexHome, 'config.toml'), 'cli_auth_credentials_store = "auto"\n', 'utf8');
+
+  const cli = {
+    path: 'codex',
+    env: { CODEX_HOME: codexHome },
+    spawn() {
+      throw new Error('spawn should not be called');
+    },
+  };
+
+  try {
+    await withNoSyncFs(async () => {
+      const transport = await codexBackend.createTransport({ cli, cwd: sessionDir, scope: 'browser' });
+      const entriesBeforeClose = await fs.promises.readdir(sessionDir);
+      assert.equal(entriesBeforeClose.filter((name) => name.endsWith('.json')).length, 2);
+      await transport.close();
+      const entriesAfterClose = await fs.promises.readdir(sessionDir);
+      assert.equal(entriesAfterClose.filter((name) => name.endsWith('.json')).length, 0);
+
+      const cliSession = new CliSession({ backend: 'codex', scope: 'browser', goal: 'test' }, codexBackend, cli);
+      await cliSession.start();
+      assert.ok(cliSession.transport);
+      await cliSession.close();
+    });
+
+    const badDir = path.join(sessionDir, 'missing-subdir');
+    const fallbackTransport = await codexBackend.createTransport({ cli, cwd: badDir, scope: 'browser' });
+    await fallbackTransport.close();
+  } finally {
+    await fs.promises.rm(codexHome, { recursive: true, force: true });
+    await fs.promises.rm(sessionDir, { recursive: true, force: true });
+  }
+});
+
+test('claimStandbySession awaits async writeAttachments and closes standby on write failure', async () => {
+  const ws = {};
+  const runId = 'standby-async-attach';
+  const image = { mimeType: 'image/png', data: Buffer.from('standby-img').toString('base64') };
+  let writeFinished = false;
+
+  setSessionFactory((options) => ({
+    ...options,
+    proc: { exitCode: null, killed: false },
+    dead: false,
+    viewsImages: true,
+    async start() {},
+    async writeAttachments() {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      writeFinished = true;
+    },
+    async close() {
+      this.dead = true;
+    },
+  }));
+
+  try {
+    rememberRunImages(ws, runId, [image]);
+    const armed = armStandbySession(ws, { scope: 'local-read', runId });
+    const claimed = await claimStandbySession(ws, { scope: 'local-read', runId });
+    assert.equal(claimed, armed);
+    assert.equal(writeFinished, true, 'claimStandbySession must await writeAttachments before returning');
+
+    const failWs = {};
+    const failRunId = 'standby-async-attach-fail';
+    rememberRunImages(failWs, failRunId, [image]);
+    setSessionFactory((options) => ({
+      ...options,
+      proc: { exitCode: null, killed: false },
+      dead: false,
+      viewsImages: true,
+      async start() {},
+      async writeAttachments() {
+        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      },
+      async close() {
+        this.dead = true;
+      },
+    }));
+    const failingStandby = armStandbySession(failWs, { scope: 'local-read', runId: failRunId });
+    await assert.rejects(
+      claimStandbySession(failWs, { scope: 'local-read', runId: failRunId }),
+      { code: 'ENOSPC' },
+    );
+    assert.equal(failingStandby.dead, true, 'standby must be closed if writeAttachments fails');
+    forgetRunImages(failWs, failRunId);
+  } finally {
+    forgetRunImages(ws, runId);
+    await closeAllStandbySessions();
+    resetSessionFactory();
+  }
+});
+
+test('cleanupDirAsync and retryPendingCleanupAsync track failed removals and retry asynchronously', async () => {
+  assert.equal(await cleanupDirAsync(''), false);
+
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-async-cleanup-'));
+  const originalRm = fs.promises.rm;
+  let attempts = 0;
+  let shouldFail = true;
+  fs.promises.rm = async (target, options) => {
+    if (target === dir) {
+      attempts += 1;
+      if (shouldFail) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    }
+    return originalRm(target, options);
+  };
+  try {
+    assert.equal(await cleanupDirAsync(dir), false);
+    assert.equal(attempts, 1);
+    assert.equal(fs.existsSync(dir), true);
+
+    await retryPendingCleanupAsync();
+    assert.equal(attempts, 2);
+
+    shouldFail = false;
+    await retryPendingCleanupAsync();
+    assert.equal(attempts, 3);
+    assert.equal(fs.existsSync(dir), false);
+
+    await retryPendingCleanupAsync();
+    assert.equal(attempts, 3);
+  } finally {
+    fs.promises.rm = originalRm;
+    if (fs.existsSync(dir)) await originalRm(dir, { recursive: true, force: true });
+  }
+});
+
+test('POSIX raw dev log writes still flush synchronously before devLog returns', { skip: process.platform === 'win32' }, async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-raw-sync-'));
+  const rawFile = path.join(dir, 'raw.jsonl');
+  const prev = {
+    AGY_BRIDGE_DEV: process.env.AGY_BRIDGE_DEV,
+    AGY_BRIDGE_DEV_RAW: process.env.AGY_BRIDGE_DEV_RAW,
+    AGY_BRIDGE_DEV_RAW_LOG: process.env.AGY_BRIDGE_DEV_RAW_LOG,
+    AGY_BRIDGE_DEV_LOG: process.env.AGY_BRIDGE_DEV_LOG,
+  };
+  try {
+    process.env.AGY_BRIDGE_DEV = '1';
+    process.env.AGY_BRIDGE_DEV_RAW = '1';
+    process.env.AGY_BRIDGE_DEV_RAW_LOG = rawFile;
+    process.env.AGY_BRIDGE_DEV_LOG = '';
+    resetDevLog();
+
+    devLog('sync-crash-check', 'payload-before-crash', { kind: 'stdin.observation', toConsole: false });
+    const content = fs.readFileSync(rawFile, 'utf8');
+    assert.ok(content.includes('payload-before-crash'), 'POSIX raw log line must be flushed synchronously before devLog returns');
+  } finally {
+    resetDevLog();
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+});

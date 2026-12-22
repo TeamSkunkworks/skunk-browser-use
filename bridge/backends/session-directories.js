@@ -18,6 +18,18 @@ export function cleanupDir(dirPath) {
   }
 }
 
+export async function cleanupDirAsync(dirPath) {
+  if (!dirPath) return false;
+  try {
+    await fs.promises.rm(dirPath, { recursive: true, force: true });
+    pendingTempDirs.delete(dirPath);
+    return true;
+  } catch {
+    pendingTempDirs.add(dirPath);
+    return false;
+  }
+}
+
 export function cleanupStaleDirs() {
   for (const dirPath of Array.from(pendingTempDirs)) {
     if (!activeSessionDirs.has(dirPath)) {
@@ -56,6 +68,11 @@ export function retryPendingCleanup() {
       cleanupDir(dirPath);
     }
   }
+}
+
+export async function retryPendingCleanupAsync() {
+  const dirs = Array.from(pendingTempDirs).filter((dirPath) => !activeSessionDirs.has(dirPath));
+  await Promise.all(dirs.map((dirPath) => cleanupDirAsync(dirPath)));
 }
 
 process.once('exit', () => {

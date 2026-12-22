@@ -2265,11 +2265,11 @@ async function testStandbyKeepsImageViewerRule() {
   try {
     rememberRunImages(viewerWs, 'viewer-run', [image]);
     const viewer = armStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' });
-    assert.strictEqual(claimStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' }), viewer);
+    assert.strictEqual(await claimStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' }), viewer);
 
     const plain = armStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' });
     rememberRunImages(plainWs, 'plain-run', [image]);
-    assert.strictEqual(claimStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' }), null);
+    assert.strictEqual(await claimStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' }), null);
     assert.strictEqual(plain.dead, true, 'The mismatched standby is closed');
   } finally {
     forgetRunImages(viewerWs, 'viewer-run');
