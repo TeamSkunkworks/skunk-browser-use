@@ -24,11 +24,3 @@ export function subscribeStorageChanges(listener) {
     subscribers.delete(listener);
   };
 }
-
-export function resetStorageChangeSubscribers() {
-  subscribers.clear();
-  if (attachedOnChanged) {
-    attachedOnChanged.removeListener?.(dispatch);
-    attachedOnChanged = null;
-  }
-}

@@ -64,10 +64,6 @@ function parsePrReference(value) {
   };
 }
 
-export function parsePrNumber(value) {
-  return parsePrReference(value).number;
-}
-
 export function parseArgs(argv) {
   let dryRun = false;
   let repo = null;
