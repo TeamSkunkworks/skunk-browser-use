@@ -1,4 +1,7 @@
 {
+  "extensionDescription": {
+    "message": "다양한 CLI 백엔드로 동작하며 기본적으로 위험 동작 전 확인을 거치는 로컬 브라우저 에이전트"
+  },
   "commandToggleSidePanel": {
     "message": "사이드 패널 열기/닫기"
   }

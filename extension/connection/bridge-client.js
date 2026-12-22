@@ -149,7 +149,7 @@ export class BridgeClient {
       this.pendingRunEnds.clear();
     }
     this.isConnected = false;
-    this.finishConnect?.(false, new Error('브리지 연결이 재설정되었습니다.'));
+    this.finishConnect?.(false, new Error(t('bridge.error.reset')));
     this.finishConnect = null;
     if (this.ws) {
       this.ws.onopen = null;
@@ -163,7 +163,7 @@ export class BridgeClient {
       this.pendingRequests.clear();
       this.#clearAbortedQueries();
       for (const handler of pending) {
-        handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
+        handler.reject(new Error(t('bridge.error.reset')));
       }
     }
     if (endpointChanged) this.onStatusChange?.(false, true);
@@ -214,7 +214,7 @@ export class BridgeClient {
       this.ws = new WebSocket(url, ['agy-bridge', `agy-auth.${encodedToken}`]);
       this.wsEndpoint = this.endpointKey();
     } catch (err) {
-      finish(false, new Error('WebSocket 생성 실패: ' + err.message));
+      finish(false, new Error(t('bridge.error.createSocket', { message: err.message })));
       return promise;
     }
 
@@ -227,7 +227,7 @@ export class BridgeClient {
         socket.onclose = null;
         socket.onmessage = null;
         try { socket.close(); } catch {}
-        finish(false, new Error('브리지 서버 연결 시간 초과 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+        finish(false, new Error(t('bridge.error.connectTimeout', { port: this.port })));
       }, this.connectTimeoutMs);
     }
     socket.onopen = () => {
@@ -242,7 +242,7 @@ export class BridgeClient {
 
     socket.onerror = () => {
       if (this.ws !== socket) return;
-      finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+      finish(false, new Error(t('bridge.error.connectFailed', { port: this.port })));
     };
 
     socket.onclose = () => {
@@ -250,12 +250,12 @@ export class BridgeClient {
       this.isConnected = false;
       this.onMcpDisconnect?.();
       if (this.onStatusChange) this.onStatusChange(false);
-      finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+      finish(false, new Error(t('bridge.error.connectFailed', { port: this.port })));
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
       this.#clearAbortedQueries();
       for (const handler of pending) {
-        handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
+        handler.reject(new Error(t('bridge.error.disconnected')));
       }
     };
 
@@ -283,7 +283,7 @@ export class BridgeClient {
         if (msg.id) this.#takeAbortedQuery(msg.id);
         const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
         const error = Object.assign(
-          new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')),
+          new Error(msg.error || (msg.type === 'stopped' ? t('bridge.error.stopped') : t('bridge.error.generic'))),
           { outcome: msg.type },
         );
         if (handler) {
@@ -311,7 +311,7 @@ export class BridgeClient {
       await this.connect();
     }
     if (revision !== this.endpointRevision || !this.isConnected) {
-      throw new Error('브리지 연결이 재설정되었습니다.');
+      throw new Error(t('bridge.error.reset'));
     }
 
     const id = 'status_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -345,7 +345,7 @@ export class BridgeClient {
   }
 
   async queryAction(params, { signal, onAbortedResult, onSent } = {}) {
-    const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
+    const abortedError = () => Object.assign(new Error(t('bridge.error.queryCancelled')), {
       name: 'AbortError',
       aborted: true,
       reason: signal?.reason,
@@ -419,7 +419,7 @@ export class BridgeClient {
   }
 
   async runLocalAction(action, scope, runId, { signal, runDeadlineAt, connectionGeneration, conversationId } = {}) {
-    const abortedError = () => Object.assign(new Error('로컬 실행이 취소되었습니다.'), {
+    const abortedError = () => Object.assign(new Error(t('bridge.error.localCancelled')), {
       name: 'AbortError',
       aborted: true,
       reason: signal?.reason,
@@ -430,7 +430,7 @@ export class BridgeClient {
     if (connectionGeneration !== undefined) {
       if (connectionGeneration !== this.connectionGeneration || !this.isConnected
         || this.ws?.readyState !== WebSocket.OPEN || this.wsEndpoint !== this.endpointKey()) {
-        throw new Error('브리지 연결이 바뀌어 이전 응답의 로컬 작업은 실행하지 않았습니다. 현재 연결에서 다시 확인해 주세요.');
+        throw new Error(t('bridge.error.connectionChanged'));
       }
     } else if (!this.isConnected) {
       await this.connect();
@@ -460,7 +460,7 @@ export class BridgeClient {
         fn(value);
       };
       const timeout = setTimeout(() => {
-        finish(reject, new Error('로컬 실행 응답이 제한 시간 안에 오지 않았습니다.'));
+        finish(reject, new Error(t('bridge.error.localTimeout')));
         abortLocal();
       }, this.queryTimeoutMs);
 
@@ -508,7 +508,7 @@ export class BridgeClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch {}
     }
-    this.failQueries(Object.assign(new Error('작업이 중지되었습니다.'), { outcome: 'stopped' }));
+    this.failQueries(Object.assign(new Error(t('bridge.error.stopped')), { outcome: 'stopped' }));
   }
 
   reportActionExecution(runId, requestId, data) {

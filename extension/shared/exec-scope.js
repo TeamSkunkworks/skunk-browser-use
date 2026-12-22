@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 export const EXEC_SCOPES = Object.freeze(['read-only', 'browser', 'local-read', 'full']);
 
 export const DEFAULT_EXEC_SCOPE = 'browser';
@@ -35,7 +37,9 @@ export function normalizeExecScope(value) {
   return EXEC_SCOPES.includes(value) ? value : DEFAULT_EXEC_SCOPE;
 }
 
-export const IMAGE_ATTACHMENT_SCOPE_MESSAGE = '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만 쓸 수 있습니다. 실행 범위를 바꾸거나 첨부를 뺀 뒤 다시 보내 주세요.';
+export function imageAttachmentScopeMessage() {
+  return t('scope.imageAttachmentDisallowed');
+}
 
 export function imageAttachmentsAllowed(scope) {
   return isWiderScope(scope, DEFAULT_EXEC_SCOPE);

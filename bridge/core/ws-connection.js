@@ -6,7 +6,7 @@ import { agentSupportsImages, getAgentStatus, invalidateAgentStatus, resolveAgen
 import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';
 import { devLog, supportErrorType } from './dev-log.js';
 import { runLocalAction } from '../local/local-actions.js';
-import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../../extension/shared/exec-scope.js';
+import { imageAttachmentScopeMessage, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { publicPageUrl } from '../../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../../extension/settings/user-images.js';
 import { modelScreenFrameFits } from '../../extension/agent/media/screen-capture.js';
@@ -476,7 +476,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             queueMs = Date.now() - receivedAt;
             const scope = normalizeExecScope(msg.scope);
             if (!imageAttachmentsAllowed(scope) && images.length > 0) {
-              throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+              throw new Error(imageAttachmentScopeMessage());
             }
             const screenshot = normalizeUserImages(msg.screenshot ? [msg.screenshot] : []);
             if (!screenshot.ok) {
@@ -487,7 +487,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             }
             if (screenshot.images.length > 0) {
               if (msg.screenToModel !== true) throw new Error('화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
-              if (!imageAttachmentsAllowed(scope)) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+              if (!imageAttachmentsAllowed(scope)) throw new Error(imageAttachmentScopeMessage());
               if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error('화면 캡처가 모델 전송 크기 제한을 넘습니다.');
             }
             const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;

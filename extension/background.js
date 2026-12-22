@@ -4,6 +4,24 @@ import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems }
 import { createScheduledNotifications } from './schedule/scheduled-notifications.js';
 import { watchTextExpression, watchTimeoutError } from './schedule/scheduled-watch.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './ui/context-menu-goal.js';
+import { resolveLocale, setLocale, t } from './shared/i18n.js';
+
+const localeReady = syncBackgroundLocale();
+
+async function syncBackgroundLocale() {
+  try {
+    const stored = await chrome.storage?.local?.get('uiLocale');
+    setLocale(resolveLocale(stored?.uiLocale, chrome.i18n?.getUILanguage?.()));
+  } catch (err) {
+    console.warn('[Background] Locale sync failed:', err?.message || err);
+  }
+}
+
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !Object.hasOwn(changes, 'uiLocale')) return;
+  setLocale(resolveLocale(changes.uiLocale.newValue, chrome.i18n?.getUILanguage?.()));
+  void registerContextMenus();
+});
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
@@ -403,29 +421,48 @@ function deliverContextGoal(tabId) {
   }
 }
 
+let contextMenuQueue = Promise.resolve();
+
 function registerContextMenus() {
-  if (!chrome.contextMenus) return;
-  chrome.contextMenus.removeAll(() => {
-    if (chrome.runtime.lastError) {
-      console.warn('[ContextMenus] Registration failed:', chrome.runtime.lastError.message);
-      return;
-    }
-    chrome.contextMenus.create({
-      id: SELECTION_MENU_ID,
-      title: '선택한 글로 agy에게 묻기',
-      contexts: ['selection'],
+  contextMenuQueue = contextMenuQueue
+    .then(async () => {
+      await localeReady;
+      if (!chrome.contextMenus) return;
+      await new Promise((resolve, reject) => {
+        chrome.contextMenus.removeAll(() => {
+          try {
+            if (chrome.runtime?.lastError) {
+              console.warn('[ContextMenus] Registration failed:', chrome.runtime.lastError.message);
+              resolve();
+              return;
+            }
+            chrome.contextMenus.create({
+              id: SELECTION_MENU_ID,
+              title: t('contextMenu.askSelection'),
+              contexts: ['selection'],
+            });
+            chrome.contextMenus.create({
+              id: SUMMARY_MENU_ID,
+              title: t('contextMenu.summarizePage'),
+              contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
+            });
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    })
+    .catch((err) => {
+      console.warn('[ContextMenus] Registration failed:', err?.message || err);
     });
-    chrome.contextMenus.create({
-      id: SUMMARY_MENU_ID,
-      title: '이 페이지 요약',
-      contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
-    });
-  });
+  return contextMenuQueue;
 }
 
 if (chrome.contextMenus?.onClicked) {
-  chrome.contextMenus.onClicked.addListener((info, tab) => {
+  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (!Number.isInteger(tab?.id) || tab.id <= 0) return;
+    await localeReady;
     const goal = buildContextMenuGoal(info);
     if (!goal) return;
     const draft = { goal, opened: false };
@@ -740,19 +777,19 @@ function ensureScheduleAlarm() {
 }
 
 ensureScheduleAlarm();
+void registerContextMenus();
 if (chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
-    registerContextMenus();
     ensureScheduleAlarm();
     initDefaultSidePanel();
-    return queueDebuggerWork(cleanupDebuggerTabs);
+    return Promise.all([registerContextMenus(), queueDebuggerWork(cleanupDebuggerTabs)]);
   });
 }
 if (chrome.runtime?.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     ensureScheduleAlarm();
     initDefaultSidePanel();
-    return queueDebuggerWork(cleanupDebuggerTabs);
+    return Promise.all([registerContextMenus(), queueDebuggerWork(cleanupDebuggerTabs)]);
   });
 }
 if (chrome.alarms?.onAlarm) {

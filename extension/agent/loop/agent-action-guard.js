@@ -15,36 +15,39 @@ import {
   recordInitialOrigin,
 } from '../risky-actions.js';
 import { matchRiskyHostRule, normalizeRiskyHostRules, riskyAllowCoversAction, riskyDestinationRestriction, riskyHostnameOf, riskyHostRuleForAction } from '../../settings/risky-host-rules.js';
+import { t } from '../../shared/i18n.js';
 
 const MCP_POINT_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click', 'drag', 'hover']);
 const MCP_CLICK_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click']);
 
 const CHANGED_POINT_SKIP = Object.freeze({
-  skipReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.',
-  stepReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.',
+  get skipReason() { return t('guard.changedPoint.skip'); },
+  get stepReason() { return t('guard.changedPoint.step'); },
 });
 const CHANGED_FOCUS_SKIP = Object.freeze({
-  skipReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 이번 키 입력을 실행하지 않았습니다. 이 키 입력을 다시 시도하지 말고 새 스냅샷에서 포커스된 요소를 다시 확인하세요.',
-  stepReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 실행하지 않았습니다.',
+  get skipReason() { return t('guard.changedFocus.skip'); },
+  get stepReason() { return t('guard.changedFocus.step'); },
 });
 
 export const CHANGED_REVIEW_SKIP = Object.freeze({
-  skipReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행하지 않았습니다.',
-  stepReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행을 취소했습니다. 현재 화면을 다시 확인한 뒤 필요하면 다시 승인해 주세요.',
+  get skipReason() { return t('guard.changedReview.skip'); },
+  get stepReason() { return t('guard.changedReview.step'); },
 });
 
 const USER_SKIP = Object.freeze({
-  skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
-  stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
+  get skipReason() { return t('guard.userSkip.skip'); },
+  get stepReason() { return t('guard.userSkip.step'); },
 });
-const DESTINATION_BLOCK_RISK = Object.freeze({ actionLabel: '차단 목적지로의 이동' });
+const DESTINATION_BLOCK_RISK = Object.freeze({
+  get actionLabel() { return t('risk.label.blockedDestination'); },
+});
 const UNVERIFIED_DESTINATION_RULE = Object.freeze({ mode: 'confirm' });
 
 function hostRuleConfirmRisk(actionType, url) {
   return {
     kind: 'host_rule_confirm',
     action: actionType,
-    actionLabel: '항상 확인 목적지로의 이동',
+    actionLabel: t('risk.label.confirmDestination'),
     targetHost: hostDisplayOf(url),
     hostname: riskyHostnameOf(url),
     detail: publicPageUrl(url),
@@ -55,8 +58,8 @@ function unverifiedDestinationRisk(actionType, detail) {
   return {
     kind: 'unverified_destination',
     action: actionType,
-    actionLabel: '목적지를 확인하지 못한 동작',
-    targetHost: '목적지 미확인',
+    actionLabel: t('risk.label.unverifiedDestination'),
+    targetHost: t('risk.target.unverifiedDestination'),
     detail,
   };
 }
@@ -264,9 +267,9 @@ export class AgentActionGuard {
           step: this.getStep(),
           url: snapshot?.url || '',
           action: this.formatStepActionLabel(action),
-          reason: '포커스된 요소를 읽지 못해 이 키 입력의 목적지를 확인하지 못했습니다.',
+          reason: t('guard.focusUnreadable'),
           badge: 'auto',
-          status: '목적지 미확인',
+          status: t('risk.target.unverifiedDestination'),
         });
       }
     }
@@ -335,14 +338,14 @@ export class AgentActionGuard {
     }
     const formattedAction = this.formatStepActionLabel(action);
     if (this.tabs.isScheduled() || !this.onConfirmRisky) {
-      const reason = `안전 모드가 켜져 있어 확인이 필요한 동작(${risky.actionLabel} · ${shownRisk.targetHost})에서 실행을 멈췄습니다.`;
+      const reason = t('guard.safeModePaused', { actionLabel: risky.actionLabel, targetHost: shownRisk.targetHost });
       this.onStepLog({
         step: this.getStep(),
         url: snapshot?.url || '',
         action: formattedAction,
         reason,
         badge: 'blocked',
-        status: '확인 필요',
+        status: t('step.status.confirm'),
       });
       this.onStatusChange({ status: 'error', text: reason });
       this.stop(reason);
@@ -374,7 +377,7 @@ export class AgentActionGuard {
     }));
     if (!this.isStopped() && (decision === 'paused' || this.pauseRequested())) return { status: 'paused' };
     if (this.isStopped() || decision === 'stop') {
-      const stopReason = '사용자가 실행을 중지했습니다.';
+      const stopReason = t('guard.userStopped');
       const confirmationStopped = !this.isStopped();
       if (confirmationStopped) {
         this.onStepLog({
@@ -383,7 +386,7 @@ export class AgentActionGuard {
           action: formattedAction,
           reason: stopReason,
           badge: 'blocked',
-          status: '중지됨',
+          status: t('step.status.stopped'),
         });
         this.onStatusChange({ status: 'stopped', text: stopReason });
         this.stop(stopReason);
@@ -397,7 +400,7 @@ export class AgentActionGuard {
       const pointChanged = await this.pointTargetChanged(action, needsPointInspect, inspectedElement);
       const focusChanged = !pointChanged && !this.pauseRequested() && !this.isStopped()
         && await this.focusTargetChanged(focusedKey, focusedDestination);
-      if (this.isStopped()) return { status: 'stop', reason: this.getStopReason() || '사용자가 실행을 중지했습니다.' };
+      if (this.isStopped()) return { status: 'stop', reason: this.getStopReason() || t('guard.userStopped') };
       if (this.pauseRequested()) return { status: 'paused' };
       if (risky.reviewDetails && (!riskyApproval || !await this.riskyActionApprovalIsCurrent(riskyApproval, action))) {
         return this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
@@ -406,10 +409,10 @@ export class AgentActionGuard {
       if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
       if (focusChanged || enterDestination === null) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       markRiskyAllowed(this.riskyState, risky);
-      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+      this.onStatusChange({ status: 'running', text: t('agent.status.running') });
       return riskyApproval ? { ...allowed, riskyApproval } : allowed;
     }
-    const stopReason = '사용자가 실행을 중지했습니다.';
+    const stopReason = t('guard.userStopped');
     this.stop(stopReason);
     return { status: 'stop', reason: stopReason };
   }
@@ -444,35 +447,39 @@ export class AgentActionGuard {
       action: this.formatStepActionLabel(action),
       reason: stepReason,
       badge: 'auto',
-      status: '건너뜀',
+      status: t('diag.state.skip'),
     });
-    this.onStatusChange({ status: 'running', text: `Step ${this.getStep()} 건너뜀` });
+    this.onStatusChange({ status: 'running', text: t('guard.stepSkipped', { step: this.getStep() }) });
     return { status: 'skip' };
   }
 
   blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationHost = '') {
-    const subject = destinationHost ? `${risky.actionLabel}(목적지 ${destinationHost})` : risky.actionLabel;
-    const reason = `호스트 차단 규칙(${rule.host})에 걸려 ${subject} 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.`;
+    const subject = destinationHost
+      ? t('guard.blockedSubjectWithDest', { actionLabel: risky.actionLabel, host: destinationHost })
+      : risky.actionLabel;
+    const reason = t('guard.blockedReason', { host: rule.host, subject });
     if (action?.action?.toLowerCase() !== 'observe_origin') {
       this.blockedStreak += 1;
       this.recordSkippedAction(snapshot, action, reason);
     }
     const capped = this.blockedStreak >= MAX_CONSECUTIVE_BLOCKED_ACTIONS;
-    const stepReason = capped ? `호스트 차단 규칙(${rule.host})에 걸린 동작이 ${MAX_CONSECUTIVE_BLOCKED_ACTIONS}회 연속 시도되어 작업을 종료합니다: ${subject}` : reason;
+    const stepReason = capped
+      ? t('guard.blockedCapped', { host: rule.host, max: MAX_CONSECUTIVE_BLOCKED_ACTIONS, subject })
+      : reason;
     this.onStepLog({
       step: this.getStep(),
       url: pageUrl,
       action: this.formatStepActionLabel(action),
       reason: stepReason,
       badge: 'blocked',
-      status: capped ? '실패로 종료' : '차단됨',
+      status: t(capped ? 'step.status.aborted' : 'history.markdown.stepBlocked'),
     });
     if (capped) {
       this.onStatusChange({ status: 'error', text: stepReason });
       this.stop(stepReason, 'error');
       return { status: 'stop', reason: stepReason };
     }
-    this.onStatusChange({ status: 'running', text: `Step ${this.getStep()} 차단됨` });
+    this.onStatusChange({ status: 'running', text: t('guard.stepBlocked', { step: this.getStep() }) });
     return { status: 'blocked', reason };
   }
 

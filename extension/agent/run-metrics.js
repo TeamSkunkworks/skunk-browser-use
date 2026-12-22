@@ -134,15 +134,18 @@ export function formatSeconds(ms) {
 export function describeTokenSuffix(metrics) {
   if (!metrics?.tokenReports || !Number.isFinite(metrics.totalTokens)) return '';
   return tokenUsageStatus(metrics) === 'partial'
-    ? `${formatMinimumTokenCount(metrics.totalTokens)} 토큰 이상`
-    : `${formatTokenCount(metrics.totalTokens)} 토큰`;
+    ? t('metrics.tokenMinSuffix', { count: formatMinimumTokenCount(metrics.totalTokens) })
+    : t('metrics.tokenSuffix', { count: formatTokenCount(metrics.totalTokens) });
 }
 
 export function formatDuration(ms) {
   const total = Math.max(1, Math.round(finiteOr(ms) / 1000));
-  if (total < 60) return `${total}초`;
+  if (total < 60) return t('metrics.durationSeconds', { seconds: total });
   const seconds = total % 60;
-  return seconds ? `${Math.floor(total / 60)}분 ${seconds}초` : `${Math.floor(total / 60)}분`;
+  const minutes = Math.floor(total / 60);
+  return seconds
+    ? t('metrics.durationMinutesSeconds', { minutes, seconds })
+    : t('metrics.durationMinutes', { minutes });
 }
 
 export const METRICS_COLUMN_KEYS = [

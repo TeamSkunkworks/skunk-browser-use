@@ -1,4 +1,5 @@
 import { LOCAL_ACTIONS } from '../shared/exec-scope.js';
+import { t } from '../shared/i18n.js';
 
 const TAB_ACTIONS = new Set(['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']);
 const DENIED_ACTIONS = new Set([...LOCAL_ACTIONS, 'local_action', 'upload', 'save_pdf', 'save_download', 'screenshot', 'capture_screenshot', 'javascript', 'list_tools', 'call_tool']);
@@ -11,21 +12,21 @@ export const MCP_GOAL_ERRORS = Object.freeze({
 });
 
 export function normalizeMcpAllowedHosts(value = []) {
-  if (!Array.isArray(value)) throw new Error('allowedHosts는 호스트 이름 배열이어야 합니다.');
+  if (!Array.isArray(value)) throw new Error(t('mcp.error.allowedHosts.notArray'));
   return [...new Set(value.map((host) => {
-    if (typeof host !== 'string' || !host || /[\s/\\?#@*%]/u.test(host)) throw new Error('allowedHosts에는 정확한 호스트 이름만 사용할 수 있습니다.');
+    if (typeof host !== 'string' || !host || /[\s/\\?#@*%]/u.test(host)) throw new Error(t('mcp.error.allowedHosts.exactOnly'));
     let url;
-    try { url = new URL(`https://${host}`); } catch { throw new Error('allowedHosts의 호스트 이름이 올바르지 않습니다.'); }
+    try { url = new URL(`https://${host}`); } catch { throw new Error(t('mcp.error.allowedHosts.invalidHost')); }
     if (!url.hostname || url.port || url.host !== url.hostname || (host.includes(':') && !/^\[[0-9a-f:.]+\]$/i.test(host))) {
-      throw new Error('allowedHosts에는 포트나 URL을 사용할 수 없습니다.');
+      throw new Error(t('mcp.error.allowedHosts.noPortOrUrl'));
     }
     if (/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) && host !== url.hostname) {
-      throw new Error('allowedHosts에는 정확한 IP 주소만 사용할 수 있습니다.');
+      throw new Error(t('mcp.error.allowedHosts.exactIpOnly'));
     }
     if (!url.hostname.startsWith('[')) {
       const hostname = url.hostname;
       if (hostname.length > 253 || !hostname.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
-        throw new Error('allowedHosts의 호스트 이름이 올바르지 않습니다.');
+        throw new Error(t('mcp.error.allowedHosts.invalidHost'));
       }
     }
     return url.hostname.toLowerCase();
