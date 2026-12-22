@@ -42,6 +42,10 @@ function customRoleSignature(matches) {
     .join('\n');
 }
 
+function snapshotRecentLogs(rows) {
+  return rows.slice(-20).map((row) => (row && typeof row === 'object' ? { ...row } : row));
+}
+
 const UPLOAD_DIRECTORY_WAIT_MS = 30000;
 
 const REF_CLEANUP_TIMEOUT_MS = 1000;
@@ -1102,7 +1106,7 @@ export class CdpController extends CdpSessionManager {
     url = url || this.cachedSnapshot?.url || '';
     title = title || this.cachedSnapshot?.title || '';
     const dialogFields = this.blockingDialogFields(target);
-    return {
+    return freezeSnapshotTree({
       url,
       title,
       visibleText: dialogFields.blockingDialog?.reason
@@ -1117,10 +1121,10 @@ export class CdpController extends CdpSessionManager {
       timestamp: Date.now(),
       screenshot: '',
       ...dialogFields,
-      consoleLogs: this.consoleLogs.slice(-20),
-      networkLogs: this.networkLogs.slice(-20),
+      consoleLogs: snapshotRecentLogs(this.consoleLogs),
+      networkLogs: snapshotRecentLogs(this.networkLogs),
       downloadText: this.downloadDetail(),
-    };
+    });
   }
 
   async readMainDocument(tabId) {
@@ -1245,8 +1249,8 @@ export class CdpController extends CdpSessionManager {
       return freezeSnapshotTree({
         ...this.cachedSnapshot,
         siteTools: siteToolNames,
-        consoleLogs: this.consoleLogs.slice(-20),
-        networkLogs: this.networkLogs.slice(-20),
+        consoleLogs: snapshotRecentLogs(this.consoleLogs),
+        networkLogs: snapshotRecentLogs(this.networkLogs),
         downloadText: this.downloadDetail(),
         ...this.blockingDialogFields(target),
         screenshot: '',
@@ -1288,8 +1292,8 @@ export class CdpController extends CdpSessionManager {
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
-    snapshot.consoleLogs = this.consoleLogs.slice(-20);
-    snapshot.networkLogs = this.networkLogs.slice(-20);
+    snapshot.consoleLogs = snapshotRecentLogs(this.consoleLogs);
+    snapshot.networkLogs = snapshotRecentLogs(this.networkLogs);
     snapshot.downloadText = this.downloadDetail();
     snapshot.screenshot = '';
     snapshot.snapshotMs = Date.now() - started;

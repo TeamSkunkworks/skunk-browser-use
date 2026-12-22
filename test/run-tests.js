@@ -39,7 +39,8 @@ import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '.
 import { createStepMetric, accumulateBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/history/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/history/run-history.js';
-import { BridgeClient, QUERY_ACTION_HISTORY_LIMIT, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/shared/query-action-limits.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/settings/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/settings/user-instructions.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';

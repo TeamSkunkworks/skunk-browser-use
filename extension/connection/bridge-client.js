@@ -52,8 +52,6 @@ const QUERY_ACTION_FIELDS = [
   'resultSchemaPreviousAnswer',
 ];
 
-export { QUERY_ACTION_HISTORY_LIMIT };
-
 export function buildQueryActionPayload(params) {
   const payload = {};
   for (const key of QUERY_ACTION_FIELDS) {

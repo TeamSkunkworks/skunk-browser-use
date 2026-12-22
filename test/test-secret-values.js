@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { runLocalAction } from '../bridge/local/local-actions.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
-import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/connection/bridge-client.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/shared/query-action-limits.js';
+import { freezeSnapshotTree } from '../extension/agent/snapshot/dom-snapshot.js';
 import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 import { buildFindScript } from '../extension/agent/page-scripts/read.js';
@@ -2182,4 +2183,134 @@ test('CdpController freezes cached snapshots so AgentLoop run followed by MCP ob
   assert.equal(Object.isFrozen(postRunSnapshot), true);
   assert.equal(Object.isFrozen(postRunSnapshot.documentSources), true);
   assert.equal(Object.isFrozen(postRunSnapshot.unreadFrames), true);
+});
+
+test('CdpController snapshot freezing clones log rows so subsequent network events keep mutating networkLogs', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 12, windowId: 1, url: LOGIN, title: 'Network Page' };
+  let debuggerListener = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+    },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: {
+        addListener(fn) { debuggerListener = fn; },
+        removeListener(fn) { if (debuggerListener === fn) debuggerListener = null; },
+      },
+    },
+  };
+  const cdp = new CdpController();
+  t.after(async () => {
+    await cdp.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  cdp.readMainDocument = async () => ({ id: 'doc-12', url: LOGIN });
+  cdp.scopeFor = async () => ({ tabId: 12 });
+  cdp.evaluateScoped = async () => ({ url: LOGIN, fingerprint: 'stable-fp-12' });
+  cdp.collectChildFrames = async () => {};
+  cdp.readDomSnapshot = async () => ({
+    url: LOGIN,
+    title: 'Network Page',
+    visibleText: 'Loading',
+    interactiveElements: [],
+    documentSources: [LOGIN],
+  });
+
+  await cdp.beginSession(12);
+  assert.equal(typeof debuggerListener, 'function');
+
+  cdp.pushConsole('log', 'initial console line');
+  debuggerListener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'r1',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://example.com/a.js' },
+  });
+  debuggerListener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'r-redir',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://example.com/old' },
+  });
+  debuggerListener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'r-fail',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://example.com/fail' },
+  });
+  debuggerListener({ tabId: 12 }, 'Network.webSocketCreated', {
+    requestId: 'ws1',
+    url: 'wss://example.com/socket',
+  });
+
+  const freshSnapshot = await cdp.takeSnapshot(12, { discoverSiteTools: false });
+  const cachedSnapshot = await cdp.takeSnapshot(12, { discoverSiteTools: false });
+  const dialogSnap = await cdp.dialogSnapshot(12, { tabId: 12 });
+
+  for (const snap of [freshSnapshot, cachedSnapshot, dialogSnap]) {
+    assert.equal(Object.isFrozen(snap.networkLogs), true);
+    assert.equal(Object.isFrozen(snap.networkLogs[0]), true);
+    assert.equal(Object.isFrozen(snap.consoleLogs), true);
+    assert.equal(Object.isFrozen(snap.consoleLogs[0]), true);
+    assert.equal(snap.networkLogs[0].status, '');
+  }
+
+  assert.doesNotThrow(() => {
+    debuggerListener({ tabId: 12 }, 'Network.responseReceived', {
+      requestId: 'r1',
+      type: 'Fetch',
+      response: { url: 'https://example.com/a.js', status: 200 },
+    });
+    debuggerListener({ tabId: 12 }, 'Network.requestWillBeSent', {
+      requestId: 'r-redir',
+      type: 'Fetch',
+      redirectResponse: { status: 302 },
+      request: { method: 'GET', url: 'https://example.com/new' },
+    });
+    debuggerListener({ tabId: 12 }, 'Network.loadingFailed', {
+      requestId: 'r-fail',
+      type: 'Fetch',
+      errorText: 'net::ERR_FAILED',
+    });
+    debuggerListener({ tabId: 12 }, 'Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws1',
+      response: { status: 101 },
+    });
+    debuggerListener({ tabId: 12 }, 'Network.webSocketClosed', {
+      requestId: 'ws1',
+    });
+  });
+
+  assert.equal(cdp.networkLogs.find((row) => row.url === 'https://example.com/a.js')?.status, 200);
+  const redirected = cdp.networkLogs.find((row) => row.url === 'https://example.com/old');
+  assert.equal(redirected?.status, 302);
+  assert.equal(redirected?.redirectTo, 'https://example.com/new');
+  assert.equal(cdp.networkLogs.find((row) => row.url === 'https://example.com/fail')?.status, 'net::ERR_FAILED');
+  const wsRow = cdp.networkLogs.find((row) => row.url === 'wss://example.com/socket');
+  assert.equal(wsRow?.status, 101);
+  assert.equal(wsRow?.closed, true);
+  assert.equal(Object.isFrozen(cdp.networkLogs[0]), false);
+  assert.equal(freshSnapshot.networkLogs[0].status, '', 'frozen snapshot log copy stays immutable');
+});
+
+test('freezeSnapshotTree deeply freezes unfrozen subtrees and skips already-frozen nodes', () => {
+  const freshTree = {
+    title: 'Root',
+    nested: [{ value: 'a' }],
+  };
+  freezeSnapshotTree(freshTree);
+  assert.equal(Object.isFrozen(freshTree), true);
+  assert.equal(Object.isFrozen(freshTree.nested), true);
+  assert.equal(Object.isFrozen(freshTree.nested[0]), true);
+
+  const mutableChild = { value: 'still-mutable' };
+  const preFrozenParent = Object.freeze({ child: mutableChild });
+  const wrapper = { preFrozenParent };
+  freezeSnapshotTree(wrapper);
+  assert.equal(Object.isFrozen(wrapper), true);
+  assert.equal(Object.isFrozen(preFrozenParent), true);
+  assert.equal(Object.isFrozen(mutableChild), false);
 });
