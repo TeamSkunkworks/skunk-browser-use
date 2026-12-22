@@ -91,14 +91,14 @@ function envValue(env, name) {
   }
 }
 
-async function resolveAuthStore(cli) {
+async function resolveAuthStore(cli, { allowOsHomedir = cli.env === process.env } = {}) {
   const env = cli.env ?? {};
   const codexHomeOverride = envValue(env, 'CODEX_HOME');
   const configuredHome = typeof codexHomeOverride === 'string' ? codexHomeOverride.trim() : '';
   const home = envValue(env, 'HOME');
   const profile = envValue(env, 'USERPROFILE');
   const userHome = (process.platform === 'win32' ? profile || home : home || profile)
-    || (env === process.env ? os.homedir() : '');
+    || (allowOsHomedir ? os.homedir() : '');
   const codexHome = configuredHome || (userHome && path.join(userHome, '.codex'));
   if (!codexHome) return 'file';
   let config;
@@ -307,7 +307,7 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
     return exec(args, { cli: scopedCli, signal, timeoutMs: stepTimeoutMs });
   };
   try {
-    const authStore = await resolveAuthStore(cli);
+    const authStore = await resolveAuthStore(scopedCli, { allowOsHomedir: cli.env === process.env });
     const authStoreOverride = `cli_auth_credentials_store=${JSON.stringify(authStore)}`;
     const { code, stdout, stderr } = await runStep(['-c', authStoreOverride, 'login', 'status'], STATUS_LOGIN_TIMEOUT_MS);
     const status = `${stdout}\n${stderr}`;

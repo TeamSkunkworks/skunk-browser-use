@@ -380,3 +380,161 @@ test('POSIX raw dev log writes still flush synchronously before devLog returns',
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('AgentSession.prepareDirectory cleans up newly created temp dir if close() completes during mkdtemp', async () => {
+  const originalMkdtemp = fs.promises.mkdtemp;
+  let createdDir = '';
+  let releaseMkdtemp;
+  let mkdtempStarted;
+  const startedPromise = new Promise((resolve) => { mkdtempStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseMkdtemp = resolve; });
+
+  fs.promises.mkdtemp = async (...args) => {
+    const dir = await originalMkdtemp(...args);
+    createdDir = dir;
+    mkdtempStarted();
+    await gate;
+    return dir;
+  };
+  try {
+    const session = new AgentSession({ backend: 'agy', scope: 'browser' });
+    const preparing = session.prepareDirectory();
+    await startedPromise;
+    await session.close();
+    releaseMkdtemp();
+    await assert.rejects(preparing, { name: 'AgentSessionError', message: /session ended/ });
+    assert.ok(createdDir);
+    assert.equal(session.dead, true);
+    assert.equal(session.dir, '');
+    assert.equal(activeSessionDirs.has(createdDir), false);
+    assert.equal(fs.existsSync(createdDir), false);
+  } finally {
+    fs.promises.mkdtemp = originalMkdtemp;
+    if (createdDir && fs.existsSync(createdDir)) {
+      await fs.promises.rm(createdDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('AgySession.start aborts and cleans up without spawning if close() runs during startup awaits', async () => {
+  for (const stage of ['prepareDirectory', 'writeAgentDefinition', 'spawnEnv']) {
+    const session = new AgySession({
+      goal: `close during ${stage}`,
+      scope: 'browser',
+      isolateHome: true,
+      agyPath: process.execPath,
+    });
+    session.args = () => ['-e', 'setInterval(() => {}, 1000)'];
+    let observedDir = '';
+    const original = session[stage].bind(session);
+    session[stage] = async (...args) => {
+      if (stage === 'prepareDirectory') {
+        await original(...args);
+        observedDir = session.dir;
+        await session.close();
+        return;
+      }
+      observedDir = session.dir;
+      const pending = original(...args);
+      await session.close();
+      return pending;
+    };
+    try {
+      await assert.rejects(session.start(), { name: 'AgentSessionError', message: /agy session ended/ });
+      assert.equal(session.dead, true, `${stage}: session must remain dead`);
+      assert.equal(session.proc, null, `${stage}: must not spawn orphan process`);
+      assert.equal(session.dir, '', `${stage}: dir must be cleared`);
+      if (observedDir) {
+        assert.equal(activeSessionDirs.has(observedDir), false, `${stage}: dir must not remain in activeSessionDirs`);
+        assert.equal(fs.existsSync(observedDir), false, `${stage}: temp dir must not remain on disk`);
+      }
+    } finally {
+      await session.close();
+    }
+  }
+});
+
+test('CliSession.start aborts and closes newly created transport if close() runs during createTransport', async () => {
+  let transportClosed = false;
+  let createdDir = '';
+  let releaseTransport;
+  let transportStarted;
+  const startedPromise = new Promise((resolve) => { transportStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseTransport = resolve; });
+
+  const adapter = {
+    supportsImages: true,
+    async createTransport({ cwd }) {
+      createdDir = cwd;
+      transportStarted();
+      await gate;
+      return {
+        async request() {
+          throw new Error('should not be called');
+        },
+        async close() {
+          transportClosed = true;
+        },
+      };
+    },
+  };
+
+  const session = new CliSession({ backend: 'codex', scope: 'browser', goal: 'close race' }, adapter, { path: 'codex', env: {} });
+  try {
+    const starting = session.start();
+    await startedPromise;
+    await session.close();
+    releaseTransport();
+    await assert.rejects(starting, { name: 'AgentSessionError', message: /codex session ended/ });
+    assert.equal(session.dead, true);
+    assert.equal(session.transport, null);
+    assert.equal(transportClosed, true, 'newly created transport must be closed when session closed concurrently');
+    assert.equal(session.dir, '');
+    assert.ok(createdDir);
+    assert.equal(activeSessionDirs.has(createdDir), false);
+    assert.equal(fs.existsSync(createdDir), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test('codexBackend.checkStatus uses the process.env snapshot for resolveAuthStore', async () => {
+  const codexHomeA = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-home-snap-a-'));
+  const codexHomeB = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-home-snap-b-'));
+  await fs.promises.writeFile(path.join(codexHomeA, 'config.toml'), 'cli_auth_credentials_store = "keyring"\n', 'utf8');
+  await fs.promises.writeFile(path.join(codexHomeB, 'config.toml'), 'cli_auth_credentials_store = "ephemeral"\n', 'utf8');
+  const prevCodexHome = process.env.CODEX_HOME;
+  const seenArgs = [];
+  const seenEnvs = [];
+  try {
+    process.env.CODEX_HOME = codexHomeA;
+    const cli = {
+      path: 'codex',
+      env: process.env,
+      spawn() {
+        throw new Error('spawn should not be called');
+      },
+    };
+    const statusPromise = codexBackend.checkStatus({
+      cli,
+      async run(args, opts) {
+        seenArgs.push(args);
+        seenEnvs.push(opts?.cli?.env?.CODEX_HOME);
+        if (args.includes('status')) return { code: 0, stdout: 'Logged in', stderr: '' };
+        if (args.includes('resume')) return { code: 0, stdout: '  --output-schema\n', stderr: '' };
+        if (args.includes('--help')) return { code: 0, stdout: '  --ignore-user-config\n  --ignore-rules\n  --output-schema\n', stderr: '' };
+        return { code: 1, stdout: '', stderr: '' };
+      },
+    });
+    process.env.CODEX_HOME = codexHomeB;
+    const status = await statusPromise;
+    assert.equal(status.loggedIn, true);
+    assert.ok(seenArgs[0].includes('cli_auth_credentials_store="keyring"'));
+    assert.equal(seenEnvs[0], codexHomeA);
+  } finally {
+    if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevCodexHome;
+    await fs.promises.rm(codexHomeA, { recursive: true, force: true });
+    await fs.promises.rm(codexHomeB, { recursive: true, force: true });
+  }
+});

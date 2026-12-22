@@ -195,15 +195,34 @@ export class AgentSession {
 
   async prepareDirectory() {
     if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(imageAttachmentScopeMessage());
+    if (this.dead) throw new AgentSessionError(`${this.backend} session ended`);
     await retryPendingCleanupAsync();
-    this.dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-browser-'));
-    activeSessionDirs.add(this.dir);
-    try {
-      await fs.promises.writeFile(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
-    } catch (err) {
-      console.warn(`Failed to write PID file in ${this.dir}:`, err);
+    if (this.dead) throw new AgentSessionError(`${this.backend} session ended`);
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-browser-'));
+    if (this.dead) {
+      await cleanupDirAsync(dir);
+      throw new AgentSessionError(`${this.backend} session ended`);
     }
-    if (!this.inlineImages) await this.writeAttachments();
+    this.dir = dir;
+    activeSessionDirs.add(dir);
+    try {
+      await fs.promises.writeFile(path.join(dir, '.owner-pid'), String(process.pid), 'utf8');
+    } catch (err) {
+      if (!this.dead) console.warn(`Failed to write PID file in ${dir}:`, err);
+    }
+    if (this.dead) {
+      activeSessionDirs.delete(dir);
+      if (await cleanupDirAsync(dir) && this.dir === dir) this.dir = '';
+      throw new AgentSessionError(`${this.backend} session ended`);
+    }
+    if (!this.inlineImages) {
+      await this.writeAttachments();
+      if (this.dead) {
+        activeSessionDirs.delete(dir);
+        if (await cleanupDirAsync(dir) && this.dir === dir) this.dir = '';
+        throw new AgentSessionError(`${this.backend} session ended`);
+      }
+    }
   }
 
   async writeAttachments() {

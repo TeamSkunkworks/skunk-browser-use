@@ -8,6 +8,7 @@ import { cleanupError } from './cli-process-group.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
+import { cleanupDirAsync } from './session-directories.js';
 import { imageAttachmentsAllowed } from '../../extension/shared/exec-scope.js';
 
 const externalBackends = { claude: claudeBackend, codex: codexBackend, grok: grokBackend };
@@ -203,18 +204,28 @@ export class CliSession extends AgentSession {
     if (!this.adapter.supportsImages && (this.attachments.length || this.screenToModel)) {
       throw new Error(`${this.backend} does not support images in the browser bridge.`);
     }
+    this.dead = false;
+    let dir = '';
     try {
       await this.prepareDirectory();
+      dir = this.dir;
+      if (this.dead) throw new AgentSessionError(`${this.backend} session ended`);
       this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
       const { model, effort } = this.modelSettings;
-      if (this.backend === 'grok') this.#probeScope = createAgentProcessScope(this.cli, this.dir, this.backend);
-      this.transport = await this.adapter.createTransport({
-        cli: this.cli, cwd: this.dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts,
+      if (this.backend === 'grok') this.#probeScope = createAgentProcessScope(this.cli, dir, this.backend);
+      const transport = await this.adapter.createTransport({
+        cli: this.cli, cwd: dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts,
         run: this.#probeScope?.run,
       });
-      this.dead = false;
+      if (this.dead) {
+        await transport?.close?.();
+        throw new AgentSessionError(`${this.backend} session ended`);
+      }
+      this.transport = transport;
     } catch (err) {
+      const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
       await this.close();
+      if (dirClearedBeforeClose) await cleanupDirAsync(dir);
       throw err;
     }
   }
