@@ -135,7 +135,9 @@ function createMockSnapshotEnv({ elements = [], form = null, activeEl = null, ex
       if (selector === 'button, input[type="submit" i], input[type="image" i]') {
         return elements.filter((el) => el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && ['submit', 'image'].includes(el.type)));
       }
-      if (selector.includes('button') && selector.includes('input')) return elements;
+      if (selector.includes('button') && selector.includes('input')) {
+        return elements.filter((el) => el.tagName === 'BUTTON' || el.tagName === 'INPUT');
+      }
       return [];
     },
     createTreeWalker() {
@@ -198,13 +200,20 @@ function createMockSnapshotEnv({ elements = [], form = null, activeEl = null, ex
   };
 }
 
-test('createAncestorClipping caches styleOf and ownClipOf across 500 siblings and invalidates newly collapsed panels', () => {
+test('createAncestorClipping caches ownClipOf across 500 siblings and invalidates newly collapsed panels', () => {
   const ctx = vm.createContext({});
   vm.runInContext(ancestorClippingHelpersSource(), ctx);
 
   let containerStyleCalls = 0;
   let containerRectCalls = 0;
-  let containerLayoutReads = 0;
+  const containerLayoutReads = {
+    offsetWidth: 0,
+    offsetHeight: 0,
+    clientLeft: 0,
+    clientTop: 0,
+    clientWidth: 0,
+    clientHeight: 0,
+  };
 
   const doc = { documentElement: null, body: null, scrollingElement: null };
   const html = { tagName: 'HTML', ownerDocument: doc, parentElement: null, parentNode: doc };
@@ -223,12 +232,12 @@ test('createAncestorClipping caches styleOf and ownClipOf across 500 siblings an
       containerRectCalls += 1;
       return { left: 10, top: 20, right: 310, bottom: 220, width: 300, height: 200 };
     },
-    get offsetWidth() { containerLayoutReads += 1; return 300; },
-    get offsetHeight() { containerLayoutReads += 1; return 200; },
-    get clientLeft() { containerLayoutReads += 1; return 0; },
-    get clientTop() { containerLayoutReads += 1; return 0; },
-    get clientWidth() { containerLayoutReads += 1; return 300; },
-    get clientHeight() { containerLayoutReads += 1; return 200; },
+    get offsetWidth() { containerLayoutReads.offsetWidth += 1; return 300; },
+    get offsetHeight() { containerLayoutReads.offsetHeight += 1; return 200; },
+    get clientLeft() { containerLayoutReads.clientLeft += 1; return 0; },
+    get clientTop() { containerLayoutReads.clientTop += 1; return 0; },
+    get clientWidth() { containerLayoutReads.clientWidth += 1; return 300; },
+    get clientHeight() { containerLayoutReads.clientHeight += 1; return 200; },
   };
 
   const siblings = Array.from({ length: 500 }, (_, i) => ({
@@ -261,9 +270,16 @@ test('createAncestorClipping caches styleOf and ownClipOf across 500 siblings an
     assert.equal(clip.collapsed, false);
   }
 
-  assert.equal(containerStyleCalls, 1);
+  assert.equal(containerStyleCalls, 2);
   assert.equal(containerRectCalls, 1);
-  assert.equal(containerLayoutReads, 6);
+  assert.deepEqual(containerLayoutReads, {
+    offsetWidth: 1,
+    offsetHeight: 1,
+    clientLeft: 1,
+    clientTop: 1,
+    clientWidth: 1,
+    clientHeight: 1,
+  });
 
   const mockRoot = {
     querySelectorAll: (selector) => selector === '[aria-expanded="false"][aria-controls]'
@@ -371,9 +387,16 @@ test('inPageSnapshot caches enterFormActionOf per form and deepActiveElement per
   });
   const snapshot = vm.runInContext(getSnapshotScript(), sandbox);
 
+  const expectedWildcardScans = {
+    discoverDocRoots: 1,
+    composeFrameTexts: 1,
+  };
   assert.equal(env.queryCounts.get('button, input[type="submit" i], input[type="image" i]'), 1);
   assert.equal(env.getActiveElementReads(), 1);
-  assert.equal(env.queryCounts.get('*'), 2);
+  assert.equal(
+    env.queryCounts.get('*'),
+    expectedWildcardScans.discoverDocRoots + expectedWildcardScans.composeFrameTexts,
+  );
 
   for (let i = 0; i < inputs.length; i += 1) {
     assert.equal(snapshot.interactiveElements[i].enterFormAction, 'https://example.test/custom-submit');
@@ -436,4 +459,238 @@ test('interactionScope modalsOf avoids wildcard scans and composePageText reuses
   assert.equal(text, 'Modal content');
   assert.equal(queries.filter((selector) => selector === '*').length, 0);
   assert.equal(bodyChildReads, 1);
+
+  queries.length = 0;
+  const fallbackText = composePageText(doc, { roots: [] });
+  assert.equal(fallbackText, 'Modal content');
+
+  const shadowText = createMockElement('p', { id: 'shadow-p', text: 'Shadow body text', doc });
+  const shadowRoot = {
+    nodeType: 11,
+    childNodes: [shadowText],
+    querySelectorAll: () => [],
+  };
+  const shadowHost = createMockElement('div', { id: 'shadow-host', doc });
+  shadowHost.shadowRoot = shadowRoot;
+  shadowHost.childNodes = [];
+  shadowText.parentElement = null;
+  shadowText.parentNode = shadowRoot;
+
+  let shadowBodyChildReads = 0;
+  const shadowDoc = {
+    nodeType: 9,
+    defaultView: {
+      innerWidth: 1280,
+      innerHeight: 800,
+      getComputedStyle: (node) => node?._style || { display: 'block', visibility: 'visible', opacity: '1' },
+    },
+    body: {
+      nodeType: 1,
+      tagName: 'BODY',
+      _style: { display: 'block', visibility: 'visible', opacity: '1' },
+      matches: () => false,
+      get childNodes() {
+        shadowBodyChildReads += 1;
+        return [shadowHost];
+      },
+    },
+    querySelectorAll: () => [],
+  };
+  shadowHost.ownerDocument = shadowDoc;
+  shadowHost.parentElement = shadowDoc.body;
+  shadowHost.parentNode = shadowDoc.body;
+  shadowText.ownerDocument = shadowDoc;
+
+  const shadowComposed = composePageText(shadowDoc, { roots: [shadowDoc, shadowRoot] });
+  const readsWithKnownRoots = shadowBodyChildReads;
+  shadowBodyChildReads = 0;
+  const shadowComposedWithoutRoots = composePageText(shadowDoc);
+  const readsWithoutKnownRoots = shadowBodyChildReads;
+  assert.equal(shadowComposed, 'Shadow body text');
+  assert.equal(shadowComposedWithoutRoots, 'Shadow body text');
+  assert.ok(readsWithKnownRoots < readsWithoutKnownRoots);
+});
+
+test('inPageSnapshot clearAgyRefs cleans stale refs across closed details iframes and shadow-root iframes', () => {
+  function createSubRoot({ nodeType, url = '', elements = [], frames = [], hosts = [], refCounterValue = null }) {
+    const win = nodeType === 9
+      ? {
+          innerWidth: 400,
+          innerHeight: 300,
+          location: { href: url, origin: 'https://example.test' },
+          getComputedStyle: (node) => node?._style || { display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', contain: 'none' },
+        }
+      : null;
+    if (win && refCounterValue !== null) {
+      win[Symbol.for('agy.refCounter')] = refCounterValue;
+    }
+    const allNodes = [...hosts, ...frames, ...elements];
+    const root = {
+      nodeType,
+      URL: url,
+      title: '',
+      contentType: 'text/html',
+      visibilityState: 'visible',
+      designMode: 'off',
+      defaultView: win,
+      documentElement: null,
+      body: null,
+      scrollingElement: null,
+      activeElement: null,
+      childNodes: allNodes,
+      getElementById: (id) => allNodes.find((el) => el.id === id) || null,
+      querySelector: () => null,
+      querySelectorAll(selector) {
+        if (selector === '*') return allNodes;
+        if (selector === 'iframe, frame') return frames;
+        if (selector === '[data-agy-ref],[data-agy-found]') {
+          return elements.filter((el) => el.hasAttribute('data-agy-ref') || el.hasAttribute('data-agy-found'));
+        }
+        if (selector.includes('button') && selector.includes('input')) {
+          return elements.filter((el) => el.tagName === 'BUTTON' || el.tagName === 'INPUT');
+        }
+        return [];
+      },
+      createTreeWalker: () => ({ nextNode: () => null }),
+    };
+    if (nodeType === 9) {
+      const html = createMockElement('html', { doc: root });
+      const body = createMockElement('body', { doc: root, parent: html });
+      body.childNodes = allNodes;
+      root.documentElement = html;
+      root.body = body;
+      for (const node of allNodes) {
+        node.ownerDocument = root;
+        if (!node.parentElement) {
+          node.parentElement = body;
+          node.parentNode = body;
+        }
+      }
+    }
+    return root;
+  }
+
+  const hiddenNestedShadowStale = createMockElement('span', {
+    id: 'hidden-iframe-shadow-stale',
+    attrs: { 'data-agy-ref': '501', 'data-agy-found': '1' },
+  });
+  const hiddenNestedShadow = createSubRoot({
+    nodeType: 11,
+    elements: [hiddenNestedShadowStale],
+  });
+  const hiddenIframeShadowHost = createMockElement('div', { id: 'hidden-iframe-shadow-host' });
+  hiddenIframeShadowHost.shadowRoot = hiddenNestedShadow;
+
+  const hiddenIframeStale = createMockElement('span', {
+    id: 'hidden-iframe-stale',
+    attrs: { 'data-agy-ref': '500', 'data-agy-found': '1' },
+  });
+  const hiddenIframeDoc = createSubRoot({
+    nodeType: 9,
+    url: 'https://example.test/hidden-frame',
+    elements: [hiddenIframeStale],
+    hosts: [hiddenIframeShadowHost],
+    refCounterValue: 777,
+  });
+  hiddenNestedShadowStale.ownerDocument = hiddenIframeDoc;
+  hiddenNestedShadowStale.parentNode = hiddenNestedShadow;
+
+  const closedDetails = createMockElement('details', { id: 'closed-details' });
+  closedDetails.open = false;
+  const hiddenIframe = createMockElement('iframe', {
+    id: 'closed-details-iframe',
+    parent: closedDetails,
+    rect: { x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 },
+  });
+  hiddenIframe.contentDocument = hiddenIframeDoc;
+
+  const shadowIframeButton = createMockElement('button', {
+    id: 'shadow-iframe-btn',
+    text: 'Frame Action',
+    attrs: { 'data-agy-ref': '2', 'data-agy-found': '1' },
+    rect: { x: 15, y: 15, left: 15, top: 15, right: 115, bottom: 45, width: 100, height: 30 },
+  });
+  const shadowIframeStale = createMockElement('span', {
+    id: 'shadow-iframe-stale',
+    attrs: { 'data-agy-ref': '600', 'data-agy-found': '1' },
+  });
+  const shadowIframeDoc = createSubRoot({
+    nodeType: 9,
+    url: 'https://example.test/shadow-frame',
+    elements: [shadowIframeButton, shadowIframeStale],
+  });
+  const shadowIframe = createMockElement('iframe', {
+    id: 'shadow-iframe',
+    rect: { x: 20, y: 20, left: 20, top: 20, right: 320, bottom: 220, width: 300, height: 200 },
+  });
+  shadowIframe.contentDocument = shadowIframeDoc;
+
+  const shadowStale = createMockElement('span', {
+    id: 'shadow-stale',
+    attrs: { 'data-agy-ref': '601', 'data-agy-found': '1' },
+  });
+  const mainShadow = createSubRoot({
+    nodeType: 11,
+    elements: [shadowStale],
+    frames: [shadowIframe],
+  });
+  const mainShadowHost = createMockElement('div', { id: 'main-shadow-host' });
+  mainShadowHost.shadowRoot = mainShadow;
+
+  const mainButton = createMockElement('button', {
+    id: 'main-btn',
+    text: 'Main Action',
+    attrs: { 'data-agy-ref': '1' },
+  });
+  const mainStale = createMockElement('span', {
+    id: 'main-stale',
+    attrs: { 'data-agy-ref': '700', 'data-agy-found': '1' },
+  });
+
+  const env = createMockSnapshotEnv({
+    elements: [mainButton, mainStale, closedDetails, hiddenIframe, mainShadowHost],
+    extraQueryNodes: {
+      'iframe, frame': [hiddenIframe],
+    },
+  });
+  shadowStale.ownerDocument = env.doc;
+  shadowStale.parentNode = mainShadow;
+  shadowIframe.ownerDocument = env.doc;
+  shadowIframe.parentNode = mainShadow;
+  closedDetails.parentElement = env.doc.body;
+  closedDetails.parentNode = env.doc.body;
+  hiddenIframe.parentElement = closedDetails;
+  hiddenIframe.parentNode = closedDetails;
+
+  const sandbox = vm.createContext({
+    window: env.win,
+    document: env.doc,
+    URL,
+    getComputedStyle: env.win.getComputedStyle,
+  });
+
+  const snapshot = vm.runInContext(getSnapshotScript(), sandbox);
+  assert.equal(snapshot.interactiveElements.length, 2);
+  assert.equal(snapshot.interactiveElements[0].id, 'main-btn');
+  assert.equal(snapshot.interactiveElements[1].id, 'shadow-iframe-btn');
+  assert.equal(snapshot.interactiveElements[1].found, true);
+
+  for (const stale of [mainStale, shadowStale, shadowIframeStale, hiddenIframeStale, hiddenNestedShadowStale]) {
+    assert.equal(stale.getAttribute('data-agy-ref'), null, `expected stale ref cleared on ${stale.id}`);
+    assert.equal(stale.getAttribute('data-agy-found'), null, `expected stale found cleared on ${stale.id}`);
+  }
+  assert.equal(shadowIframeButton.getAttribute('data-agy-ref'), '2');
+  assert.equal(shadowIframeButton.getAttribute('data-agy-found'), null);
+  assert.equal(hiddenIframeDoc.defaultView[Symbol.for('agy.refCounter')], undefined);
+
+  hiddenIframeStale.setAttribute('data-agy-ref', '800');
+  hiddenIframeStale.setAttribute('data-agy-found', '1');
+  shadowIframeStale.setAttribute('data-agy-ref', '801');
+  shadowIframeStale.setAttribute('data-agy-found', '1');
+  const stableSnapshot = vm.runInContext(getSnapshotScript({ stableRefs: true, refBase: 1000, refBases: [1000] }), sandbox);
+  assert.equal(stableSnapshot.interactiveElements.length, 2);
+  assert.equal(hiddenIframeStale.getAttribute('data-agy-ref'), null);
+  assert.equal(hiddenIframeStale.getAttribute('data-agy-found'), null);
+  assert.equal(shadowIframeStale.getAttribute('data-agy-ref'), null);
+  assert.equal(shadowIframeStale.getAttribute('data-agy-found'), null);
 });

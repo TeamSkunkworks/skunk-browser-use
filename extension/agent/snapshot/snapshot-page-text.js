@@ -228,7 +228,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
   }
 
   const hasProvidedModals = Array.isArray(providedModals);
-  const knownRoots = Array.isArray(roots) ? roots : null;
+  const knownRoots = Array.isArray(roots) && roots.includes(doc) ? roots : null;
 
   function locate() {
     if (!styled) {
@@ -243,7 +243,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
       }
       return { regions, main, modals: hasProvidedModals ? providedModals : selectActiveModals(modals) };
     }
-    const docHasShadow = knownRoots ? knownRoots.length > 1 : hasShadowRoot(doc.body);
+    const docHasShadow = knownRoots ? knownRoots.some((root) => root !== doc) : hasShadowRoot(doc.body);
     if (!docHasShadow) {
       let regions = [];
       let main = null;

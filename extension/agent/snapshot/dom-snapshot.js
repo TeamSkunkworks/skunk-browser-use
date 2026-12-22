@@ -531,14 +531,6 @@ export function iconAltTextOf(el, ancestorClipOf) {
 
 function createAncestorClipping(styleOf) {
   const unboundedClip = { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity, collapsed: false };
-  const styleCache = new WeakMap();
-  const cachedStyleOf = (el) => {
-    if (!el || typeof el !== 'object') return null;
-    if (styleCache.has(el)) return styleCache.get(el);
-    const style = styleOf(el);
-    styleCache.set(el, style);
-    return style;
-  };
   let clipCache = new WeakMap();
   const ownClipCache = new WeakMap();
   const collapsedPanels = new WeakSet();
@@ -565,7 +557,7 @@ function createAncestorClipping(styleOf) {
     const offsetHeight = el.offsetHeight;
     const scaleX = offsetWidth > 0 ? rect.width / offsetWidth : 1;
     const scaleY = offsetHeight > 0 ? rect.height / offsetHeight : 1;
-    const style = contentBox ? cachedStyleOf(el) : null;
+    const style = contentBox ? styleOf(el) : null;
     const paddingLeft = contentBox ? (parseFloat(style?.paddingLeft) || 0) * scaleX : 0;
     const paddingRight = contentBox ? (parseFloat(style?.paddingRight) || 0) * scaleX : 0;
     const paddingTop = contentBox ? (parseFloat(style?.paddingTop) || 0) * scaleY : 0;
@@ -621,7 +613,7 @@ function createAncestorClipping(styleOf) {
     const doc = el.ownerDocument;
     if (el === doc?.scrollingElement || el === doc?.documentElement) return true;
     if (el !== doc?.body || doc.documentElement?.tagName !== 'HTML' || el.tagName !== 'BODY') return false;
-    const rootStyle = cachedStyleOf(doc.documentElement);
+    const rootStyle = styleOf(doc.documentElement);
     return rootStyle
       && (rootStyle.overflowX || rootStyle.overflow || 'visible') === 'visible'
       && (rootStyle.overflowY || rootStyle.overflow || 'visible') === 'visible'
@@ -632,7 +624,7 @@ function createAncestorClipping(styleOf) {
   function ownClipOf(el) {
     if (!el || typeof el !== 'object') return unboundedClip;
     if (ownClipCache.has(el)) return ownClipCache.get(el);
-    const style = cachedStyleOf(el);
+    const style = styleOf(el);
     let clip = unboundedClip;
     if (style && style.display !== 'none' && style.display !== 'contents' && style.display !== 'inline'
         && !viewportOverflowOf(el, style)) {
@@ -653,11 +645,11 @@ function createAncestorClipping(styleOf) {
   function ancestorClipOf(el) {
     if (!el) return unboundedClip;
     if (clipCache.has(el)) return clipCache.get(el);
-    const style = cachedStyleOf(el);
+    const style = styleOf(el);
     let parent = parentNodeOf(el);
     if (style?.position === 'absolute' || style?.position === 'fixed') {
       const fixed = style.position === 'fixed';
-      while (parent && !establishesContainingBlock(parent, cachedStyleOf(parent), fixed)) {
+      while (parent && !establishesContainingBlock(parent, styleOf(parent), fixed)) {
         parent = parentNodeOf(parent);
       }
     }
@@ -666,7 +658,7 @@ function createAncestorClipping(styleOf) {
     return clip;
   }
 
-  return { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf, styleOf: cachedStyleOf };
+  return { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf };
 }
 
 export function ancestorClippingHelpersSource() {
@@ -721,7 +713,15 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return FRAME_CONTEXT?.viewport || { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
     }
 
-    const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf, styleOf } = createAncestorClipping(computedStyleOf);
+    const styleCache = new WeakMap();
+    const styleOf = (el) => {
+      if (!el || typeof el !== 'object') return null;
+      if (styleCache.has(el)) return styleCache.get(el);
+      const style = computedStyleOf(el);
+      styleCache.set(el, style);
+      return style;
+    };
+    const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(styleOf);
 
     const rootNodes = new WeakMap();
     const docRootsCache = new WeakMap();
