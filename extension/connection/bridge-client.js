@@ -78,6 +78,18 @@ const TOKEN_ENCODING_CHUNK_SIZE = 8192;
 const ABORTED_QUERY_LIMIT = 32;
 const ABORTED_QUERY_TTL_MS = 30_000;
 
+function createRequestId(prefix) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function createAbortError(messageKey, signal) {
+  return Object.assign(new Error(t(messageKey)), {
+    name: 'AbortError',
+    aborted: true,
+    reason: signal?.reason,
+  });
+}
+
 export class BridgeClient {
   constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS } = {}) {
     this.host = host;
@@ -306,6 +318,58 @@ export class BridgeClient {
     return promise;
   }
 
+  #sendPendingRequest({
+    id,
+    kind,
+    payload,
+    timeoutMs,
+    onTimeout,
+    signal,
+    onAbort,
+    mapResult,
+    onSent,
+    socket = this.ws,
+  }) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let handleAbort = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (signal && handleAbort) signal.removeEventListener('abort', handleAbort);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+      const fail = (err) => finish(reject, err);
+      const timeout = setTimeout(() => {
+        if (settled) return;
+        onTimeout(fail);
+      }, timeoutMs);
+
+      if (signal && onAbort) {
+        handleAbort = () => {
+          if (settled) return;
+          onAbort(fail);
+        };
+        signal.addEventListener('abort', handleAbort, { once: true });
+      }
+
+      this.pendingRequests.set(id, {
+        kind,
+        resolve: (data) => finish(resolve, mapResult ? mapResult(data) : data),
+        reject: fail,
+      });
+
+      try {
+        socket.send(JSON.stringify(payload));
+        onSent?.(id);
+      } catch (err) {
+        fail(err);
+      }
+    });
+  }
+
   async checkStatus({ force = false, backend } = {}) {
     const revision = this.endpointRevision;
     if (!this.isConnected) {
@@ -315,119 +379,71 @@ export class BridgeClient {
       throw new Error(t('bridge.error.reset'));
     }
 
-    const id = 'status_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const id = createRequestId('status');
 
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        this.pendingRequests.delete(id);
-        fn(value);
-      };
-
-      const timeout = setTimeout(() => {
-        finish(reject, Object.assign(new Error(t('conn.statusResponseTimeout')), { code: 'status_timeout' }));
-      }, force ? Math.max(this.statusTimeoutMs, FORCE_STATUS_TIMEOUT_MS) : this.statusTimeoutMs);
-
-      this.pendingRequests.set(id, {
-        kind: 'status',
-        resolve: (data) => finish(resolve, data),
-        reject: (err) => finish(reject, err),
-      });
-
-      try {
-        this.ws.send(JSON.stringify({ type: 'check_status', id, force, backend, locale: getLocale() }));
-      } catch (err) {
-        finish(reject, err);
-      }
+    return this.#sendPendingRequest({
+      id,
+      kind: 'status',
+      payload: { type: 'check_status', id, force, backend, locale: getLocale() },
+      timeoutMs: force ? Math.max(this.statusTimeoutMs, FORCE_STATUS_TIMEOUT_MS) : this.statusTimeoutMs,
+      onTimeout: (fail) => {
+        fail(Object.assign(new Error(t('conn.statusResponseTimeout')), { code: 'status_timeout' }));
+      },
     });
   }
 
   async queryAction(params, { signal, onAbortedResult, onSent } = {}) {
-    const abortedError = () => Object.assign(new Error(t('bridge.error.queryCancelled')), {
-      name: 'AbortError',
-      aborted: true,
-      reason: signal?.reason,
-    });
     if (signal?.aborted) {
-      throw abortedError();
+      throw createAbortError('bridge.error.queryCancelled', signal);
     }
     if (!this.isConnected) {
       await this.connect();
     }
     if (signal?.aborted) {
-      throw abortedError();
+      throw createAbortError('bridge.error.queryCancelled', signal);
     }
 
-    const id = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const id = createRequestId('req');
+    const connectionGeneration = this.connectionGeneration;
 
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let onAbort = null;
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-        this.pendingRequests.delete(id);
-        fn(value);
-      };
-      const timeout = setTimeout(() => {
+    return this.#sendPendingRequest({
+      id,
+      kind: 'query',
+      payload: {
+        type: 'query_action',
+        id,
+        locale: getLocale(),
+        ...buildQueryActionPayload(params),
+      },
+      timeoutMs: this.queryTimeoutMs,
+      signal,
+      onTimeout: (fail) => {
         try {
           if (this.ws && this.ws.readyState === WebSocket.OPEN) {
             this.ws.send(JSON.stringify({ type: 'stop' }));
           }
         } catch {}
-        finish(reject, new Error(t('run.queryTimeout', { cli: agentCliName(params?.backend) })));
-      }, this.queryTimeoutMs);
-
-      if (signal) {
-        onAbort = () => {
-          if (settled) return;
-          if (typeof onAbortedResult === 'function') {
-            this.#rememberAbortedQuery(id, onAbortedResult);
-          }
-          if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
-            try {
-              this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId, reason: signal.reason }));
-            } catch {}
-          }
-          finish(reject, abortedError());
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      const connectionGeneration = this.connectionGeneration;
-      this.pendingRequests.set(id, {
-        kind: 'query',
-        resolve: (data) => finish(resolve, { ...data, connectionGeneration }),
-        reject: (err) => finish(reject, err),
-      });
-
-      try {
-        this.ws.send(JSON.stringify({
-          type: 'query_action',
-          id,
-          locale: getLocale(),
-          ...buildQueryActionPayload(params),
-        }));
-        onSent?.(id);
-      } catch (err) {
-        finish(reject, err);
-      }
+        fail(new Error(t('run.queryTimeout', { cli: agentCliName(params?.backend) })));
+      },
+      onAbort: (fail) => {
+        if (typeof onAbortedResult === 'function') {
+          this.#rememberAbortedQuery(id, onAbortedResult);
+        }
+        if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try {
+            this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId, reason: signal.reason }));
+          } catch {}
+        }
+        fail(createAbortError('bridge.error.queryCancelled', signal));
+      },
+      mapResult: (data) => ({ ...data, connectionGeneration }),
+      onSent,
     });
   }
 
   async runLocalAction(action, scope, runId, { signal, runDeadlineAt, connectionGeneration, conversationId } = {}) {
-    const abortedError = () => Object.assign(new Error(t('bridge.error.localCancelled')), {
-      name: 'AbortError',
-      aborted: true,
-      reason: signal?.reason,
-    });
     if (signal?.aborted) {
-      throw abortedError();
+      throw createAbortError('bridge.error.localCancelled', signal);
     }
     if (connectionGeneration !== undefined) {
       if (connectionGeneration !== this.connectionGeneration || !this.isConnected
@@ -438,10 +454,10 @@ export class BridgeClient {
       await this.connect();
     }
     if (signal?.aborted) {
-      throw abortedError();
+      throw createAbortError('bridge.error.localCancelled', signal);
     }
 
-    const id = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const id = createRequestId('local');
     const socket = this.ws;
     const abortLocal = () => {
       if (this.ws !== socket || socket?.readyState !== WebSocket.OPEN) return;
@@ -450,51 +466,30 @@ export class BridgeClient {
       } catch {}
     };
 
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let onAbort = null;
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-        this.pendingRequests.delete(id);
-        fn(value);
-      };
-      const timeout = setTimeout(() => {
-        finish(reject, new Error(t('bridge.error.localTimeout')));
+    return this.#sendPendingRequest({
+      id,
+      kind: 'local',
+      socket,
+      payload: {
+        type: 'local_action',
+        id,
+        locale: getLocale(),
+        scope,
+        runId,
+        action,
+        ...(conversationId ? { conversationId } : {}),
+        ...(Number.isFinite(runDeadlineAt) ? { runDeadlineAt } : {}),
+      },
+      timeoutMs: this.queryTimeoutMs,
+      signal,
+      onTimeout: (fail) => {
+        fail(new Error(t('bridge.error.localTimeout')));
         abortLocal();
-      }, this.queryTimeoutMs);
-
-      if (signal) {
-        onAbort = () => {
-          if (settled) return;
-          finish(reject, abortedError());
-          if (signal.reason !== 'stopped') abortLocal();
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      this.pendingRequests.set(id, {
-        kind: 'local',
-        resolve: (data) => finish(resolve, data),
-        reject: (err) => finish(reject, err),
-      });
-
-      try {
-        socket.send(JSON.stringify({
-          type: 'local_action',
-          id,
-          locale: getLocale(),
-          scope,
-          runId,
-          action,
-          ...(conversationId ? { conversationId } : {}),
-          ...(Number.isFinite(runDeadlineAt) ? { runDeadlineAt } : {}),
-        }));
-      } catch (err) {
-        finish(reject, err);
-      }
+      },
+      onAbort: (fail) => {
+        fail(createAbortError('bridge.error.localCancelled', signal));
+        if (signal.reason !== 'stopped') abortLocal();
+      },
     });
   }
 
@@ -507,7 +502,7 @@ export class BridgeClient {
   }
 
   stop() {
-    const id = 'stop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const id = createRequestId('stop');
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch {}
     }
