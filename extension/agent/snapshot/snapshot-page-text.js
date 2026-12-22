@@ -175,10 +175,10 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
   return modals.some((modal) => backdropModalNode(doc, modal, styleOf)) ? modals : [];
 }
 
-function activeModalsIn(doc, styleOf = styleFor(doc)) {
+function activeModalsIn(doc, styleOf = styleFor(doc), roots = null) {
   const modals = [];
   try {
-    for (const root of domRoots(doc)) {
+    for (const root of (roots || domRoots(doc))) {
       for (const node of root.querySelectorAll('dialog, [aria-modal="true"]')) {
         if (modalDialogNode(node) && reachableNode(doc, node, styleOf)) modals.push(node);
       }
@@ -194,7 +194,7 @@ export function pageModalHelpersSource({ includeTraversalHelpers = true } = {}) 
   return (includeTraversalHelpers ? pageModalHelpers : modalOnlyHelpers).map((fn) => fn.toString()).join('\n');
 }
 
-export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, modals: providedModals = null } = {}) {
+export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, modals: providedModals = null, roots = null } = {}) {
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
   const mainQuery = 'main, article, [role="main"]';
   const seen = new Set();
@@ -228,6 +228,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
   }
 
   const hasProvidedModals = Array.isArray(providedModals);
+  const knownRoots = Array.isArray(roots) && roots.includes(doc) ? roots : null;
 
   function locate() {
     if (!styled) {
@@ -242,14 +243,15 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
       }
       return { regions, main, modals: hasProvidedModals ? providedModals : selectActiveModals(modals) };
     }
-    if (!hasShadowRoot(doc.body)) {
+    const docHasShadow = knownRoots ? knownRoots.some((root) => root !== doc) : hasShadowRoot(doc.body);
+    if (!docHasShadow) {
       let regions = [];
       let main = null;
       try {
         regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
         main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
       } catch {}
-      return { regions, main, modals: hasProvidedModals ? providedModals : activeModalsIn(doc, styleOf) };
+      return { regions, main, modals: hasProvidedModals ? providedModals : activeModalsIn(doc, styleOf, knownRoots) };
     }
     const regions = [];
     const modals = [];
