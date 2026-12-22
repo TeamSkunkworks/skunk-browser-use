@@ -623,21 +623,31 @@ export function createRunController({ state, dom, services, api }) {
 
   function renderSubmitQueue() {
     const focused = document.activeElement;
+    const focusedInQueue = Boolean(focused && typeof dom.submitQueueList?.contains === 'function' && dom.submitQueueList.contains(focused));
     const restoreEditor = focused?.tagName === 'TEXTAREA' && dom.submitQueuePanel.contains(focused);
+    const restoreActionKey = focusedInQueue && focused.tagName === 'BUTTON' ? focused.dataset.queueAction || null : null;
+    const restoreEntryIndex = focusedInQueue ? Number(focused.closest('li')?.dataset.queueIndex) : -1;
+    const restoreEntry = Number.isInteger(restoreEntryIndex) && restoreEntryIndex >= 0 ? services.submitQueue[restoreEntryIndex] : null;
     let queuedEditor;
+    let restoredButton;
     dom.submitQueuePanel.classList.toggle('hidden', !services.submitQueue.length);
     dom.submitQueueStatus.textContent = services.submitQueue.length
       ? t(state.queueHeld ? 'queue.held' : 'queue.count', { count: services.submitQueue.length }) : '';
     const rows = services.submitQueue.map((entry, index) => {
       const row = document.createElement('li');
+      row.dataset.queueIndex = String(index);
       const addAction = (key, action) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn btn-secondary btn-sm';
+        button.dataset.queueAction = key;
         button.textContent = t(key);
         button.setAttribute('aria-label', t('queue.itemAction', { action: t(key), index: index + 1 }));
         button.onclick = action;
         row.append(button);
+        if (restoreActionKey && entry === restoreEntry && key === restoreActionKey) {
+          restoredButton = button;
+        }
         return button;
       };
       if (state.queueEdit?.entry === entry) {
@@ -704,6 +714,11 @@ export function createRunController({ state, dom, services, api }) {
     if (restoreEditor && queuedEditor) {
       queuedEditor.focus({ preventScroll: true });
       queuedEditor.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+    } else if (restoredButton && !restoredButton.disabled) {
+      restoredButton.focus({ preventScroll: true });
+    } else if (restoreActionKey && rows.length > 0) {
+      const fallbackRow = rows[Math.min(Math.max(restoreEntryIndex, 0), rows.length - 1)];
+      fallbackRow?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
     }
   }
 

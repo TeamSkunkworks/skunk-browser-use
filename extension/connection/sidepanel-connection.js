@@ -69,8 +69,8 @@ export function createConnectionController({
           icon: 'plug',
           title: t('conn.offline.bannerTitle'),
           text: [
-            t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter'),
-            ' ', t('diag.bridge.extensionId', { extensionId: chrome.runtime.id }),
+            t('conn.offline.textBefore'), { code: 'npm start', copy: true }, t('conn.offline.textAfter'),
+            ' ', t('diag.bridge.extensionIdPrefix'), { code: chrome.runtime.id, copy: true },
           ],
           retry: retryReconnect,
         },
@@ -81,7 +81,7 @@ export function createConnectionController({
         banner: {
           icon: 'key',
           title: t('conn.token.bannerTitle'),
-          text: [t('conn.token.textBefore'), { code: 'bridge/secret.token' }, t('conn.token.textAfter')],
+          text: [t('conn.token.textBefore'), { code: 'bridge/secret.token', copy: true }, t('conn.token.textAfter')],
           retry: retryReconnect,
         },
       },
@@ -133,13 +133,42 @@ export function createConnectionController({
     };
   }
 
+  function createInlineCopyButton(value, doc = document) {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-secondary btn-sm inline-copy-btn';
+    button.textContent = t('diag.copy');
+    button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
+    button.onclick = async () => {
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
+        await navigator.clipboard.writeText(value);
+        button.textContent = t('diag.copied');
+      } catch {
+        button.textContent = t('diag.copyFailed');
+      }
+      setTimeout(() => {
+        button.textContent = t('diag.copy');
+      }, 1500);
+    };
+    return button;
+  }
+
   function renderBannerText(target, parts) {
-    const nodes = parts.map((part) => {
-      if (typeof part === 'string') return document.createTextNode(part);
+    const nodes = [];
+    for (const part of parts) {
+      if (typeof part === 'string') {
+        nodes.push(document.createTextNode(part));
+        continue;
+      }
       const code = document.createElement('code');
       code.textContent = part.code;
-      return code;
-    });
+      nodes.push(code);
+      if (part.copy && part.code) {
+        nodes.push(document.createTextNode(' '));
+        nodes.push(createInlineCopyButton(part.code));
+      }
+    }
     target.replaceChildren(...nodes);
   }
 

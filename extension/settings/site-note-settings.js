@@ -8,7 +8,7 @@ import {
   normalizeSiteNotes,
   withSiteNotesLock,
 } from './site-notes.js';
-import { appendSettingsListRow, createSettingsListStorage, settingsListError } from './settings-list.js';
+import { appendSettingsListEmpty, appendSettingsListRow, createSettingsListStorage, focusSettingsListAfterDelete, settingsListError } from './settings-list.js';
 
 export function createSiteNoteSettings({ elements, onChange }) {
   const { list, hostInput, noteInput, count, error, saveButton, cancelButton } = elements;
@@ -90,9 +90,11 @@ export function createSiteNoteSettings({ elements, onChange }) {
 
   async function handleDelete(host) {
     setError('');
+    const index = entries.findIndex((entry) => entry.host === host);
     try {
       await storage.commit((latest) => latest.filter((entry) => entry.host !== host));
       if (editingHost === host) resetForm();
+      focusSettingsListAfterDelete(list, index, hostInput);
     } catch {
       setError(t('siteNote.deleteFailed'));
     }
@@ -101,6 +103,10 @@ export function createSiteNoteSettings({ elements, onChange }) {
   function renderList() {
     if (!list) return;
     list.textContent = '';
+    if (entries.length === 0) {
+      appendSettingsListEmpty(list, t('siteNote.empty'));
+      return;
+    }
     for (const entry of entries) {
       appendSettingsListRow(list, {
         title: entry.host,

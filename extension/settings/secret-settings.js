@@ -1,6 +1,6 @@
 import { t } from '../shared/i18n.js';
 import { SECRET_VALUE_MIN_LENGTH, containsSecretValueReference, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
-import { appendSettingsListRow, createSettingsListStorage, settingsListButton, settingsListError } from './settings-list.js';
+import { appendSettingsListEmpty, appendSettingsListRow, createSettingsListStorage, focusSettingsListAfterDelete, settingsListButton, settingsListError } from './settings-list.js';
 
 const SECRET_VALUES_KEY = 'secretValues';
 
@@ -182,9 +182,11 @@ export function createSecretSettings({ elements, onChange }) {
   }
 
   async function handleDelete(name) {
+    const index = unreadableEntries.length + entries.findIndex((entry) => entry.name === name);
     if (editingName === name) resetForm();
     try {
       await commit((latest) => latest.filter((entry) => entry.name !== name));
+      focusSettingsListAfterDelete(list, index, nameInput);
     } catch {
       setError(t('secret.deleteFailed'));
     }
@@ -193,10 +195,7 @@ export function createSecretSettings({ elements, onChange }) {
   function renderList() {
     list.replaceChildren();
     if (entries.length === 0 && unreadableEntries.length === 0) {
-      const empty = document.createElement('li');
-      empty.className = 'shortcut-empty';
-      empty.textContent = t('secret.empty');
-      list.appendChild(empty);
+      appendSettingsListEmpty(list, t('secret.empty'));
       return;
     }
     for (const [index, entry] of unreadableEntries.entries()) {

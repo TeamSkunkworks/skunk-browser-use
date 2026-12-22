@@ -6,7 +6,7 @@ import {
   normalizeRiskyHostRules,
   riskyHostRuleKey,
 } from './risky-host-rules.js';
-import { appendSettingsListRow, createSettingsListStorage, settingsListError } from './settings-list.js';
+import { appendSettingsListEmpty, appendSettingsListRow, createSettingsListStorage, focusSettingsListAfterDelete, settingsListError } from './settings-list.js';
 
 const MODE_LABEL_KEYS = Object.freeze({
   allow: 'riskyHost.mode.allow',
@@ -63,8 +63,10 @@ export function createRiskyHostSettings({ elements }) {
 
   async function handleDelete(key) {
     setError('');
+    const index = rules.findIndex((entry) => riskyHostRuleKey(entry) === key);
     try {
       await storage.commit((latest) => latest.filter((entry) => riskyHostRuleKey(entry) !== key));
+      focusSettingsListAfterDelete(list, index, hostInput);
     } catch {
       setError(t('riskyHost.deleteFailed'));
     }
@@ -73,6 +75,10 @@ export function createRiskyHostSettings({ elements }) {
   function renderList() {
     if (!list) return;
     list.textContent = '';
+    if (rules.length === 0) {
+      appendSettingsListEmpty(list, t('riskyHost.empty'));
+      return;
+    }
     for (const entry of rules) {
       const scope = entry.includeSubdomains ? t('riskyHost.scopeSubdomains') : t('riskyHost.scopeExact');
       appendSettingsListRow(list, {

@@ -52,6 +52,8 @@ export const messages = {
 
     'transfer.shortcutMissingField': '단축어 {position}번 항목에 command 또는 prompt가 없습니다.',
     'transfer.shortcutBadTitle': '단축어 {position}번 항목의 title 형식이 올바르지 않습니다.',
+    'transfer.shortcutBadPrompt': '단축어 {position}번 항목의 프롬프트가 올바르지 않습니다: {message}',
+    'transfer.shortcutBadMaxTokens': '단축어 {position}번 항목의 maxTokens는 양의 정수여야 합니다.',
     'transfer.shortcutBadSchedule': '단축어 {position}번 항목의 예약 형식이 올바르지 않습니다.',
     'transfer.invalidJson': '설정 파일이 올바른 JSON 형식이 아닙니다.',
     'transfer.notExport': '이 앱에서 내보낸 설정 파일이 아닙니다.',
@@ -270,6 +272,8 @@ export const messages = {
 
     'transfer.shortcutMissingField': 'Shortcut #{position} is missing command or prompt.',
     'transfer.shortcutBadTitle': 'Shortcut #{position} has an invalid title.',
+    'transfer.shortcutBadPrompt': 'Shortcut #{position} has an invalid prompt: {message}',
+    'transfer.shortcutBadMaxTokens': 'Shortcut #{position} maxTokens must be a positive integer.',
     'transfer.shortcutBadSchedule': 'Shortcut #{position} has an invalid schedule.',
     'transfer.invalidJson': 'The settings file is not valid JSON.',
     'transfer.notExport': 'This is not a settings file exported from this app.',

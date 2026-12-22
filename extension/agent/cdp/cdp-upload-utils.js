@@ -122,12 +122,14 @@ function pathContinuesAfter(text, index) {
   return !KOREAN_PARTICLE_AT_START.test(text.slice(index));
 }
 
-function contextMentionsPath(normContext, normFile) {
+function contextMentionsPath(normContext, normFile, windows = false) {
+  const haystack = windows ? normContext.toLowerCase() : normContext;
+  const needle = windows ? normFile.toLowerCase() : normFile;
   let from = 0;
-  while (from < normContext.length) {
-    const index = normContext.indexOf(normFile, from);
+  while (from < haystack.length) {
+    const index = haystack.indexOf(needle, from);
     if (index < 0) return false;
-    if (!pathContinuesBefore(normContext, index) && !pathContinuesAfter(normContext, index + normFile.length)) return true;
+    if (!pathContinuesBefore(normContext, index) && !pathContinuesAfter(normContext, index + needle.length)) return true;
     from = index + 1;
   }
   return false;
@@ -140,7 +142,7 @@ export function isUploadPathAllowed(filePath, { allowedContext = '', windowsRunt
   if (!normFile) return false;
   if (allowedContext) {
     const normContext = normalizePathForCheck(allowedContext, windows);
-    if (contextMentionsPath(normContext, normFile)) return true;
+    if (contextMentionsPath(normContext, normFile, windows)) return true;
   }
   return false;
 }

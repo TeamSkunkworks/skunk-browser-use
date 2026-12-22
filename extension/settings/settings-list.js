@@ -67,3 +67,18 @@ export function appendSettingsListRow(list, { title, detail, labelPrefix, labels
   row.appendChild(settingsListButton(t(`${labelPrefix}.delete`), onDelete, t(`${labelPrefix}.deleteLabel`, labels)));
   list.appendChild(row);
 }
+
+export function focusSettingsListAfterDelete(list, index, fallback) {
+  const rows = list ? [...list.querySelectorAll('.shortcut')] : [];
+  const targetRow = rows[Math.min(Math.max(index, 0), rows.length - 1)];
+  const buttons = targetRow ? targetRow.querySelectorAll('button') : [];
+  const target = buttons[buttons.length - 1] || fallback;
+  target?.focus?.();
+}
+
+export function appendSettingsListEmpty(list, message) {
+  const empty = document.createElement('li');
+  empty.className = 'shortcut-empty';
+  empty.textContent = message;
+  list.appendChild(empty);
+}

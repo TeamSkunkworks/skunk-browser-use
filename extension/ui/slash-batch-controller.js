@@ -10,6 +10,7 @@ import { USER_IMAGE_MAX_COUNT } from '../settings/user-images.js';
 import { prepareUserImage } from '../settings/user-image-input.js';
 import { parseAllowedHosts } from '../agent/risky-actions.js';
 import { agentCliName } from '../shared/agent-backend.js';
+import { imageAttachmentsAllowed } from '../shared/exec-scope.js';
 
 export function createSlashBatchController({ state, dom, services, api }) {
   const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -96,7 +97,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
     renderAttachmentStrip();
   }
 
-  async function addPendingImages(files) {
+  async function addPendingImages(files, postHint = '') {
     const generation = state.chatGeneration;
     const draftGeneration = state.composerDraftGeneration;
     for (const file of files) {
@@ -113,7 +114,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
           return;
         }
         state.pendingImages = [...state.pendingImages, { ...prepared, id: crypto.randomUUID() }];
-        setAttachmentHint('');
+        setAttachmentHint(postHint);
         renderAttachmentStrip();
       } catch (err) {
         if (state.chatGeneration === generation && state.composerDraftGeneration === draftGeneration) {
@@ -127,21 +128,52 @@ export function createSlashBatchController({ state, dom, services, api }) {
     }
   }
 
+  function attachmentBlockMessage() {
+    if (state.currentAgentLoop?.isPaused) return t('attach.pausedTextOnly');
+    if (state.agentState.supportsImages === false) {
+      return t('attach.backendDenied', { cli: agentCliName(api.effectiveAgentBackend()) });
+    }
+    return '';
+  }
+
+  function attachmentWarningMessage() {
+    if (state.secretVault?.entries?.length > 0) return t('attach.secretBlocked');
+    if (state.execScope && !imageAttachmentsAllowed(state.execScope)) return t('attach.scopeDenied');
+    return '';
+  }
+
+  function handleAttachFiles(files) {
+    if (files.length === 0) return;
+    const blocked = attachmentBlockMessage();
+    if (blocked) {
+      setAttachmentHint(blocked);
+      return;
+    }
+    const warning = attachmentWarningMessage();
+    if (warning) setAttachmentHint(warning);
+    addPendingImages(files, warning);
+  }
+
   function handlePromptPaste(e) {
     const files = [...(e.clipboardData?.items || [])]
       .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
       .map((item) => item.getAsFile())
       .filter(Boolean);
+    handleAttachFiles(files);
+  }
+
+  function handlePromptImageInputChange(e) {
+    const input = e.target;
+    const files = [...(input?.files || [])].filter((file) => file && file.type.startsWith('image/'));
+    if (input) input.value = '';
+    handleAttachFiles(files);
+  }
+
+  function handlePromptDrop(e) {
+    const files = [...(e.dataTransfer?.files || [])].filter((file) => file && file.type.startsWith('image/'));
     if (files.length === 0) return;
-    if (state.currentAgentLoop?.isPaused) {
-      setAttachmentHint(t('attach.pausedTextOnly'));
-      return;
-    }
-    if (state.agentState.supportsImages === false) {
-      setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(api.effectiveAgentBackend()) }));
-      return;
-    }
-    addPendingImages(files);
+    e.preventDefault();
+    handleAttachFiles(files);
   }
 
   async function handlePromptInput() {
@@ -724,6 +756,8 @@ export function createSlashBatchController({ state, dom, services, api }) {
     handlePromptInput,
     handlePromptKeydown,
     handlePromptPaste,
+    handlePromptImageInputChange,
+    handlePromptDrop,
     hideSlashPopup,
     insertSlashPrompt,
     openSlashFill,

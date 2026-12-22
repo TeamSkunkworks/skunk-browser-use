@@ -111,6 +111,10 @@
           <input type="text" id="allowedHostsInput" data-i18n-placeholder="hosts.placeholder" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
         </div>
         <div class="composer-row">
+          <label class="tab-chip attach-btn" title="이미지 첨부" data-i18n-title="attach.button" aria-label="이미지 첨부" data-i18n-aria-label="attach.button" role="button" tabindex="0" id="btnAttachImage">
+            <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            <input type="file" id="promptImageInput" class="sr-only" accept="image/*" multiple tabindex="-1">
+          </label>
           <button type="button" class="tab-chip" id="tabContextPill" title="대상 탭" data-i18n-title="composer.targetTab" aria-expanded="false" aria-controls="tabPicker">
             <span class="tab-chip-icon" id="contextIcon"></span>
             <span class="tab-chip-host" id="contextHost" data-i18n="composer.tabChecking">탭 확인 중</span>
@@ -670,8 +674,10 @@
                 <option value="gte" data-i18n="sched.watchConditionGte">포함 문구 줄의 숫자가 기준 이상일 때</option>
                 <option value="absent" data-i18n="sched.watchConditionAbsent">포함 문구가 사라졌을 때</option>
               </select>
-              <label for="schedWatchThreshold" data-i18n="sched.watchThreshold">기준 숫자</label>
-              <input type="number" id="schedWatchThreshold" class="field field-mono field-short" step="any" placeholder="예: 10000" data-i18n-placeholder="sched.watchThresholdPlaceholder">
+              <div id="schedWatchThresholdField" class="hidden">
+                <label for="schedWatchThreshold" data-i18n="sched.watchThreshold">기준 숫자</label>
+                <input type="number" id="schedWatchThreshold" class="field field-mono field-short" step="any" placeholder="예: 10000" data-i18n-placeholder="sched.watchThresholdPlaceholder">
+              </div>
               <span class="row-hint" data-i18n="sched.watchConditionHint">조건에는 포함할 문구가 필요해요. 조건을 만족하지 않는 변화는 알리지 않고 기준값만 바꿔요. 줄에서 숫자를 읽지 못하면 놓치지 않도록 알려요.</span>
               <label for="schedWatchInterval" data-i18n="sched.watchInterval">확인 간격(분)</label>
               <input type="number" id="schedWatchInterval" class="field field-mono field-short" min="15" step="1" placeholder="예: 30" data-i18n-placeholder="sched.watchIntervalPlaceholder">

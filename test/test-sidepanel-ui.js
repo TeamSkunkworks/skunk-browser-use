@@ -4111,6 +4111,7 @@ run('단축키: 설정에서 저장하면 목록과 슬래시 메뉴에 나타�
 
     await page.fill('#promptInput', '');
     await page.click('#btnOpenSettings');
+    page.once('dialog', (dialog) => dialog.accept());
     await page.click('.shortcut .btn-del');
     await waitForText(page, '#savedShortcutsList', '저장된 단축키가 없습니다.');
   }),
