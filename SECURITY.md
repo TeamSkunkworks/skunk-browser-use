@@ -13,7 +13,7 @@
 
 보안 취약점을 발견했다면 공개 이슈나 풀 리퀘스트에 내용을 올리지 마세요. 대신 아래 경로로 비공개 제보해 주세요.
 
-1. 저장소의 GitHub **Security** 탭에서 **Report a vulnerability**(Private Vulnerability Reporting)를 열어 제보합니다.
+1. 현재 이 저장소는 비공개이므로 GitHub의 Private Vulnerability Reporting을 이용할 수 없습니다. 저장소 관리자(GitHub `@ImKunYoung`)에게 GitHub을 통해 비공개로 직접 연락해 제보해 주세요. 이후 저장소가 공개로 전환되고 Private Vulnerability Reporting이 활성화되면 GitHub **Security** 탭의 **Report a vulnerability** 경로로도 제보할 수 있습니다.
 2. 제보 내용에는 다음 정보를 가능한 한 구체적으로 적어 주세요.
    - 영향받는 구성 요소(예: `extension/`, `bridge/`, `scripts/`, 특정 실행 범위나 MCP 도구)
    - 재현 단계 또는 최소한의 PoC
