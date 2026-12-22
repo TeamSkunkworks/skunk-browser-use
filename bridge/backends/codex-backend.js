@@ -393,9 +393,10 @@ function turnUsage(snapshot, previous) {
 }
 
 async function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
-  const authStore = await resolveAuthStore(cli);
-  const processScope = createAgentProcessScope(cli, cwd, 'codex');
-  const apiKey = envValue(cli.env ?? {}, 'CODEX_API_KEY')?.trim();
+  const scopedCli = cli.env === process.env ? { ...cli, env: { ...cli.env } } : cli;
+  const authStore = await resolveAuthStore(scopedCli, { allowOsHomedir: cli.env === process.env });
+  const processScope = createAgentProcessScope(scopedCli, cwd, 'codex');
+  const apiKey = envValue(scopedCli.env ?? {}, 'CODEX_API_KEY')?.trim();
   const apiKeyHash = apiKey && hashApiKey(apiKey);
   const baseArgs = [
     'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs(authStore),

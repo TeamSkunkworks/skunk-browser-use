@@ -34,6 +34,8 @@ const SYNC_FS_METHODS = [
   'closeSync',
 ];
 
+// Patches default/namespace fs.*Sync properties at runtime; named imports such as
+// `import { mkdtempSync } from 'node:fs'` bypass this guard and are blocked by eslint.config.js.
 async function withNoSyncFs(fn) {
   const originals = new Map();
   const calls = [];
@@ -536,5 +538,154 @@ test('codexBackend.checkStatus uses the process.env snapshot for resolveAuthStor
     else process.env.CODEX_HOME = prevCodexHome;
     await fs.promises.rm(codexHomeA, { recursive: true, force: true });
     await fs.promises.rm(codexHomeB, { recursive: true, force: true });
+  }
+});
+
+test('AgySession and CliSession generation tokens keep stale start() from interfering with close() followed by restart', async () => {
+  const agy = new AgySession({
+    goal: 'generation race',
+    scope: 'browser',
+    agyPath: process.execPath,
+  });
+  agy.args = () => ['-e', 'setInterval(() => {}, 1000)'];
+  let releaseFirstSpawnEnv;
+  let firstSpawnEnvEntered;
+  const firstEntered = new Promise((resolve) => { firstSpawnEnvEntered = resolve; });
+  const firstGate = new Promise((resolve) => { releaseFirstSpawnEnv = resolve; });
+  const originalSpawnEnv = agy.spawnEnv.bind(agy);
+  let spawnEnvCalls = 0;
+  let firstDir = '';
+  agy.spawnEnv = async () => {
+    spawnEnvCalls += 1;
+    if (spawnEnvCalls === 1) {
+      firstDir = agy.dir;
+      firstSpawnEnvEntered();
+      await firstGate;
+    }
+    return originalSpawnEnv();
+  };
+
+  try {
+    const firstStart = agy.start();
+    await firstEntered;
+    await agy.close();
+    await agy.start();
+    const secondDir = agy.dir;
+    const secondProc = agy.proc;
+    assert.ok(secondDir && secondDir !== firstDir);
+    assert.ok(secondProc);
+
+    releaseFirstSpawnEnv();
+    await assert.rejects(firstStart, { name: 'AgentSessionError', message: /agy session ended/ });
+    assert.equal(agy.dead, false, 'stale start() rejection must not kill the newer AgySession generation');
+    assert.equal(agy.proc, secondProc, 'stale start() must not replace or close the newer AgySession proc');
+    assert.equal(agy.dir, secondDir, 'stale start() must not clear the newer AgySession dir');
+    assert.equal(fs.existsSync(firstDir), false, 'stale AgySession dir must be cleaned up');
+    assert.equal(fs.existsSync(secondDir), true, 'newer AgySession dir must remain intact');
+  } finally {
+    await agy.close();
+  }
+
+  let transportCalls = 0;
+  let firstTransportClosed = false;
+  let secondTransportClosed = false;
+  let firstCliDir = '';
+  let releaseFirstTransport;
+  let firstTransportEntered;
+  const cliFirstEntered = new Promise((resolve) => { firstTransportEntered = resolve; });
+  const cliFirstGate = new Promise((resolve) => { releaseFirstTransport = resolve; });
+  const adapter = {
+    supportsImages: true,
+    async createTransport({ cwd }) {
+      transportCalls += 1;
+      const callIndex = transportCalls;
+      if (callIndex === 1) {
+        firstCliDir = cwd;
+        firstTransportEntered();
+        await cliFirstGate;
+      }
+      return {
+        callIndex,
+        async request() {
+          throw new Error('should not be called');
+        },
+        async close() {
+          if (callIndex === 1) firstTransportClosed = true;
+          else secondTransportClosed = true;
+        },
+      };
+    },
+  };
+  const cliSession = new CliSession({ backend: 'codex', scope: 'browser', goal: 'generation race' }, adapter, { path: 'codex', env: {} });
+  try {
+    const firstStart = cliSession.start();
+    await cliFirstEntered;
+    await cliSession.close();
+    await cliSession.start();
+    const secondDir = cliSession.dir;
+    const secondTransport = cliSession.transport;
+    assert.equal(secondTransport?.callIndex, 2);
+
+    releaseFirstTransport();
+    await assert.rejects(firstStart, { name: 'AgentSessionError', message: /codex session ended/ });
+    assert.equal(firstTransportClosed, true, 'stale CliSession transport must be closed');
+    assert.equal(secondTransportClosed, false, 'newer CliSession transport must remain open');
+    assert.equal(cliSession.dead, false, 'stale CliSession start() must not mark newer generation dead');
+    assert.equal(cliSession.transport, secondTransport);
+    assert.equal(cliSession.dir, secondDir);
+    assert.equal(fs.existsSync(firstCliDir), false);
+    assert.equal(fs.existsSync(secondDir), true);
+  } finally {
+    await cliSession.close();
+  }
+});
+
+test('codexBackend.createTransport snapshots process.env before awaiting resolveAuthStore', async () => {
+  const codexHomeA = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-transport-snap-a-'));
+  const codexHomeB = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-transport-snap-b-'));
+  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-transport-cwd-'));
+  await fs.promises.writeFile(path.join(codexHomeA, 'config.toml'), 'cli_auth_credentials_store = "keyring"\n', 'utf8');
+  await fs.promises.writeFile(path.join(codexHomeB, 'config.toml'), 'cli_auth_credentials_store = "ephemeral"\n', 'utf8');
+  const prevCodexHome = process.env.CODEX_HOME;
+  const prevApiKey = process.env.CODEX_API_KEY;
+  let capturedArgs = null;
+  let capturedEnv = null;
+  let transport;
+  try {
+    process.env.CODEX_HOME = codexHomeA;
+    process.env.CODEX_API_KEY = 'sk-snapshot-a';
+    const cli = {
+      path: process.execPath,
+      env: process.env,
+      spawn(args, opts) {
+        capturedArgs = args;
+        capturedEnv = opts.env;
+        const script = [
+          'console.log(JSON.stringify({ type: "thread.started", thread_id: "0196f8e0-1111-7222-8333-444444444444" }));',
+          'console.log(JSON.stringify({ type: "turn.started" }));',
+          'console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ action: "done", message: "ok" }) } }));',
+          'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));',
+        ].join('');
+        return cp.spawn(process.execPath, ['-e', script], { cwd: opts.cwd, env: opts.env, stdio: opts.stdio, windowsHide: true });
+      },
+    };
+    const cp = await import('node:child_process');
+    const creating = codexBackend.createTransport({ cli, cwd: workDir, scope: 'browser' });
+    process.env.CODEX_HOME = codexHomeB;
+    process.env.CODEX_API_KEY = 'sk-snapshot-b';
+    transport = await creating;
+    await transport.request('hello');
+    assert.ok(capturedArgs.includes('cli_auth_credentials_store="keyring"'));
+    assert.equal(capturedEnv.CODEX_HOME, codexHomeA);
+    assert.equal(capturedEnv.CODEX_API_KEY, 'sk-snapshot-a');
+  } finally {
+    await transport?.close();
+    if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevCodexHome;
+    if (prevApiKey === undefined) delete process.env.CODEX_API_KEY;
+    else process.env.CODEX_API_KEY = prevApiKey;
+    await fs.promises.rm(codexHomeA, { recursive: true, force: true });
+    await fs.promises.rm(codexHomeB, { recursive: true, force: true });
+    await fs.promises.rm(workDir, { recursive: true, force: true });
   }
 });

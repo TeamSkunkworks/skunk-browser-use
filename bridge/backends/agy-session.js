@@ -10,7 +10,7 @@ import { isAgyLoginFailure } from './agy-login.js';
 import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { stopCliGroup, stopUnmanagedCliProcessTree } from './cli-process-group.js';
 import { killProcessTree } from './process-tree.js';
-import { cleanupDirAsync } from './session-directories.js';
+import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 import { normalizeUsage, usageSincePrevious } from './session-usage.js';
 
 export { AgentSession, formatRawResponse, logRejected, RESULT_SILENCE_LIMIT_MS } from './agent-session.js';
@@ -83,6 +83,7 @@ export class AgySession extends AgentSession {
   }
 
   async #closeProcess() {
+    this.advanceLifecycle();
     const proc = this.proc;
     this.proc = null;
     this.dead = true;
@@ -154,16 +155,19 @@ export class AgySession extends AgentSession {
 
   async start() {
     let dir = '';
+    let generation;
     try {
       if (this.#pathError) throw this.#pathError;
       if (this.#closing) throw new AgentSessionError('agy session ended');
+      generation = this.advanceLifecycle();
+      const isStale = () => this.dead || Boolean(this.#closing) || this.lifecycleGeneration !== generation;
       this.dead = false;
       this.#spawnError = null;
-      await this.prepareDirectory();
+      await this.prepareDirectory(generation);
       dir = this.dir;
-      if (this.dead || this.#closing) throw new AgentSessionError('agy session ended');
+      if (isStale()) throw new AgentSessionError('agy session ended');
       await this.writeAgentDefinition();
-      if (this.dead || this.#closing) throw new AgentSessionError('agy session ended');
+      if (isStale()) throw new AgentSessionError('agy session ended');
       this.lineReader = this.#createLineReader();
       this.stderrDecoder = new StringDecoder('utf8');
       this.stderrTail = '';
@@ -173,7 +177,7 @@ export class AgySession extends AgentSession {
       this.usageFieldGaps = null;
       const args = this.args();
       const env = await this.spawnEnv();
-      if (this.dead || this.#closing) throw new AgentSessionError('agy session ended');
+      if (isStale()) throw new AgentSessionError('agy session ended');
       this.spawnedAt = Date.now();
       this.proc = spawnAgy(this.agyPath, args, {
         cwd: dir,
@@ -216,9 +220,17 @@ export class AgySession extends AgentSession {
         this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
     } catch (err) {
-      const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
-      await this.close();
-      if (dirClearedBeforeClose) await cleanupDirAsync(dir);
+      if (generation === undefined || this.lifecycleGeneration === generation) {
+        const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
+        await this.close();
+        if (dirClearedBeforeClose) await cleanupDirAsync(dir);
+      } else {
+        if (this.#closing) await this.#closing;
+        if (dir && this.dir !== dir) {
+          activeSessionDirs.delete(dir);
+          await cleanupDirAsync(dir);
+        }
+      }
       throw err;
     }
   }

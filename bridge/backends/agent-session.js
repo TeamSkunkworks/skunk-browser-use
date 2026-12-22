@@ -115,6 +115,8 @@ export function canViewImages({ scope, attachments, screenToModel }) {
 }
 
 export class AgentSession {
+  #generation = 0;
+
   constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, mcpAllowedHosts, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
     this.inlineImages = backend === 'claude';
@@ -193,13 +195,22 @@ export class AgentSession {
     this.abortedTurnWritten = false;
   }
 
-  async prepareDirectory() {
+  get lifecycleGeneration() {
+    return this.#generation;
+  }
+
+  advanceLifecycle() {
+    return ++this.#generation;
+  }
+
+  async prepareDirectory(generation = this.#generation) {
+    const isStale = () => this.dead || this.#generation !== generation;
     if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(imageAttachmentScopeMessage());
-    if (this.dead) throw new AgentSessionError(`${this.backend} session ended`);
+    if (isStale()) throw new AgentSessionError(`${this.backend} session ended`);
     await retryPendingCleanupAsync();
-    if (this.dead) throw new AgentSessionError(`${this.backend} session ended`);
+    if (isStale()) throw new AgentSessionError(`${this.backend} session ended`);
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-browser-'));
-    if (this.dead) {
+    if (isStale()) {
       await cleanupDirAsync(dir);
       throw new AgentSessionError(`${this.backend} session ended`);
     }
@@ -208,16 +219,16 @@ export class AgentSession {
     try {
       await fs.promises.writeFile(path.join(dir, '.owner-pid'), String(process.pid), 'utf8');
     } catch (err) {
-      if (!this.dead) console.warn(`Failed to write PID file in ${dir}:`, err);
+      if (!isStale()) console.warn(`Failed to write PID file in ${dir}:`, err);
     }
-    if (this.dead) {
+    if (isStale()) {
       activeSessionDirs.delete(dir);
       if (await cleanupDirAsync(dir) && this.dir === dir) this.dir = '';
       throw new AgentSessionError(`${this.backend} session ended`);
     }
     if (!this.inlineImages) {
       await this.writeAttachments();
-      if (this.dead) {
+      if (isStale()) {
         activeSessionDirs.delete(dir);
         if (await cleanupDirAsync(dir) && this.dir === dir) this.dir = '';
         throw new AgentSessionError(`${this.backend} session ended`);
@@ -615,6 +626,7 @@ export class AgentSession {
   }
 
   async close() {
+    this.advanceLifecycle();
     this.dead = true;
     const dir = this.dir;
     if (dir) {
