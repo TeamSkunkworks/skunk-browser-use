@@ -1,11 +1,46 @@
-import { appendFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { appendFileSync, readdirSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 import { loadTestManifest, testConcurrency } from './test-manifest.js';
 
 const metrics = ['Line', 'Branch', 'Function'];
+const sourceRoots = ['bridge', 'extension', 'scripts'];
+const excludedDirs = new Set(['node_modules', 'test']);
+const excludedFiles = new Set(['scripts/test-coverage.js']);
+
+function compareStrings(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function normalizePath(filePath) {
+  return filePath.replaceAll('\\', '/');
+}
+
+function listSourceFiles(workingDirectory) {
+  const found = [];
+  function walk(dir) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const entry of entries) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!excludedDirs.has(entry.name)) walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.js')) {
+        const rel = relative(workingDirectory, fullPath);
+        if (!excludedFiles.has(normalizePath(rel))) found.push({ fullPath: resolve(fullPath), rel });
+      }
+    }
+  }
+  for (const root of sourceRoots) walk(join(workingDirectory, root));
+  return found.sort((a, b) => compareStrings(normalizePath(a.rel), normalizePath(b.rel)));
+}
 
 function percentages(row) {
   return metrics.map((metric) => row[`covered${metric}Percent`].toFixed(2));
@@ -45,6 +80,12 @@ if (!coverage?.files.length) {
 } else {
   const { GITHUB_STEP_SUMMARY, GITHUB_OUTPUT } = process.env;
   const { totals, files: coveredFiles, workingDirectory } = coverage;
+  const sortedCovered = [...coveredFiles]
+    .map((file) => ({ file, rel: relative(workingDirectory, file.path) }))
+    .sort((a, b) => compareStrings(normalizePath(a.rel), normalizePath(b.rel)));
+  const coveredPaths = new Set(sortedCovered.map(({ file }) => resolve(file.path)));
+  const uncoveredFiles = listSourceFiles(workingDirectory)
+    .filter(({ fullPath }) => !coveredPaths.has(fullPath));
   if (GITHUB_STEP_SUMMARY) {
     const rows = [
       '## Unit test coverage',
@@ -52,8 +93,18 @@ if (!coverage?.files.length) {
       '| File | Line | Branch | Function |',
       '| --- | ---: | ---: | ---: |',
       tableRow('**Overall**', totals),
-      ...coveredFiles.map((file) => tableRow(`<code>${escapeCell(relative(workingDirectory, file.path))}</code>`, file)),
+      ...sortedCovered.map(({ file, rel }) => tableRow(`<code>${escapeCell(rel)}</code>`, file)),
     ];
+    if (uncoveredFiles.length > 0) {
+      rows.push(
+        '',
+        `### Uncovered source files (${uncoveredFiles.length})`,
+        '',
+        '| File | Status |',
+        '| --- | --- |',
+        ...uncoveredFiles.map(({ rel }) => `| <code>${escapeCell(rel)}</code> | Not imported by unit tests |`),
+      );
+    }
     appendFileSync(GITHUB_STEP_SUMMARY, `${rows.join('\n')}\n`);
   }
   if (GITHUB_OUTPUT && !process.exitCode) {
