@@ -170,7 +170,7 @@ function testBlocks() {
 
   assert.strictEqual(
     html('| 이름 | 값 |\n|:---|---:|\n| `a` | 1 |\n| b \\| c |'),
-    '<div class="md-table-wrap"><table><thead><tr><th style="text-align: left">이름</th><th style="text-align: right">값</th></tr></thead>' +
+    '<div class="md-table-wrap"><table><thead><tr><th scope="col" style="text-align: left">이름</th><th scope="col" style="text-align: right">값</th></tr></thead>' +
       '<tbody><tr><td style="text-align: left"><code>a</code></td><td style="text-align: right">1</td></tr>' +
       '<tr><td style="text-align: left">b | c</td><td style="text-align: right"></td></tr></tbody></table></div>'
   );
@@ -204,7 +204,7 @@ function testTableCellBackticks() {
   assert.deepStrictEqual(unmatchedHeaderBlocks.map((block) => block.type), ['table']);
   assert.deepStrictEqual(unmatchedHeaderBlocks[0].header, [`${BT}A`, 'B']);
   assert.deepStrictEqual(unmatchedHeaderBlocks[0].rows, [['1', '2']]);
-  assert.ok(html(unmatchedHeader).includes(`<th>${BT}A</th><th>B</th>`));
+  assert.ok(html(unmatchedHeader).includes(`<th scope="col">${BT}A</th><th scope="col">B</th>`));
 
   const unmatchedMultiAndMixed = `| A | B |\n| --- | --- |\n| ${BT}${BT}x | ${BT}y |`;
   assert.deepStrictEqual(parseMarkdown(unmatchedMultiAndMixed)[0].rows, [[`${BT}${BT}x`, `${BT}y`]]);

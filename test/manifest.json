@@ -101,7 +101,8 @@
     "test/test-issue-1924-upstream-error-retry.js",
     "test/test-issue-2065-media-shared.js",
     "test/test-bridge-client-aborted-queries.js",
-    "test/test-sidepanel-late-usage.js"
+    "test/test-sidepanel-late-usage.js",
+    "test/test-issue-2077-accessibility.js"
   ],
   "chromium": [
     "test/test-wait-deadline-chromium.js",

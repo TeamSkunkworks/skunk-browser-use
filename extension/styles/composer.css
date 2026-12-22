@@ -320,7 +320,7 @@
 }
 
 .composer-input:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
 }
 
 .allowed-hosts-row {

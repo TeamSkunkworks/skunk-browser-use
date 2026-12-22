@@ -307,10 +307,14 @@
   border-color: var(--line-strong);
 }
 
-.field:focus,
-.field:focus-visible {
+.field:focus {
   border-color: var(--text-3);
   outline: none;
+}
+
+.field:focus-visible {
+  border-color: var(--text-3);
+  outline: 2px solid transparent;
 }
 
 textarea.field {
@@ -397,13 +401,25 @@ textarea.field {
 
 .segmented-fill {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  border-radius: 16px;
+}
+
+.segmented-fill label {
+  flex: 1 0 auto;
+  min-width: 0;
 }
 
 .segmented-fill span {
   width: 100%;
-  height: 30px;
+  min-height: 30px;
+  height: auto;
+  padding: 4px 10px;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.25;
 }
 
 .day-picker {
@@ -503,7 +519,10 @@ textarea.field {
 }
 
 .shortcut-cmd {
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 18px;

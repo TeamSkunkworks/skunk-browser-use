@@ -644,7 +644,7 @@
   flex-shrink: 0;
   border-radius: 8px;
   border: 1px solid var(--warn-line);
-  background-color: rgba(245, 181, 68, 0.14);
+  background-color: var(--warn-tint);
   color: var(--warn);
   display: inline-flex;
   align-items: center;
