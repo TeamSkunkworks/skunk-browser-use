@@ -476,9 +476,20 @@ export function createSettingsController({ state, dom, services, api }) {
 
       row.querySelector('.btn-del').onclick = async () => {
         if (state.savingShortcut) return;
+        if (!globalThis.confirm(t('slash.deleteConfirm', { command: item.command }))) return;
+        const rows = [...dom.savedShortcutsList.querySelectorAll('.shortcut[data-shortcut-id]')];
+        const currentIndex = rows.indexOf(row);
+        const fallbackRow = rows[currentIndex + 1] || rows[currentIndex - 1] || null;
+        const nextFocusId = fallbackRow?.dataset?.shortcutId || null;
         await services.scheduler.deleteShortcut(item.id);
         if (state.editingShortcutId === item.id) resetShortcutForm();
-        renderShortcutsList();
+        await renderShortcutsList();
+        if (nextFocusId) {
+          const targetRow = dom.savedShortcutsList.querySelector(`.shortcut[data-shortcut-id="${CSS.escape ? CSS.escape(nextFocusId) : nextFocusId}"]`);
+          (targetRow?.querySelector('.btn-del') || targetRow?.querySelector('.btn-edit') || dom.schedPrompt)?.focus?.();
+        } else {
+          dom.schedPrompt?.focus?.();
+        }
       };
 
       dom.savedShortcutsList.appendChild(row);
@@ -887,6 +898,10 @@ export function createSettingsController({ state, dom, services, api }) {
     if (dom.schedSaveFileField) dom.schedSaveFileField.classList.toggle('hidden', !runsGoal);
     syncSaveFileFirstUseHint();
     dom.schedWatchField.classList.toggle('hidden', type !== 'watch');
+    if (dom.schedWatchThresholdField) {
+      const conditionKind = dom.schedWatchCondition?.value || '';
+      dom.schedWatchThresholdField.classList.toggle('hidden', type !== 'watch' || (conditionKind !== 'lte' && conditionKind !== 'gte'));
+    }
     if (dom.schedAllowRiskyField) dom.schedAllowRiskyField.classList.toggle('hidden', !runsGoal || !state.confirmRiskyActions);
   }
 

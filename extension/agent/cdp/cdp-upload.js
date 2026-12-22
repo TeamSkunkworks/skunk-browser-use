@@ -287,7 +287,8 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
   }
 }
 
-export async function upload(controller, tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
+export async function upload(controller, tabId, { ref, path, files, sessionId, frameId, allowedContext, signal } = {}) {
+  if (signal?.aborted) return { ok: false, reason: 'aborted' };
   const list = [];
   if (Array.isArray(files)) {
     for (const file of files) list.push(String(file || '').trim());
@@ -400,7 +401,7 @@ export async function upload(controller, tabId, { ref, path, files, sessionId, f
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_file_input' };
       }
-      const applied = await controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+      const appliedCall = controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
         objectId: trackerId,
         arguments: [{ value: Boolean(stageId) }, { value: uploadAcceptTokens(info.accept) }],
         functionDeclaration: `async function(staged, tokens) {
@@ -444,6 +445,39 @@ export async function upload(controller, tabId, { ref, path, files, sessionId, f
         if (err?.isDialogOpened) throw err;
         return null;
       });
+      const applied = await new Promise((resolve, reject) => {
+        if (!signal) {
+          appliedCall.then(resolve, reject);
+          return;
+        }
+        if (signal.aborted) {
+          controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId: trackerId,
+            functionDeclaration: 'function() { this.canceled = true; }',
+          }).catch(logIgnored);
+          resolve({ __aborted: true });
+          return;
+        }
+        const onAbort = () => {
+          controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId: trackerId,
+            functionDeclaration: 'function() { this.canceled = true; }',
+          }).catch(logIgnored);
+          resolve({ __aborted: true });
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        appliedCall.then(
+          (value) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(value);
+          },
+          (err) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      });
+      if (applied?.__aborted) return { ok: false, reason: 'aborted' };
       const result = applied?.result?.value;
       if (result?.typeRejected) return { ok: false, reason: 'file_type_not_accepted' };
       if (!isUploadApplied(result, clean, info.webkitdirectory)) {

@@ -222,6 +222,7 @@ export async function dispatchActionSwitch(loop, action, targetElement, actionTy
         path,
         files,
         allowedContext: goalAndContext,
+        signal,
         ...frame,
       });
     }

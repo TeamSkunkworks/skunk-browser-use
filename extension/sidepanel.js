@@ -60,6 +60,8 @@ const dom = {
   promptInput: document.getElementById('promptInput'),
   attachmentStrip: document.getElementById('attachmentStrip'),
   attachmentHint: document.getElementById('attachmentHint'),
+  btnAttachImage: document.getElementById('btnAttachImage'),
+  promptImageInput: document.getElementById('promptImageInput'),
   allowedHostsRow: document.getElementById('allowedHostsRow'),
   allowedHostsInput: document.getElementById('allowedHostsInput'),
   dockNoteText: document.getElementById('dockNoteText'),
@@ -198,6 +200,7 @@ const dom = {
   schedWatchPhrase: document.getElementById('schedWatchPhrase'),
   schedWatchSelector: document.getElementById('schedWatchSelector'),
   schedWatchCondition: document.getElementById('schedWatchCondition'),
+  schedWatchThresholdField: document.getElementById('schedWatchThresholdField'),
   schedWatchThreshold: document.getElementById('schedWatchThreshold'),
   schedWatchInterval: document.getElementById('schedWatchInterval'),
   schedTokenHint: document.getElementById('schedTokenHint'),
@@ -711,6 +714,33 @@ function setupPromptListeners() {
   dom.promptInput.addEventListener('selectionchange', handleSelectionChange);
   document.addEventListener('selectionchange', handleSelectionChange);
   dom.promptInput.addEventListener('paste', api.handlePromptPaste);
+  if (dom.promptImageInput) {
+    dom.promptImageInput.addEventListener('change', api.handlePromptImageInputChange);
+  }
+  if (dom.btnAttachImage && dom.promptImageInput) {
+    dom.btnAttachImage.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        dom.promptImageInput.click();
+      }
+    });
+  }
+  const composerEl = dom.promptInput.closest?.('.composer');
+  if (composerEl) {
+    composerEl.addEventListener('dragover', (e) => {
+      if ([...(e.dataTransfer?.items || [])].some((item) => item.kind === 'file' && item.type.startsWith('image/'))) {
+        e.preventDefault();
+        composerEl.classList.add('is-dragover');
+      }
+    });
+    composerEl.addEventListener('dragleave', (e) => {
+      if (!composerEl.contains(e.relatedTarget)) composerEl.classList.remove('is-dragover');
+    });
+    composerEl.addEventListener('drop', (e) => {
+      composerEl.classList.remove('is-dragover');
+      api.handlePromptDrop(e);
+    });
+  }
   dom.promptInput.addEventListener('focus', () => {
     if (state.slashFillOpen) api.hideSlashPopup();
     if (dom.promptInput.value.trim().length > 0) api.maybePrepareSession();

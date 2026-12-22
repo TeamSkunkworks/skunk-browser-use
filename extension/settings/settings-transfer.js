@@ -7,6 +7,7 @@ import { normalizeResultSchema } from '../shared/result-schema.js';
 import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from '../shared/agent-backend.js';
 import { isExpiredOnceSchedule, isSupportedScheduleType } from '../schedule/scheduler.js';
+import { parseShortcutTemplate } from '../schedule/shortcut-template.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
@@ -117,17 +118,48 @@ export function buildSettingsExport(stored, shortcuts, exportedAt = new Date()) 
   };
 }
 
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_PATTERN = /^\d{2}:\d{2}$/;
+
+function validateImportedSchedule(schedule, position) {
+  if (!isSupportedScheduleType(schedule.type)) return;
+  const { type } = schedule;
+  const validDate = typeof schedule.date === 'string' && DATE_PATTERN.test(schedule.date);
+  const validTime = typeof schedule.time === 'string' && TIME_PATTERN.test(schedule.time);
+  if (type === 'once' && (!validDate || !validTime)) {
+    throw new Error(t('transfer.shortcutBadSchedule', { position }));
+  }
+  if ((type === 'daily' || type === 'weekly' || type === 'monthly') && !validTime) {
+    throw new Error(t('transfer.shortcutBadSchedule', { position }));
+  }
+  if (type === 'interval' && !(typeof schedule.intervalHours === 'number' && Number.isFinite(schedule.intervalHours) && schedule.intervalHours > 0)) {
+    throw new Error(t('transfer.shortcutBadSchedule', { position }));
+  }
+  if (type === 'watch' && (!isNonEmptyString(schedule.url) || !(Number.isSafeInteger(schedule.intervalMinutes) && schedule.intervalMinutes >= 15))) {
+    throw new Error(t('transfer.shortcutBadSchedule', { position }));
+  }
+}
+
 function parseShortcutEntry(entry, index) {
   const position = index + 1;
   if (!isPlainObject(entry) || !isNonEmptyString(entry.command) || !isNonEmptyString(entry.prompt)) {
     throw new Error(t('transfer.shortcutMissingField', { position }));
   }
+  const { error: templateError } = parseShortcutTemplate(entry.prompt);
+  if (templateError) {
+    throw new Error(t('transfer.shortcutBadPrompt', { position, message: templateError }));
+  }
   if (entry.title !== undefined && typeof entry.title !== 'string') {
     throw new Error(t('transfer.shortcutBadTitle', { position }));
+  }
+  if (entry.maxTokens !== undefined && entry.maxTokens !== null
+    && !(typeof entry.maxTokens === 'number' && Number.isInteger(entry.maxTokens) && entry.maxTokens > 0)) {
+    throw new Error(t('transfer.shortcutBadMaxTokens', { position }));
   }
   if (entry.schedule !== undefined && !isPlainObject(entry.schedule)) {
     throw new Error(t('transfer.shortcutBadSchedule', { position }));
   }
+  if (entry.schedule !== undefined) validateImportedSchedule(entry.schedule, position);
   const shortcut = { command: entry.command, prompt: entry.prompt };
   for (const key of SHORTCUT_IMPORT_FIELDS) {
     if (!Object.prototype.hasOwnProperty.call(entry, key)) continue;

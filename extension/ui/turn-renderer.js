@@ -858,12 +858,20 @@ export function createTurnRenderer({ state, dom, services, api }) {
     const actionText = state.secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
     const hostText = state.secretVault.redact(info.targetHost || t('risk.unknown'));
     const review = riskyActionReview(info);
+    const isUnverified = info.kind === 'unverified_destination';
+    const canAllow = !isUnverified;
     const canSkip = info.action !== 'observe_origin';
+    const actions = [
+      canAllow ? confirmationButton('allow', t('risk.allow'), 'primary') : '',
+      canSkip ? confirmationButton('skip', t('risk.skip'), canAllow ? 'secondary' : 'primary') : '',
+      confirmationButton('stop', t('risk.stop')),
+    ].join('');
     const card = createConfirmationCard({
-      title: t('risk.title'),
+      title: isUnverified ? t('risk.unverifiedTitle') : t('risk.title'),
       meta: `
         <span class="confirm-card-action">${escapeHtml(t('risk.action'))} ${escapeHtml(actionText)}</span>
         <span>${escapeHtml(t('risk.host'))} <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
+        ${isUnverified ? `<span class="confirm-card-hint">${escapeHtml(t('risk.unverifiedHint'))}</span>` : ''}
       `,
       review: review ? `<details class="confirm-card-review">
         <summary>${escapeHtml(t('risk.details'))}</summary>
@@ -876,7 +884,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
           <button type="button" class="btn btn-secondary btn-sm confirm-card-review-copy" data-copy-risk-review>${escapeHtml(t('risk.copyDetails'))}</button>
         </div>
       </details>` : '',
-      actions: `${confirmationButton('allow', t('risk.allow'), 'primary')}${canSkip ? confirmationButton('skip', t('risk.skip')) : ''}${confirmationButton('stop', t('risk.stop'))}`,
+      actions,
     });
 
     if (review) {
@@ -972,6 +980,8 @@ export function createTurnRenderer({ state, dom, services, api }) {
         });
       };
       continueBtn.onclick = () => {
+        if (continueBtn.disabled) return;
+        continueBtn.disabled = true;
         api.handleUserSubmit(t('turn.continuePrompt'), {
           resumeFrom: turn.resumeFrom,
           mcp: options.mcp,
@@ -981,6 +991,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
             ? turn.resumeFrom.confirmedOrigins : [],
           resultSchema: turn.resumeFrom.resultSchema,
           onResumeTabUnavailable: () => {
+            continueBtn.disabled = false;
             showTarget(null);
             reselectBtn.focus();
           },
