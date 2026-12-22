@@ -681,7 +681,7 @@
               <span class="row-hint" data-i18n="sched.watchConditionHint">조건에는 포함할 문구가 필요해요. 조건을 만족하지 않는 변화는 알리지 않고 기준값만 바꿔요. 줄에서 숫자를 읽지 못하면 놓치지 않도록 알려요.</span>
               <label for="schedWatchInterval" data-i18n="sched.watchInterval">확인 간격(분)</label>
               <input type="number" id="schedWatchInterval" class="field field-mono field-short" min="15" step="1" placeholder="예: 30" data-i18n-placeholder="sched.watchIntervalPlaceholder">
-              <span class="row-hint" data-i18n="sched.watchPanelHint">패널이 열려 있을 때만 확인하며, 닫혀 있던 기간은 다시 열 때 한 번만 확인해요. 그 사이에 바뀌었다가 되돌아간 내용은 감지하지 못해요.</span>
+              <span class="row-hint" data-i18n="sched.watchPanelHint">알림만은 패널이 닫혀 있어도 설정한 간격으로 확인해요. 목표 실행은 패널이 열려 있어야 시작해요. 놓친 확인은 한 번만 수행하므로 그 사이에 바뀌었다가 되돌아간 내용은 감지하지 못해요.</span>
               <span class="form-label" id="schedWatchModeLabel" data-i18n="sched.watchMode">바뀌면</span>
               <div class="segmented segmented-fill" id="schedWatchMode" role="radiogroup" aria-labelledby="schedWatchModeLabel">
                 <label><input type="radio" name="schedWatchMode" value="notify" checked><span data-i18n="sched.watchNotify">알림만</span></label>
@@ -741,7 +741,7 @@
 
         <section class="settings-section">
           <h3 class="section-label" data-i18n="settings.section.backup">설정 백업</h3>
-          <p class="section-hint" data-i18n="settings.backupIntro">모델, 추론 강도, 실행 범위, 기록 설정과 단축키·예약을 JSON 파일로 내보내고 가져옵니다. 실행 기록, 브리지 토큰, API 키는 포함하지 않습니다.</p>
+          <p class="section-hint" data-i18n="settings.backupIntro">에이전트 백엔드, 모델, 추론 강도, 실행 범위, 기록 설정과 단축키·예약을 JSON 파일로 내보내고 가져옵니다. 실행 기록, 브리지 토큰, API 키는 포함하지 않습니다.</p>
           <div class="card">
             <div class="row row-stack">
               <button type="button" id="btnExportSettings" class="btn btn-block" data-i18n="settings.export">설정 내보내기</button>
@@ -759,7 +759,7 @@
   <dialog id="settingsImportReview" class="import-review" aria-labelledby="settingsImportTitle" aria-describedby="settingsImportHint">
     <form method="dialog">
       <h2 id="settingsImportTitle" class="settings-title" data-i18n="backup.reviewTitle">가져올 항목 확인</h2>
-      <p id="settingsImportHint" class="section-hint" data-i18n="backup.reviewHint">설정은 모두 적용합니다. 단축키와 사이트 메모를 확인하고, 출처를 모르는 파일은 가져오지 마세요.</p>
+      <p id="settingsImportHint" class="section-hint" data-i18n="backup.reviewHint">설정은 모두 적용합니다. 단축키와 사이트 메모를 확인해 선택하세요. 출처를 모르는 파일은 가져오지 마세요.</p>
       <p id="importReviewStatus" class="section-hint" role="status" hidden></p>
       <div class="import-review-body">
         <fieldset>
@@ -780,7 +780,7 @@
         </fieldset>
         <label class="import-review-choice" hidden>
           <input type="checkbox" id="importEnableSchedules">
-          <span data-i18n="backup.enableSchedules">예약도 켜기</span>
+          <span data-i18n="backup.enableSchedules">예약도 켜기 (선택한 단축키 중 파일에서 켜져 있던 예약만 자동 실행)</span>
         </label>
         <p id="importScheduleImpact" class="section-hint" role="status" hidden></p>
       </div>

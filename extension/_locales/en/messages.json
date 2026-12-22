@@ -1,4 +1,7 @@
 {
+  "extensionDescription": {
+    "message": "Local browser agent powered by multiple CLI backends with confirmation enabled for risky actions by default"
+  },
   "commandToggleSidePanel": {
     "message": "Open/close side panel"
   }

@@ -8,6 +8,13 @@ import { effectiveTheme, normalizeThemePreference } from '../extension/ui/ui-the
 import { messages as moduleMessages } from '../extension/locales/modules.js';
 import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/shared/i18n.js';
 import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
+import { describeTokenSuffix, formatDuration } from '../extension/agent/run-metrics.js';
+import { classifyRiskyAction, hostDisplayOf, parseAllowedHosts } from '../extension/agent/risky-actions.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
+import { normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
+import { parseResultJson, validateResultAgainstSchema, validateResultSchema } from '../extension/shared/result-schema.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { STEP_STATUS_KEYS } from '../extension/history/step-presentation.js';
 
 const EXTENSION_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
 const ko = { ...panelMessages.ko, ...moduleMessages.ko };
@@ -134,4 +141,75 @@ test('theme preference defaults to dark and system follows the operating system 
   assert.equal(effectiveTheme('system', true), 'light');
   assert.equal(effectiveTheme('system', false), 'dark');
   assert.equal(effectiveTheme(undefined, true), 'dark');
+});
+
+test('runtime modules return English strings when locale is en', () => {
+  setLocale('en');
+  assert.equal(describeTokenSuffix({ tokenReports: 1, totalTokens: 1200, tokenUsageStatus: 'complete' }), '1.2k tokens');
+  assert.equal(describeTokenSuffix({ tokenReports: 1, totalTokens: 1200, tokenUsageStatus: 'partial' }), 'at least 1.2k tokens');
+  assert.equal(formatDuration(5000), '5s');
+  assert.equal(formatDuration(60000), '1m');
+  assert.equal(formatDuration(65000), '1m 5s');
+
+  assert.equal(hostDisplayOf(''), '(unknown)');
+  assert.equal(hostDisplayOf('file:///tmp/a.html'), 'Local file (file://)');
+  assert.throws(() => parseAllowedHosts('https://example.com'), /not a valid hostname/);
+  const risky = classifyRiskyAction({
+    action: { action: 'upload', path: '/tmp/a.txt' },
+    currentUrl: 'https://example.com',
+  });
+  assert.equal(risky.actionLabel, 'Upload file');
+
+  const summaryGoal = buildContextMenuGoal({ menuItemId: SUMMARY_MENU_ID });
+  assert.match(summaryGoal, /in English/i);
+  assert.doesNotMatch(summaryGoal, /[가-힣]/);
+  const selectionGoal = buildContextMenuGoal({ menuItemId: SELECTION_MENU_ID, selectionText: 'hello' });
+  assert.doesNotMatch(selectionGoal, /[가-힣]/);
+
+  assert.throws(() => normalizeMcpAllowedHosts('example.com'), /array of hostnames/);
+  assert.equal(validateResultSchema(null).ok, false);
+  assert.doesNotMatch(validateResultSchema(null).error, /[가-힣]/);
+  assert.doesNotMatch(parseResultJson('').error, /[가-힣]/);
+  assert.doesNotMatch(validateResultAgainstSchema({}, { fields: { a: { type: 'string', required: true } } }).reason, /[가-힣]/);
+});
+
+test('history export translates step statuses recorded in English into Korean', () => {
+  assert.equal(STEP_STATUS_KEYS.Done, 'step.done');
+  assert.equal(STEP_STATUS_KEYS['완료'], 'step.done');
+  assert.equal(STEP_STATUS_KEYS.success, 'step.done');
+  assert.equal(STEP_STATUS_KEYS.Blocked, 'history.markdown.stepBlocked');
+  assert.equal(STEP_STATUS_KEYS['차단됨'], 'history.markdown.stepBlocked');
+
+  const thread = {
+    goal: 'test',
+    createdAt: 0,
+    updatedAt: 0,
+    turns: [{
+      goal: 'test',
+      startedAt: 0,
+      endedAt: 1000,
+      durationMs: 1000,
+      outcome: 'done',
+      stepCount: 2,
+      result: 'ok',
+      steps: [
+        { step: 1, action: 'click', reason: 'r1', badge: 'ok', status: 'Done' },
+        { step: 2, action: 'navigate', reason: 'r2', badge: 'blocked', status: 'Blocked' },
+      ],
+    }],
+  };
+  setLocale('ko');
+  const md = formatHistoryExport([thread], 'markdown');
+  assert.match(md, /완료/);
+  assert.match(md, /차단됨/);
+});
+
+test('manifest description uses _locales message key in both languages', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXTENSION_DIR, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.description, '__MSG_extensionDescription__');
+  for (const locale of ['ko', 'en']) {
+    const file = path.join(EXTENSION_DIR, '_locales', locale, 'messages.json');
+    const messages = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(messages.extensionDescription?.message);
+  }
 });

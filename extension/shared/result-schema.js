@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 const RESULT_SCHEMA_TYPES = Object.freeze(['string', 'number', 'boolean', 'array', 'object']);
 const RESULT_SCHEMA_MAX_FIELDS = 50;
 
@@ -42,41 +44,41 @@ function matchesFieldType(value, type) {
 
 export function validateResultSchema(schema) {
   if (!isPlainObject(schema)) {
-    return { ok: false, error: '결과 스키마(resultSchema)는 JSON 객체여야 합니다.' };
+    return { ok: false, error: t('schema.error.notObject') };
   }
   for (const key of Object.keys(schema)) {
     if (key !== 'fields') {
-      return { ok: false, error: `알 수 없는 resultSchema 속성입니다: ${key}` };
+      return { ok: false, error: t('schema.error.unknownProp', { key }) };
     }
   }
   if (!isPlainObject(schema.fields)) {
-    return { ok: false, error: 'resultSchema.fields는 객체여야 합니다.' };
+    return { ok: false, error: t('schema.error.fieldsNotObject') };
   }
   const entries = Object.entries(schema.fields);
   if (entries.length === 0) {
-    return { ok: false, error: 'resultSchema.fields에는 필드를 1개 이상 정의해야 합니다.' };
+    return { ok: false, error: t('schema.error.fieldsEmpty') };
   }
   if (entries.length > RESULT_SCHEMA_MAX_FIELDS) {
-    return { ok: false, error: `resultSchema.fields는 ${RESULT_SCHEMA_MAX_FIELDS}개를 초과할 수 없습니다.` };
+    return { ok: false, error: t('schema.error.fieldsTooMany', { max: RESULT_SCHEMA_MAX_FIELDS }) };
   }
   const normalizedFields = {};
   for (const [name, spec] of entries) {
     if (!isValidFieldName(name)) {
-      return { ok: false, error: `올바르지 않은 resultSchema 필드 이름입니다: ${String(name)}` };
+      return { ok: false, error: t('schema.error.invalidFieldName', { name: String(name) }) };
     }
     if (!isPlainObject(spec)) {
-      return { ok: false, error: `필드 "${name}"의 정의는 객체여야 합니다.` };
+      return { ok: false, error: t('schema.error.fieldNotObject', { name }) };
     }
     for (const key of Object.keys(spec)) {
       if (key !== 'type' && key !== 'required') {
-        return { ok: false, error: `필드 "${name}"에 알 수 없는 속성 "${key}"이 있습니다.` };
+        return { ok: false, error: t('schema.error.unknownFieldProp', { name, key }) };
       }
     }
     if (!RESULT_SCHEMA_TYPES.includes(spec.type)) {
-      return { ok: false, error: `필드 "${name}"의 타입 "${String(spec.type)}"이 올바르지 않습니다.` };
+      return { ok: false, error: t('schema.error.invalidFieldType', { name, type: String(spec.type) }) };
     }
     if (spec.required !== undefined && typeof spec.required !== 'boolean') {
-      return { ok: false, error: `필드 "${name}"의 required 값은 불리언(true/false)이어야 합니다.` };
+      return { ok: false, error: t('schema.error.invalidRequired', { name }) };
     }
     normalizedFields[name] = {
       type: spec.type,
@@ -95,25 +97,25 @@ export function normalizeResultSchema(schema) {
 
 export function parseResultSchemaInput(rawText) {
   if (rawText === undefined || rawText === null) return { ok: true, schema: null };
-  if (typeof rawText !== 'string') return { ok: false, error: '결과 스키마 입력은 문자열이어야 합니다.' };
+  if (typeof rawText !== 'string') return { ok: false, error: t('schema.error.inputNotString') };
   const trimmed = rawText.trim();
   if (!trimmed) return { ok: true, schema: null };
   let parsed;
   try {
     parsed = JSON.parse(trimmed);
   } catch (error) {
-    return { ok: false, error: `결과 스키마 JSON 형식이 올바르지 않습니다: ${error.message}` };
+    return { ok: false, error: t('schema.error.invalidSchemaJson', { message: error.message }) };
   }
   return validateResultSchema(parsed);
 }
 
 export function parseResultJson(text) {
   if (typeof text !== 'string') {
-    return { ok: false, error: '응답은 JSON 문자열이어야 합니다.' };
+    return { ok: false, error: t('schema.error.responseNotString') };
   }
   const trimmed = text.trim();
   if (!trimmed) {
-    return { ok: false, error: '응답이 비어 있습니다.' };
+    return { ok: false, error: t('schema.error.responseEmpty') };
   }
   let jsonText = '';
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
@@ -121,7 +123,7 @@ export function parseResultJson(text) {
   } else {
     const fenced = FENCED_JSON_RE.exec(trimmed);
     if (!fenced) {
-      return { ok: false, error: '응답은 순수 JSON 객체이거나 단일 ```json 코드 블록이어야 합니다.' };
+      return { ok: false, error: t('schema.error.responseNotJsonOrFence') };
     }
     jsonText = fenced[1].trim();
   }
@@ -129,15 +131,15 @@ export function parseResultJson(text) {
   try {
     parsed = JSON.parse(jsonText, (_key, value) => {
       if (typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
-        throw new RangeError('안전한 정수 범위(±9007199254740991)를 넘는 숫자가 있습니다. 주문 번호처럼 정확히 보존해야 하는 값은 string 타입으로 지정하고 JSON 문자열로 반환하세요.');
+        throw new RangeError(t('schema.error.unsafeInteger'));
       }
       return value;
     });
   } catch (error) {
-    return { ok: false, error: `JSON 형식이 올바르지 않습니다: ${error.message}` };
+    return { ok: false, error: t('schema.error.invalidJson', { message: error.message }) };
   }
   if (!isPlainObject(parsed)) {
-    return { ok: false, error: 'JSON 최상위 값은 객체여야 합니다.' };
+    return { ok: false, error: t('schema.error.topLevelNotObject') };
   }
   return { ok: true, value: parsed };
 }
@@ -148,24 +150,25 @@ function isNoValue(fieldValue, spec) {
 
 export function validateResultAgainstSchema(value, schema) {
   if (!isPlainObject(value)) {
-    return { ok: false, reason: 'JSON 최상위 값은 객체여야 합니다.', errors: ['JSON 최상위 값은 객체여야 합니다.'] };
+    const error = t('schema.error.topLevelNotObject');
+    return { ok: false, reason: error, errors: [error] };
   }
   const fields = schema?.fields || {};
   const errors = [];
   for (const key of Object.keys(value)) {
     if (!Object.hasOwn(fields, key)) {
-      errors.push(`스키마에 없는 필드 ${formatFieldLabel(key)}가 있습니다.`);
+      errors.push(t('schema.error.unexpectedField', { field: formatFieldLabel(key) }));
     }
   }
   for (const [name, spec] of Object.entries(fields)) {
     if (!Object.hasOwn(value, name) || isNoValue(value[name], spec)) {
       if (spec.required) {
-        errors.push(`필수 필드 ${formatFieldLabel(name)}가 누락되었습니다.`);
+        errors.push(t('schema.error.missingRequired', { field: formatFieldLabel(name) }));
       }
       continue;
     }
     if (!matchesFieldType(value[name], spec.type)) {
-      errors.push(`필드 ${formatFieldLabel(name)}의 타입은 ${spec.type}이어야 합니다.`);
+      errors.push(t('schema.error.wrongFieldType', { field: formatFieldLabel(name), type: spec.type }));
     }
   }
   if (errors.length > 0) {

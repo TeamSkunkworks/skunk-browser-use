@@ -2,6 +2,7 @@ import { activationKeyName } from './cdp/cdp-key-utils.js';
 import { sensitiveFieldFlags } from './snapshot/dom-snapshot.js';
 import { clipText, publicPageUrl } from './page-tools.js';
 import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from '../shared/confusables.js';
+import { t } from '../shared/i18n.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -42,7 +43,7 @@ export function parseAllowedHosts(text) {
     if (!raw) continue;
     const host = normalizeHostToken(raw);
     if (!host) {
-      throw new Error(`호스트 "${raw}" 형식이 올바르지 않습니다. 도메인만 적어 주세요 (예: example.com).`);
+      throw new Error(t('risk.invalidHost', { host: raw }));
     }
     if (!hosts.includes(host)) hosts.push(host);
   }
@@ -79,11 +80,11 @@ export function originKeyOf(rawUrl) {
 }
 
 export function hostDisplayOf(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '(알 수 없음)';
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return t('risk.unknownHost');
   try {
     const url = new URL(rawUrl);
     if (url.host) return url.host.toLowerCase();
-    if (url.protocol === 'file:') return '로컬 파일 (file://)';
+    if (url.protocol === 'file:') return t('risk.localFile');
     return url.protocol ? `${url.protocol}//${url.pathname}` : rawUrl;
   } catch {
     return rawUrl;
@@ -91,14 +92,14 @@ export function hostDisplayOf(rawUrl) {
 }
 
 function targetSourceOf(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '(알 수 없음)';
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return t('risk.unknownHost');
   try {
     const url = new URL(rawUrl);
     if (url.origin && url.origin !== 'null') return url.origin.toLowerCase();
-    if (url.protocol === 'file:') return 'file:// (로컬 파일)';
-    return url.protocol || '(알 수 없음)';
+    if (url.protocol === 'file:') return t('risk.localFileSource');
+    return url.protocol || t('risk.unknownHost');
   } catch {
-    return '(알 수 없음)';
+    return t('risk.unknownHost');
   }
 }
 
@@ -253,7 +254,11 @@ export function classifyRiskyAction({
     return {
       kind: 'new_origin',
       action: actionType,
-      actionLabel: actionType === 'observe_origin' ? '페이지가 이동한 미확인 출처에서 계속하기' : actionType === 'new_tab' ? '새 탭에서 새 출처로 이동' : '새 출처로 이동',
+      actionLabel: actionType === 'observe_origin'
+        ? t('risk.label.observeOrigin')
+        : actionType === 'new_tab'
+          ? t('risk.label.newTabOrigin')
+          : t('risk.label.newOrigin'),
       targetHost: originCheck.targetHost,
       hostname: originCheck.hostname,
       detail: originCheck.detail,
@@ -267,7 +272,7 @@ export function classifyRiskyAction({
       return {
         kind: 'history_navigation',
         action: 'history',
-        actionLabel: go === 'back' ? '이전 페이지로 이동' : '다음 페이지로 이동',
+        actionLabel: go === 'back' ? t('risk.label.historyBack') : t('risk.label.historyForward'),
         targetHost: hostDisplayOf(currentUrl),
         detail: `history ${go}`,
       };
@@ -282,7 +287,7 @@ export function classifyRiskyAction({
     return {
       kind: 'javascript',
       action: 'javascript',
-      actionLabel: '페이지 스크립트 실행',
+      actionLabel: t('risk.label.javascript'),
       targetHost: hostDisplayOf(currentUrl),
       detail: clipText(code, 80),
       reviewDetails: {
@@ -296,7 +301,7 @@ export function classifyRiskyAction({
     return {
       kind: 'site_tool',
       action: 'call_tool',
-      actionLabel: '사이트 도구 실행',
+      actionLabel: t('risk.label.siteTool'),
       targetHost: hostDisplayOf(currentUrl),
       detail: clipText(tool.trim(), 80),
       reviewDetails: {
@@ -314,14 +319,22 @@ export function classifyRiskyAction({
     return {
       kind: actionType,
       action: actionType,
-      actionLabel: actionType === 'drag' ? '드래그·드롭 실행' : actionType === 'dialog' ? '페이지 대화상자 수락' : '키보드로 동작 실행',
+      actionLabel: actionType === 'drag'
+        ? t('risk.label.drag')
+        : actionType === 'dialog'
+          ? t('risk.label.dialog')
+          : t('risk.label.pressKey'),
       targetHost: hostDisplayOf(currentUrl),
-      detail: actionType === 'drag' ? `대상: ${action.toRef ? `ref ${action.toRef}` : `${action.toX}, ${action.toY}`}` : actionType === 'press_key' ? action.key : '',
+      detail: actionType === 'drag'
+        ? t('risk.detail.target', { target: action.toRef ? `ref ${action.toRef}` : `${action.toX}, ${action.toY}` })
+        : actionType === 'press_key'
+          ? action.key
+          : '',
     };
   }
   if (actionType === 'type' || actionType === 'form_input') {
     if (!targetElement) {
-      return { kind: 'unverified_input', action: actionType, actionLabel: '미확인 입력 대상', targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
+      return { kind: 'unverified_input', action: actionType, actionLabel: t('risk.label.unverifiedInput'), targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
     }
     const flags = targetElement.flags && typeof targetElement.flags === 'object'
       ? targetElement.flags
@@ -333,10 +346,10 @@ export function classifyRiskyAction({
         });
     if (flags.isPayment || flags.isIdentity) {
       const actionLabel = flags.isPayment && flags.isIdentity
-        ? '결제·신원 정보 입력'
+        ? t('risk.label.paymentIdentityInput')
         : flags.isPayment
-          ? '결제 정보 입력'
-          : '신원 정보 입력';
+          ? t('risk.label.paymentInput')
+          : t('risk.label.identityInput');
       return {
         kind: flags.isPayment ? 'payment_input' : 'identity_input',
         action: actionType,
@@ -349,7 +362,7 @@ export function classifyRiskyAction({
       return {
         kind: 'press_enter',
         action: actionType,
-        actionLabel: '입력 후 Enter 제출',
+        actionLabel: t('risk.label.pressEnter'),
         targetHost: hostDisplayOf(currentUrl),
         detail: elementTargetName(targetElement) || (action.ref ? `ref ${action.ref}` : ''),
       };
@@ -361,14 +374,14 @@ export function classifyRiskyAction({
     const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
     const el = hasRef ? targetElement : inspectedElement;
     if (hasRef && !targetElement) {
-      return { kind: 'unverified_click', action: actionType, actionLabel: '미확인 클릭 대상', targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
+      return { kind: 'unverified_click', action: actionType, actionLabel: t('risk.label.unverifiedClick'), targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
     }
     if (!hasRef && !inspectedElement) {
       const coords = action?.x != null && action?.y != null ? `${action.x}, ${action.y}` : '';
       return {
         kind: 'unverified_click',
         action: actionType,
-        actionLabel: '좌표 동작 확인',
+        actionLabel: t('risk.label.coordinateClick'),
         targetHost: hostDisplayOf(currentUrl),
         detail: coords,
       };
@@ -388,7 +401,7 @@ export function classifyRiskyAction({
       return {
         kind: 'risky_click',
         action: actionType,
-        actionLabel: '위험 동작 클릭',
+        actionLabel: t('risk.label.riskyClick'),
         targetHost: (crossOriginForm || crossOriginLink)?.targetHost || hostDisplayOf(currentUrl),
         hostname: (crossOriginForm || crossOriginLink)?.hostname,
         detail: targetName || (hasRef ? `ref ${action.ref}` : ''),
@@ -398,7 +411,7 @@ export function classifyRiskyAction({
       return {
         kind: 'new_origin',
         action: actionType,
-        actionLabel: '새 출처 양식 제출',
+        actionLabel: t('risk.label.newOriginForm'),
         targetHost: crossOriginForm.targetHost,
         hostname: crossOriginForm.hostname,
         detail: crossOriginForm.detail,
@@ -409,7 +422,7 @@ export function classifyRiskyAction({
       return {
         kind: 'new_origin',
         action: actionType,
-        actionLabel: '새 출처 링크 클릭',
+        actionLabel: t('risk.label.newOriginLink'),
         targetHost: crossOriginLink.targetHost,
         hostname: crossOriginLink.hostname,
         detail: crossOriginLink.detail,
@@ -420,7 +433,7 @@ export function classifyRiskyAction({
       return {
         kind: 'unverified_click',
         action: actionType,
-        actionLabel: '이름 없는 클릭 대상',
+        actionLabel: t('risk.label.unnamedClick'),
         targetHost: hostDisplayOf(currentUrl),
         detail: hasRef ? `ref ${action.ref}` : `${action.x}, ${action.y}`,
       };
@@ -435,7 +448,7 @@ export function classifyRiskyAction({
     return {
       kind: 'upload',
       action: 'upload',
-      actionLabel: '파일 업로드',
+      actionLabel: t('risk.label.upload'),
       targetHost: hostDisplayOf(currentUrl),
       detail: files.join(', ') || (action.ref ? `ref ${action.ref}` : ''),
     };
@@ -453,9 +466,9 @@ export function classifyRiskyAction({
     return {
       kind: 'close_tab',
       action: 'close_tab',
-      actionLabel: '기존 탭 닫기',
+      actionLabel: t('risk.label.closeTab'),
       targetHost: hostDisplayOf(closingUrl),
-      detail: closingTitle ? `${closingTitle} (#${closingId})` : `탭 #${closingId}`,
+      detail: closingTitle ? `${closingTitle} (#${closingId})` : t('risk.detail.tab', { tabId: closingId }),
     };
   }
 

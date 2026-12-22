@@ -1,24 +1,41 @@
-export const STEP_STATUS_KEYS = Object.freeze({
+import { messages as moduleMessages } from '../locales/modules.js';
+import { messages as panelMessages } from '../locales/panel.js';
+
+const CANONICAL_STATUS_KEYS = [
+  'step.done',
+  'action.user_note',
+  'step.status.tokens',
+  'step.status.steps',
+  'step.status.time',
+  'step.status.read',
+  'step.status.stall',
+  'step.status.failed',
+  'step.status.aborted',
+  'step.retry',
+  'step.status.confirm',
+  'step.status.stopped',
+  'diag.state.skip',
+  'history.markdown.stepBlocked',
+  'history.markdown.stepBatchStopped',
+  'history.markdown.stepAutoSucceeded',
+  'step.status.downloadUnconfirmed',
+  'history.markdown.stepDestinationUnverified',
+  'risk.target.unverifiedDestination',
+  'step.status.budgetUnavailable',
+];
+
+const statusEntries = {
   success: 'step.done',
   failed: 'step.status.failed',
   interrupted: 'step.status.stopped',
   skipped: 'diag.state.skip',
-  '완료': 'step.done',
-  '안내 추가': 'action.user_note',
-  '토큰 초과': 'step.status.tokens',
-  '스텝 초과': 'step.status.steps',
-  '시간 초과': 'step.status.time',
-  '읽기 한도': 'step.status.read',
-  '진전 없음': 'step.status.stall',
-  '실패': 'step.status.failed',
-  '실패로 종료': 'step.status.aborted',
-  '재시도': 'step.retry',
-  '확인 필요': 'step.status.confirm',
-  '중지됨': 'step.status.stopped',
-  '건너뜀': 'diag.state.skip',
-  '차단됨': 'history.markdown.stepBlocked',
-  '배치 조기 중단': 'history.markdown.stepBatchStopped',
-  '자동 실행 성공': 'history.markdown.stepAutoSucceeded',
-  '다운로드 요청 · 완료 미확인': 'step.status.downloadUnconfirmed',
-  '목적지 미확인': 'history.markdown.stepDestinationUnverified',
-});
+};
+
+for (const key of CANONICAL_STATUS_KEYS) {
+  for (const locale of ['ko', 'en']) {
+    const label = panelMessages[locale][key] ?? moduleMessages[locale][key];
+    if (label) statusEntries[label] = key;
+  }
+}
+
+export const STEP_STATUS_KEYS = Object.freeze(statusEntries);

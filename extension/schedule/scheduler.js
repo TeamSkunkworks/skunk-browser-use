@@ -1,4 +1,5 @@
 import { normalizeReplayPath } from '../agent/replay.js';
+import { t } from '../shared/i18n.js';
 import { normalizeResultSchema } from '../shared/result-schema.js';
 import { shortcutPromptError } from './shortcut-template.js';
 
@@ -189,30 +190,30 @@ export function watchStateChanged(sched, previous) {
 
 function validateSchedule(sched, previous, now) {
   if (sched?.enabled && !isSupportedScheduleType(sched.type)) {
-    throw new RangeError('지원하지 않는 예약 유형이라 켜둘 수 없습니다.');
+    throw new RangeError(t('schedule.error.unsupportedType'));
   }
   if (sched?.type === 'once') {
     const occurrence = onceOccurrence(sched);
-    if (!occurrence) throw new RangeError('한 번 예약의 날짜와 시각을 확인해 주세요.');
+    if (!occurrence) throw new RangeError(t('schedule.error.onceInvalid'));
     const changed = previous?.type !== 'once' || sched.date !== previous.date || sched.time !== previous.time;
     if (sched.enabled && changed && occurrence.getTime() <= toMillis(now)) {
-      throw new RangeError('한 번 예약은 현재보다 나중인 날짜와 시각을 선택해 주세요.');
+      throw new RangeError(t('schedule.error.oncePast'));
     }
   }
   if (sched?.type === 'interval' && !validInterval(sched)) {
-    throw new RangeError('반복 간격은 1시간 이상의 정수로, 시작 시각은 종료 시각보다 이르게 설정해 주세요.');
+    throw new RangeError(t('schedule.error.intervalInvalid'));
   }
   if (['daily', 'weekly', 'monthly'].includes(sched?.type) && clockMinutes(sched.time) == null) {
-    throw new RangeError('반복 예약의 시각을 HH:MM 형식으로 설정해 주세요.');
+    throw new RangeError(t('schedule.error.timeFormat'));
   }
   if (sched?.type === 'weekly' && !(Number.isInteger(sched.dayOfWeek) && sched.dayOfWeek >= 0 && sched.dayOfWeek <= 6)) {
-    throw new RangeError('매주 예약의 요일은 0(일)부터 6(토)까지의 정수로 설정해 주세요.');
+    throw new RangeError(t('schedule.error.weeklyDay'));
   }
   if (sched?.type === 'monthly' && !(Number.isInteger(sched.dayOfMonth) && sched.dayOfMonth >= 1 && sched.dayOfMonth <= 31)) {
-    throw new RangeError('매월 예약의 일자는 1부터 31까지의 정수로 설정해 주세요.');
+    throw new RangeError(t('schedule.error.monthlyDay'));
   }
   if (sched?.type === 'watch' && !validWatch(sched)) {
-    throw new RangeError('페이지 감시는 https 주소, 15분 이상의 확인 간격, 알림 또는 실행 방식을 설정해 주세요.');
+    throw new RangeError(t('schedule.error.watchInvalid'));
   }
 }
 

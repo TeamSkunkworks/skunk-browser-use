@@ -46,8 +46,6 @@ function sameContinuationDocument(current, previous) {
   return Boolean(id && id === (previous.loaderId || previous.id) && samePageRoute(current.url, previous.url));
 }
 
-const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
-
 const READ_RESULT_ACTIONS = new Set([...READ_CHUNK_ACTIONS, 'get_read_result']);
 
 const readContinuations = new WeakMap();
@@ -97,69 +95,71 @@ const ELEMENT_TARGET_FAILURES = new Set([
   'source_scrolled_out_of_view',
 ]);
 
-const RETRY_REASON_MESSAGES = Object.freeze({
-  timeout: '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.',
-  no_site_tools: '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.',
-  disabled: '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.',
-  not_visible: '요소가 화면에 표시되지 않습니다 (not_visible). 다음 스텝에서 다시 봅니다.',
-  bad_point: '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.',
-  out_of_view: '좌표가 현재 화면 밖이라 클릭하지 않았습니다 (out_of_view). scroll로 해당 위치를 화면 안에 넣은 뒤 다시 관찰하세요.',
-  viewport_unavailable: '현재 화면 크기를 읽지 못해 클릭하지 않았습니다 (viewport_unavailable). 페이지를 다시 관찰한 뒤 시도하세요.',
-  needs_checked: '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.',
-  value_rejected: '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.',
-  [PAGE_UNCONTROLLABLE]: `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`,
-  [PAGE_UNREADABLE]: '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.',
-  tool_error: '사이트 도구 실행 중 예외가 발생했습니다 (tool_error). 다음 스텝에서 다시 시도합니다.',
-  no_history: '이동할 브라우저 히스토리가 없습니다 (no_history). navigate나 다른 탭으로 이동하세요.',
-  option_not_found: '요청한 선택 옵션을 찾지 못했습니다 (option_not_found). 관찰의 선택 목록과 옵션 값을 확인해 다시 선택하세요.',
-  option_ambiguous: '요청과 일치하는 활성 옵션이 여러 개입니다 (option_ambiguous). 후보에서 하나만 일치하는 값이나 표시명을 확인하세요.',
-  option_disabled: '선택하려는 옵션이 비활성 상태입니다 (option_disabled). 선택 가능한 다른 옵션을 사용하세요.',
-  needs_text: '이 입력 동작에는 문자열 text가 필요합니다 (needs_text). text 값을 지정해 다시 시도하세요.',
-  needs_multiple: '단일 선택 상자에는 하나의 옵션만 지정할 수 있습니다 (needs_multiple). option 값을 하나로 줄여 다시 선택하세요.',
-  not_editable: '대상이 편집 가능한 입력 요소가 아닙니다 (not_editable). 활성화된 입력칸이나 적절한 ref를 선택하세요.',
-  not_applied: '입력이나 선택이 요소에 반영되지 않았습니다 (not_applied). 요소 상태와 값을 다시 확인해 시도하세요.',
-  input_focus_changed: '입력 직전에 포커스가 요청한 입력칸을 벗어나 입력하지 않았습니다. 화면을 다시 관찰한 뒤 입력칸을 선택하세요.',
-  interaction_blocked: '모달이나 inert 영역 때문에 입력할 수 없습니다. 현재 화면을 다시 관찰하고 조작할 수 있는 대상을 선택하세요.',
-  not_cleared: '입력칸의 기존 값이 비워지지 않았습니다 (not_cleared). 입력 방식이나 다른 ref를 확인하세요.',
-  secret_values_registered: '등록된 비밀 값이 있어 JavaScript·콘솔·네트워크 읽기를 실행하지 않았습니다 (secret_values_registered). 브라우저 조작 액션이나 일반 읽기를 사용하세요.',
-  unknown_key: '지원하지 않는 키 이름입니다 (unknown_key). 유효한 키 이름으로 다시 시도하세요.',
-  unknown_modifier: '지원하지 않는 보조 키입니다 (unknown_modifier). 유효한 보조 키 이름으로 다시 시도하세요.',
-  upload_not_applied: '파일 업로드가 입력 요소에 반영되지 않았습니다 (upload_not_applied). 파일 입력 요소를 다시 확인해 시도하세요.',
-  drop_not_dispatched: '드롭 대상이 dragover를 수락하지 않아 drop 이벤트를 전달하지 않았습니다 (drop_not_dispatched). 페이지에 아무 파일도 전달되지 않았으므로 file input이나 다른 드롭 영역을 찾으세요.',
-  drop_unverified: 'drop 이벤트를 전달했지만 페이지의 동기 파일 읽기나 기본 동작 취소를 확인하지 못했습니다 (drop_unverified). 페이지가 비동기로 파일을 이미 처리했을 수 있으므로 바로 다시 시도하지 말고 먼저 화면 상태를 확인하세요.',
-  file_not_found: '업로드할 파일을 찾지 못했거나 일반 파일이 아닙니다 (file_not_found). 파일 경로를 확인해 다시 시도하세요.',
-  file_type_not_accepted: '이 파일 입력 요소가 허용하지 않는 파일 형식입니다 (file_type_not_accepted). 허용되는 확장자나 파일 형식을 확인하세요.',
-  path_not_allowed: '허용되지 않은 파일 경로라 업로드하지 않았습니다 (path_not_allowed). 허용된 작업 경로의 파일을 사용하세요.',
-  size_limit_exceeded: '파일 또는 응답 크기가 허용 한도를 넘었습니다 (size_limit_exceeded). 범위를 줄이거나 다른 방법으로 시도하세요.',
-  pdf_failed: '페이지 PDF 생성에 실패했습니다 (pdf_failed). 페이지 상태를 확인한 뒤 다시 시도하세요.',
-  download_failed: '파일 다운로드 저장에 실패했습니다 (download_failed). 대상 페이지나 권한을 확인해 다시 시도하세요.',
-  no_table: '추출할 표를 찾지 못했습니다 (no_table). 다른 영역이나 read 액션을 사용하세요.',
-  no_source_result: '이번 실행에서 먼저 성공한 extract_table 또는 read 결과가 없어 저장하지 못했습니다 (no_source_result). 먼저 표 추출이나 읽기를 실행하세요.',
-  bad_format: '지원하지 않는 출력 형식입니다 (bad_format). 유효한 format 값을 지정하세요.',
-  invalid_cursor: '유효하지 않은 커서 값입니다 (invalid_cursor). 이전 결과의 커서나 처음 위치로 다시 읽으세요.',
-  mcp_host_not_allowed: 'MCP 목표에서 허용되지 않은 호스트입니다 (mcp_host_not_allowed). 허용된 도메인에서 진행하세요.',
-  mcp_tab_not_allowed: 'MCP 목표가 허용하지 않는 탭입니다 (mcp_tab_not_allowed). 허용된 탭으로 돌아가세요.',
-  mcp_action_not_allowed: 'MCP 목표에서는 허용되지 않는 액션입니다 (mcp_action_not_allowed). 다른 브라우저 액션을 사용하세요.',
-  tabs_unavailable: '브라우저 탭 제어 기능을 사용할 수 없습니다 (tabs_unavailable). 현재 페이지에서 진행하거나 다시 시도하세요.',
-  tab_not_found: '대상 탭을 찾지 못했습니다 (tab_not_found). list_tabs로 열린 탭을 다시 확인하세요.',
-  tab_closed: '저장할 탭이 닫혀 있어 저장하지 못했습니다 (tab_closed). list_tabs로 열린 탭을 다시 확인하세요.',
-  bad_args: '액션 인자가 올바르지 않습니다 (bad_args). 필요한 파라미터 형식을 확인해 다시 시도하세요.',
+const RETRY_REASON_KEYS = Object.freeze({
+  timeout: 'agent.retry.timeout',
+  no_site_tools: 'agent.retry.no_site_tools',
+  disabled: 'agent.retry.disabled',
+  not_visible: 'agent.retry.not_visible',
+  bad_point: 'agent.retry.bad_point',
+  out_of_view: 'agent.retry.out_of_view',
+  viewport_unavailable: 'agent.retry.viewport_unavailable',
+  needs_checked: 'agent.retry.needs_checked',
+  value_rejected: 'agent.retry.value_rejected',
+  [PAGE_UNCONTROLLABLE]: 'agent.retry.page_uncontrollable',
+  [PAGE_UNREADABLE]: 'agent.retry.page_unreadable',
+  tool_error: 'agent.retry.tool_error',
+  no_history: 'agent.retry.no_history',
+  option_not_found: 'agent.retry.option_not_found',
+  option_ambiguous: 'agent.retry.option_ambiguous',
+  option_disabled: 'agent.retry.option_disabled',
+  needs_text: 'agent.retry.needs_text',
+  needs_multiple: 'agent.retry.needs_multiple',
+  not_editable: 'agent.retry.not_editable',
+  not_applied: 'agent.retry.not_applied',
+  input_focus_changed: 'agent.retry.input_focus_changed',
+  interaction_blocked: 'agent.retry.interaction_blocked',
+  not_cleared: 'agent.retry.not_cleared',
+  secret_values_registered: 'agent.retry.secret_values_registered',
+  unknown_key: 'agent.retry.unknown_key',
+  unknown_modifier: 'agent.retry.unknown_modifier',
+  upload_not_applied: 'agent.retry.upload_not_applied',
+  drop_not_dispatched: 'agent.retry.drop_not_dispatched',
+  drop_unverified: 'agent.retry.drop_unverified',
+  file_not_found: 'agent.retry.file_not_found',
+  file_type_not_accepted: 'agent.retry.file_type_not_accepted',
+  path_not_allowed: 'agent.retry.path_not_allowed',
+  size_limit_exceeded: 'agent.retry.size_limit_exceeded',
+  pdf_failed: 'agent.retry.pdf_failed',
+  download_failed: 'agent.retry.download_failed',
+  no_table: 'agent.retry.no_table',
+  no_source_result: 'agent.retry.no_source_result',
+  bad_format: 'agent.retry.bad_format',
+  invalid_cursor: 'agent.retry.invalid_cursor',
+  mcp_host_not_allowed: 'agent.retry.mcp_host_not_allowed',
+  mcp_tab_not_allowed: 'agent.retry.mcp_tab_not_allowed',
+  mcp_action_not_allowed: 'agent.retry.mcp_action_not_allowed',
+  tabs_unavailable: 'agent.retry.tabs_unavailable',
+  tab_not_found: 'agent.retry.tab_not_found',
+  tab_closed: 'agent.retry.tab_closed',
+  bad_args: 'agent.retry.bad_args',
 });
 
 function formatRetryFailureReason(actionType, reason) {
   if (LOCAL_ACTIONS.includes(actionType)) {
-    return `로컬 동작 ${actionType} 실행에 실패했습니다 (${reason}). 다음 스텝에서 다시 시도합니다.`;
+    return t('agent.retry.local', { action: actionType, reason });
   }
   if (reason === 'disabled' && actionType === 'upload') {
-    return '대상이 비활성 상태라 업로드하지 않았습니다 (disabled). 활성화된 다른 파일 입력 요소나 드롭 영역을 사용하세요.';
+    return t('agent.retry.uploadDisabled');
   }
-  if (Object.hasOwn(RETRY_REASON_MESSAGES, reason)) {
-    return RETRY_REASON_MESSAGES[reason];
+  if (Object.hasOwn(RETRY_REASON_KEYS, reason)) {
+    return reason === PAGE_UNCONTROLLABLE
+      ? t(RETRY_REASON_KEYS[reason], { code: PAGE_UNCONTROLLABLE })
+      : t(RETRY_REASON_KEYS[reason]);
   }
   if (ELEMENT_TARGET_FAILURES.has(reason)) {
-    return `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+    return t('agent.retry.elementTarget', { reason });
   }
-  return `실행하지 못했습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+  return t('agent.retry.generic', { reason });
 }
 
 function observeControlNote(reason, mcpAllowedHosts) {
@@ -421,7 +421,7 @@ export class AgentLoop {
     }
     this.pauseRequested = true;
     this.onPauseStateChange('pausing');
-    this.onStatusChange({ status: 'pausing', text: '일시정지하는 중' });
+    this.onStatusChange({ status: 'pausing', text: t('agent.status.pausing') });
     this.turnAbortController?.abort('paused');
     return true;
   }
@@ -441,7 +441,7 @@ export class AgentLoop {
     return true;
   }
 
-  async enterPause(reason = '일시정지됨') {
+  async enterPause(reason = t('agent.status.paused')) {
     if (!this.isRunning || this.isStopped || this.isScheduled) return;
     this.pauseRequested = false;
     this.isPaused = true;
@@ -459,7 +459,7 @@ export class AgentLoop {
     if (this.isStopped || !this.isRunning) return;
     this.#appendUserNote(rawNote, false);
     this.onPauseStateChange('none');
-    this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+    this.onStatusChange({ status: 'running', text: t('agent.status.running') });
   }
 
   async steer(note) {
@@ -488,7 +488,7 @@ export class AgentLoop {
       action: 'user_note',
       reason: normalizeUserNote(text),
       badge: 'ok',
-      status: '안내 추가',
+      status: t('action.user_note'),
     });
     return 'accepted';
   }
@@ -516,8 +516,8 @@ export class AgentLoop {
     const successSteps = this.history.filter((h) => h.status === 'success');
     const lastSuccess = successSteps[successSteps.length - 1];
     if (successSteps.length > 0) {
-      const lastNote = lastSuccess?.reason ? ` (마지막 작업: ${clipSnippet(lastSuccess.reason, 60)})` : '';
-      return ` ${successSteps.length}개 액션을 완료했습니다${lastNote}.`;
+      const lastNote = lastSuccess?.reason ? t('agent.progressLastNote', { note: clipSnippet(lastSuccess.reason, 60) }) : '';
+      return t('agent.progressSummary', { count: successSteps.length, lastNote });
     }
     return '';
   }
@@ -697,30 +697,30 @@ export class AgentLoop {
 
   reportUnavailableQueryTokens(response, snapshot, step = this.currentStep) {
     if (!(this.maxTokens > 0)) return '';
-    const detail = response?.usage == null ? 'CLI가 토큰 사용량을 보고하지 않았습니다.' : 'CLI가 토큰 사용량을 일부만 보고했습니다.';
-    const reason = `토큰 예산 적용 불가: ${detail}`;
+    const detail = response?.usage == null ? t('agent.budgetUnavailableNoUsage') : t('agent.budgetUnavailableIncomplete');
+    const reason = t('agent.budgetUnavailableReason', { detail });
     this.onStepLog({
       step,
       url: snapshot.url,
       action: 'budget_unavailable',
       reason,
       badge: 'blocked',
-      status: '예산 적용 불가',
+      status: t('step.status.budgetUnavailable'),
     });
     return reason;
   }
 
   async confirmUnmeteredContinuation(reason) {
     if (this.isScheduled || this.mcpGoal) return false;
-    await this.enterPause(`${reason} 예산 없이 계속하려면 재개하세요.`);
+    await this.enterPause(t('agent.budgetUnavailablePause', { reason }));
     return !this.isStopped;
   }
 
   tokenBudgetReason(exhausted = false) {
     if (!(this.maxTokens > 0 && (exhausted || this.totalTokens >= this.maxTokens))) return '';
     return this.isScheduled
-      ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
-      : `토큰 예산(${this.maxTokens})에 도달했습니다.${this.formatProgressSummary()}`;
+      ? t('agent.budgetReachedScheduled', { max: this.maxTokens })
+      : t('agent.budgetReached', { max: this.maxTokens, summary: this.formatProgressSummary() });
   }
 
   stopForTokenBudget(snapshot, reason) {
@@ -730,7 +730,7 @@ export class AgentLoop {
       action: 'budget',
       reason,
       badge: 'blocked',
-      status: '토큰 초과',
+      status: t('step.status.tokens'),
     });
     this.onStatusChange({ status: 'error', text: reason });
     this.stop(reason, LIMIT_OUTCOME.BUDGET);
@@ -799,7 +799,7 @@ export class AgentLoop {
         return name.includes(value) || serializedName.includes(value)
           || name.includes(serializedValue) || serializedName.includes(serializedValue);
       })) {
-        throw new RangeError('결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.');
+        throw new RangeError(t('agent.secretSchemaFieldName'));
       }
     }
   }
@@ -852,10 +852,10 @@ export class AgentLoop {
       const result = executionStarted
         ? await this.runLoop(options).catch((error) => {
           if (error instanceof RunTimeLimitError) return this.stopForRunTimeLimit();
-          if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+          if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || t('agent.stopped') };
           throw error;
         })
-        : { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+        : { success: false, outcome: this.stopOutcome, reason: this.stopReason || t('agent.stopped') };
       const reply = this.secretVault.redact({ ...result, executionStarted, metrics: this.runMetrics() });
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
@@ -1190,21 +1190,21 @@ export class AgentLoop {
     resultSchema,
   }) {
     await this.refreshSecretVault();
-    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || t('agent.stopped') };
     if (siteNotes !== undefined) {
       this.siteNotes = normalizeSiteNotes(siteNotes);
     } else {
       const storedSiteNotes = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get(SITE_NOTES_KEY));
       this.siteNotes = normalizeSiteNotes(storedSiteNotes?.[SITE_NOTES_KEY]);
     }
-    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || t('agent.stopped') };
     this.resultSchema = normalizeResultSchema(resultSchema);
     this.assertSafeResultSchema();
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
     resume = this.secretVault.redact(resume);
-    if (this.secretVault.entries.length && attachments?.length) throw new Error('비밀 값이 등록된 동안에는 이미지 첨부를 사용할 수 없습니다.');
+    if (this.secretVault.entries.length && attachments?.length) throw new Error(t('agent.secretAttachmentsDisallowed'));
     if (maxConsecutiveFailures !== undefined) this.maxConsecutiveFailures = maxConsecutiveFailures;
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
@@ -1300,11 +1300,11 @@ export class AgentLoop {
     try {
       if (this.tabs.tracksScheduledActivation) await this.tabs.startWatchingActivation();
       await this.tabs.rememberOpenTabs();
-      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+      this.onStatusChange({ status: 'running', text: t('agent.status.running') });
       if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
         this.activeReplay = null;
         this.replayRecordingInvalid = true;
-        const reason = '읽기 전용 범위에서 허용하지 않는 동작이 있어 저장된 경로를 재생하지 않고 일반 에이전트로 전환했습니다.';
+        const reason = t('agent.replaySkippedReadOnly');
         this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
         this.onStatusChange({ status: 'running', text: reason });
       }
@@ -1356,10 +1356,10 @@ export class AgentLoop {
         if (execution?.result) return execution.result;
       }
 
-      return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+      return { success: false, outcome: this.stopOutcome, reason: this.stopReason || t('agent.stopped') };
     } catch (error) {
       if (this.isStopped && !(error instanceof RunTimeLimitError)) {
-        return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+        return { success: false, outcome: this.stopOutcome, reason: this.stopReason || t('agent.stopped') };
       }
       if (!(error instanceof RunTimeLimitError)) throw error;
       return this.stopForRunTimeLimit();
@@ -1385,8 +1385,8 @@ export class AgentLoop {
 
   stopForReadChunkLimit(snapshot) {
     const limitReason = this.isScheduled
-      ? `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달하여 작업을 중단했습니다.`
-      : `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달했습니다.${this.formatProgressSummary()}`;
+      ? t('agent.readChunksReachedScheduled', { count: this.consecutiveReadChunks })
+      : t('agent.readChunksReached', { count: this.consecutiveReadChunks, summary: this.formatProgressSummary() });
     const reason = this.lastReadChunkPartial ? `${limitReason}\n\n${PARTIAL_READ_NOTICE}` : limitReason;
     this.onStepLog({
       step: this.currentStep,
@@ -1394,7 +1394,7 @@ export class AgentLoop {
       action: 'read_limit',
       reason,
       badge: 'blocked',
-      status: '읽기 한도',
+      status: t('step.status.read'),
     });
     this.onStatusChange({ status: 'error', text: reason });
     this.stop(reason, LIMIT_OUTCOME.READ_CHUNKS);
@@ -1403,15 +1403,15 @@ export class AgentLoop {
 
   stopForRunTimeLimit() {
     const reason = this.isScheduled
-      ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
-      : `최대 실행 시간을 초과했습니다.${this.formatProgressSummary()}`;
+      ? t('agent.timeReachedScheduled', { seconds: Math.round(this.maxDurationMs / 1000) })
+      : t('agent.timeReached', { summary: this.formatProgressSummary() });
     this.onStepLog({
       step: this.currentStep,
       url: '',
       action: 'timeout',
       reason,
       badge: 'blocked',
-      status: '시간 초과',
+      status: t('step.status.time'),
     });
     this.onStatusChange({ status: 'error', text: reason });
     this.stop(reason, LIMIT_OUTCOME.TIME);
@@ -1529,12 +1529,12 @@ export class AgentLoop {
         if (failResult?.aborted) {
           return { aborted: true, reason: failResult.reason };
         }
-        this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 실패, 다시 시도` });
+        this.onStatusChange({ status: 'running', text: t('agent.status.stepRetry', { step: this.currentStep }) });
         return { ok: false };
       }
 
       this.recordSuccess(snapshot, sub, modelReason, outcome);
-      if (!this.pauseRequested) this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
+      if (!this.pauseRequested) this.onStatusChange({ status: 'running', text: t('agent.status.stepDone', { step: this.currentStep }) });
       const quietMs = i < total - 1 && isTypingAction(sub) ? BATCH_TYPING_QUIET_MS : undefined;
       await this.afterAction(snapshot, sub, { quietMs });
 
@@ -1588,7 +1588,7 @@ export class AgentLoop {
       action: 'batch',
       reason,
       badge: 'auto',
-      status: '배치 조기 중단',
+      status: t('history.markdown.stepBatchStopped'),
     });
   }
 
@@ -1664,8 +1664,8 @@ export class AgentLoop {
       reason: modelReason || action.reason,
       badge: 'auto',
       status: (actionType === 'save_pdf' || actionType === 'save_download') && outcome?.downloadState !== 'completed'
-        ? '다운로드 요청 · 완료 미확인'
-        : '자동 실행 성공',
+        ? t('step.status.downloadUnconfirmed')
+        : t('history.markdown.stepAutoSucceeded'),
       screenshot: snapshot.screenshot,
     });
   }
@@ -1725,10 +1725,10 @@ export class AgentLoop {
     const abortReason = !aborted
       ? null
       : reason === PAGE_UNCONTROLLABLE
-        ? `${PAGE_UNCONTROLLABLE}: ${publicPageUrl(snapshot?.url) || '알 수 없는 페이지'}`
-        : `동일한 액션 실패가 ${count}회 반복되어 작업을 종료합니다: ${reason || actionType}`;
+        ? `${PAGE_UNCONTROLLABLE}: ${publicPageUrl(snapshot?.url) || t('agent.unknownPage')}`
+        : t('agent.repeatedFailureAbort', { count, detail: reason || actionType });
     const retryReason = formatRetryFailureReason(actionType, reason);
-    const historyReason = abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`);
+    const historyReason = abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : t('agent.failureReason', { reason }));
     const stepReason = abortReason || retryReason;
     if ([historyReason, stepReason, abortReason].some((text) => String(text ?? '').length > FAILURE_REASON_CAP)) {
       console.debug('Action failure reason truncated:', this.secretVault.redact(reason));
@@ -1745,7 +1745,7 @@ export class AgentLoop {
       reason: shownStep,
       ...(observationOnly ? { observationOnly } : {}),
       badge: 'blocked',
-      status: aborted ? '실패로 종료' : '재시도',
+      status: t(aborted ? 'step.status.aborted' : 'step.retry'),
     });
 
     if (aborted) {
@@ -1780,7 +1780,7 @@ export class AgentLoop {
   async raceTurnQuery(queryAbortController, queryPromise) {
     let removeAbortListener = () => {};
     const queryAbortPromise = new Promise((_, reject) => {
-      const rejectAbort = () => reject(Object.assign(new Error('질의가 취소되었습니다.'), {
+      const rejectAbort = () => reject(Object.assign(new Error(t('agent.queryCancelled')), {
         name: 'AbortError',
         aborted: true,
         reason: queryAbortController.signal.reason,
@@ -1809,22 +1809,22 @@ export class AgentLoop {
 
   failStepQuery(snapshot, error, budgetExhausted) {
     const exhausted = this.tokenBudgetReason(budgetExhausted === true);
-    if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
+    if (exhausted) return this.stopForTokenBudget(snapshot, t('agent.retryFailureReason', { error, exhausted }));
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
       action: 'error',
       reason: error,
       badge: 'blocked',
-      status: '실패',
+      status: t('step.status.failed'),
     });
     this.stop();
     return { success: false, reason: error };
   }
 
   withRetryFailure(fallback, error) {
-    const message = this.secretVault.redact(typeof error === 'string' ? error : error?.message) || '알 수 없는 오류';
-    return { ...fallback, structured: { ...fallback.structured, reason: `재요청 실패: ${message}` } };
+    const message = this.secretVault.redact(typeof error === 'string' ? error : error?.message) || t('agent.unknownError');
+    return { ...fallback, structured: { ...fallback.structured, reason: t('agent.schemaRetryFailed', { message }) } };
   }
 
   validateDoneAnswer(rawAction, fallbackAnswer) {
@@ -1899,7 +1899,7 @@ export class AgentLoop {
     this.recordQueryTokens(retryResponse, snapshot);
     if (this.isStopped) return { stopped: true };
     if (retryResponse?.budgetExhausted === true || (!retryResponse?.success && !retryResponse?.paused && this.tokenBudgetReason())) {
-      return { budgetExhausted: true, error: retryResponse?.error || '응답 형식 재요청 실패' };
+      return { budgetExhausted: true, error: retryResponse?.error || t('agent.schemaRetryError') };
     }
     if (!retryResponse?.success) {
       if (retryResponse?.paused) return { paused: true, error: retryResponse.error };
@@ -1910,7 +1910,7 @@ export class AgentLoop {
     if (rawRetryResponse.action.goalAchieved === false) {
       return {
         goalAchieved: false,
-        answer: extractDoneAnswer(retryAction, this.resultSchema) || '목표를 달성하지 못했습니다.',
+        answer: extractDoneAnswer(retryAction, this.resultSchema) || t('agent.goalNotAchieved'),
         thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
       };
     }
@@ -1984,7 +1984,7 @@ export class AgentLoop {
   async requestPlanApproval(snapshot, logs, repeatNote) {
     if (!this.onConfirmPlan) return;
     this.assertRunTimeRemaining();
-    this.onStatusChange({ status: 'thinking', text: '실행 계획 작성 중...' });
+    this.onStatusChange({ status: 'thinking', text: t('agent.status.planning') });
 
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
@@ -2063,18 +2063,18 @@ export class AgentLoop {
 
     if (decision === 'approve' && !this.isStopped) {
       this.planApproved = true;
-      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+      this.onStatusChange({ status: 'running', text: t('agent.status.running') });
       return;
     }
 
-    const reason = '계획 승인이 취소되어 실행을 중지했습니다.';
+    const reason = t('agent.planCancelled');
     this.stop(reason);
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
   async executeAction(action, targetElement, enterDestination, riskyApproval = null, document = null, connectionGeneration) {
     if (this.needsPlanApproval) {
-      throw new Error('실행 전 계획 승인이 필요합니다.');
+      throw new Error(t('agent.planRequired'));
     }
     try {
       const result = await this.withRunTimeLimit(
@@ -2122,7 +2122,7 @@ export class AgentLoop {
   }
   actionScopeError(action) {
     return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(action?.action?.toLowerCase())
-      ? READ_ONLY_SCOPE_ERROR
+      ? t('agent.readOnlyScopeError')
       : '';
   }
 
@@ -2202,7 +2202,7 @@ export class AgentLoop {
       const read = reply.detail;
       if (typeof read?.body !== 'string' || typeof read.suffix !== 'string'
         || typeof read.continued !== 'boolean' || typeof read.truncated !== 'boolean') {
-        throw new Error('파일 읽기에서 비밀 값을 보호하려면 브리지를 업데이트하세요.');
+        throw new Error(t('agent.secretFileReadNeedsBridge'));
       }
       return { ok: true, detail: this.secretVault.redactChunk(read.body, read.continued, read.truncated) + read.suffix };
     }

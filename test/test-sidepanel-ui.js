@@ -1454,16 +1454,16 @@ run('#2074: 실행 중과 완료 직후에 토큰을 반영하고 새 대화에�
     }));
 
     emit(5);
-    await waitForText(page, '.turn-meta', '15 토큰');
+    await waitForText(page, '.turn-meta', '15 tokens');
     await page.evaluate(() => window.__finishLateRun());
-    await waitForText(page, '.turn-status-text', '15 토큰');
+    await waitForText(page, '.turn-status-text', '15 tokens');
     emit(10);
-    await waitForText(page, '.turn-status-text', '25 토큰');
+    await waitForText(page, '.turn-status-text', '25 tokens');
     await page.evaluate(() => { window.__oldTokenStatus = document.querySelector('.turn-status-text'); });
     await page.click('#btnNewChat');
     emit(90);
     await page.waitForFunction(() => window.__receivedLateUsage === 90);
-    assert.match(await page.evaluate(() => window.__oldTokenStatus.textContent), /25 토큰/);
+    assert.match(await page.evaluate(() => window.__oldTokenStatus.textContent), /25 tokens/);
     assert.strictEqual(await page.locator('.agent-turn').count(), 0);
   });
 });
