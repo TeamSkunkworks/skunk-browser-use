@@ -1341,6 +1341,201 @@ test('history detail distinguishes unrecorded schema validation from missing sch
   assert.notEqual(legacyTurn.hasResultSchema, plainTurn.hasResultSchema);
 });
 
+test('history detail paginates large threads with linear pretty-print serialization and exact cursor splits', () => {
+  const thread = {
+    id: 'h_linear_thread',
+    goal: '선형 직렬화 "테스트"\n줄바꿈 \\ 경로',
+    scheduled: true,
+    turns: Array.from({ length: 6 }, (_, t) => ({
+      goal: `턴 목표 ${t}\n"인용"`,
+      startedAt: 1000 + t,
+      endedAt: 2000 + t,
+      outcome: t % 2 === 0 ? 'done' : 'error',
+      label: `lbl-${t}`,
+      result: `결과 ${t}\t"값"\n둘째줄`,
+      structured: t % 2 === 1
+        ? { ok: false, reason: `실패\n"사유" ${t}`, errors: [`오류1\n${t}`, '오류2'] }
+        : (t === 0 ? { ok: true } : undefined),
+      stepCount: t % 3 === 0 ? 0 : 60,
+      steps: t % 3 === 0
+        ? []
+        : Array.from({ length: 60 }, (_, s) => ({
+          step: s === 3 ? undefined : s + 1,
+          action: `행동 ${t}-${s}\n"클릭"`,
+          reason: `이유 ${t}-${s} ${'r'.repeat(30)}`,
+          status: 'done',
+        })),
+    })),
+  };
+
+  const expectedSteps = thread.turns.flatMap((turn) => turn.steps.map((step) => step.action));
+  const collected = [];
+  const seenTurnStarts = new Set();
+  const originalStringify = JSON.stringify;
+  let cursor;
+  let pages = 0;
+  try {
+    do {
+      let calls = 0;
+      let prettyBytes = 0;
+      JSON.stringify = function (...args) {
+        const out = originalStringify.apply(this, args);
+        calls += 1;
+        if (args[2] === 2 && typeof out === 'string') prettyBytes += out.length;
+        return out;
+      };
+      const page = formatHistoryThread(thread, { cursor, maxLength: 20000 });
+      JSON.stringify = originalStringify;
+      assert.ok(page);
+      pages += 1;
+      const pageJsonLength = originalStringify(page, null, 2).length;
+      assert.ok(pageJsonLength <= 20000, `page ${pages} exceeded budget: ${pageJsonLength}`);
+      assert.equal(page.pagination.clipped, false);
+      assert.equal(page.pagination.returnedSteps, page.pagination.endStep - page.pagination.startStep);
+      assert.ok(prettyBytes <= pageJsonLength * 3, `expected linear pretty-print bytes, got ${prettyBytes} for ${pageJsonLength}-byte page`);
+      const pageItems = page.turns.length + page.turns.reduce((sum, turn) => sum + turn.steps.length, 0);
+      assert.ok(calls <= pageItems + 6, `expected linear stringify calls, got ${calls} for ${pageItems} items`);
+      for (const turn of page.turns) {
+        seenTurnStarts.add(turn.startedAt);
+        collected.push(...turn.steps.map((step) => step.action));
+      }
+      cursor = page.pagination.nextCursor;
+      assert.ok(pages < 50);
+    } while (cursor);
+  } finally {
+    JSON.stringify = originalStringify;
+  }
+
+  assert.ok(pages > 1);
+  assert.deepEqual(collected, expectedSteps);
+  assert.deepEqual([...seenTurnStarts].sort((a, b) => a - b), [1000, 1001, 1002, 1003, 1004, 1005]);
+});
+
+test('history detail paginates large batches with linear pretty-print serialization', () => {
+  const rows = Array.from({ length: 200 }, (_, i) => ({
+    index: i + 1,
+    input: `입력\n"${i}"`,
+    status: 'done',
+    outcome: 'done',
+    result: `결과\t${i} ${'z'.repeat(25)}`,
+    stepCount: i % 5,
+    totalTokens: i * 10,
+    hasTokens: i % 2 === 0,
+    threadId: i % 4 === 0 ? `h_1710000000000_r${i}` : null,
+  }));
+  const thread = {
+    id: 'b_linear_batch',
+    goal: '배치 선형 "테스트"\n줄바꿈',
+    scheduled: false,
+    batch: {
+      command: '/lookup "arg"',
+      totalRows: rows.length,
+      outcome: 'done',
+      inProgress: false,
+      rows,
+    },
+  };
+
+  const collected = [];
+  const originalStringify = JSON.stringify;
+  let cursor;
+  let pages = 0;
+  try {
+    do {
+      let calls = 0;
+      let prettyBytes = 0;
+      JSON.stringify = function (...args) {
+        const out = originalStringify.apply(this, args);
+        calls += 1;
+        if (args[2] === 2 && typeof out === 'string') prettyBytes += out.length;
+        return out;
+      };
+      const page = formatHistoryThread(thread, { cursor, maxLength: 20000 });
+      JSON.stringify = originalStringify;
+      assert.ok(page);
+      pages += 1;
+      const pageJsonLength = originalStringify(page, null, 2).length;
+      assert.ok(pageJsonLength <= 20000, `page ${pages} exceeded budget: ${pageJsonLength}`);
+      assert.equal(page.pagination.clipped, false);
+      assert.equal(page.pagination.startRow, collected.length);
+      collected.push(...page.batch.rows);
+      assert.equal(page.pagination.endRow, collected.length);
+      assert.equal(page.pagination.returnedRows, page.batch.rows.length);
+      assert.equal(page.pagination.remainingRows, rows.length - collected.length);
+      assert.ok(prettyBytes <= pageJsonLength * 3, `expected linear pretty-print bytes, got ${prettyBytes} for ${pageJsonLength}-byte page`);
+      assert.ok(calls <= page.batch.rows.length + 5, `expected linear stringify calls, got ${calls} for ${page.batch.rows.length} rows`);
+      cursor = page.pagination.nextCursor;
+      assert.ok(pages < 50);
+    } while (cursor);
+  } finally {
+    JSON.stringify = originalStringify;
+  }
+
+  assert.ok(pages > 1);
+  assert.deepEqual(collected, rows);
+});
+
+test('history detail clips oversized turns without duplicate serialization per clipping iteration', () => {
+  const thread = {
+    id: 'h_clip_linear',
+    goal: '목표',
+    scheduled: false,
+    turns: [
+      {
+        goal: `큰 턴 ${'t'.repeat(500)}`,
+        startedAt: 1,
+        endedAt: 2,
+        outcome: 'error',
+        label: '',
+        result: `큰 결과 ${'r'.repeat(3000)}`,
+        structured: { ok: false, reason: `큰 사유 ${'s'.repeat(200)}`, errors: [`오류 ${'e'.repeat(200)}`] },
+        stepCount: 1,
+        steps: [
+          { step: 1, action: `행동1 ${'a'.repeat(400)}`, reason: `이유1 ${'b'.repeat(800)}`, status: 'done' },
+        ],
+      },
+      {
+        goal: '작은 턴',
+        startedAt: 3,
+        endedAt: 4,
+        outcome: 'done',
+        label: '',
+        result: 'ok',
+        stepCount: 1,
+        steps: [
+          { step: 1, action: '행동2', reason: '이유2', status: 'done' },
+        ],
+      },
+    ],
+  };
+
+  const originalStringify = JSON.stringify;
+  let prettyCalls = 0;
+  let first;
+  try {
+    JSON.stringify = function (...args) {
+      if (args[2] === 2) prettyCalls += 1;
+      return originalStringify.apply(this, args);
+    };
+    first = formatHistoryThread(thread, { maxLength: 1000 });
+  } finally {
+    JSON.stringify = originalStringify;
+  }
+
+  assert.ok(first);
+  assert.equal(first.pagination.clipped, true);
+  assert.equal(first.pagination.truncated, true);
+  assert.ok(first.pagination.nextCursor);
+  assert.ok(originalStringify(first, null, 2).length <= 1000);
+  assert.ok(prettyCalls <= 11, `expected deduplicated clipping checks, got ${prettyCalls} pretty-print calls`);
+
+  const second = formatHistoryThread(thread, { cursor: first.pagination.nextCursor, maxLength: 1000 });
+  assert.ok(second);
+  assert.equal(second.pagination.clipped, false);
+  assert.equal(second.pagination.nextCursor, null);
+  assert.equal(second.turns[0].steps[0].action, '행동2');
+});
+
 test('MCP history detail accepts batch and regular thread IDs but rejects malformed IDs', () => {
   for (const threadId of ['b_1710000000000_abc123', 'h_1710000000000_abc123']) {
     assert.deepEqual(
