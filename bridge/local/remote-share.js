@@ -146,7 +146,7 @@ export function isDirectRemoteShare(target) {
   });
 }
 
-export function driveLetter(target) {
+function driveLetter(target) {
   if (uncServer(target)) return null;
   let value = String(target ?? '').replaceAll('/', '\\');
   value = value.replace(/^\\\\[?.]\\/i, '').replace(/^\\{1,2}\?\?\\/i, '');
@@ -466,7 +466,7 @@ export function createPosixMountLookup(loadMounts = loadPosixMounts) {
   };
 }
 
-export async function readPosixMounts(loadMounts = loadPosixMounts) {
+async function readPosixMounts(loadMounts = loadPosixMounts) {
   return createPosixMountLookup(loadMounts)();
 }
 

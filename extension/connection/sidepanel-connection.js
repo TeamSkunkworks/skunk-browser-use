@@ -7,7 +7,7 @@ import { agentCliName, agentCliPathEnv, normalizeAgentBackend } from '../shared/
 import { t } from '../shared/i18n.js';
 import { icon } from '../ui/ui-icons.js';
 
-export const AGY_BADGE_KEYS = [
+const AGY_BADGE_KEYS = [
   'settings.checking',
   'agy.badge.offline',
   'conn.token.title',
