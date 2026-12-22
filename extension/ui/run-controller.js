@@ -1122,7 +1122,6 @@ export function createRunController({ state, dom, services, api }) {
     executeAgentTurn,
     fillContextGoal,
     handleUserSubmit,
-    isUsableReplayValue,
     notifyInteractiveRun,
     pauseCurrentExecution,
     prepareAgentSubmit,
@@ -1143,7 +1142,6 @@ export function createRunController({ state, dom, services, api }) {
     stopCurrentExecution,
     submitBusy,
     submitStopped,
-    updateTurnPauseUI,
     validateSubmitPrerequisites,
   };
 }
