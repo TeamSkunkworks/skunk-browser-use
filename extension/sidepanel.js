@@ -294,21 +294,28 @@ services.scheduledRunner = createScheduledRunner({
     scheduler.markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp),
   finishWatchRun: (shortcutId, watch, occurrenceTimestamp, didStart) =>
     scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart),
-  readWatchText: async ({ url, selector, signal }) => {
-    const tab = await chrome.tabs.create({ url, active: false });
-    const target = { tabId: tab.id };
-    try {
-      await cdpController.attach(target);
-      if (signal?.aborted) return '';
-      const result = await cdpController.evaluate(target, watchTextExpression(selector), { signal });
-      return typeof result === 'string' ? result : String(result ?? '');
-    } finally {
-      await cdpController.detach(target).catch(() => {});
-      await chrome.tabs.remove(tab.id).catch(() => {});
-    }
+  createWatchTab: async (url, ownerTabId) => {
+    const response = await chrome.runtime.sendMessage({
+      type: 'CREATE_SCHEDULED_WATCH_TAB', url, ownerTabId,
+    });
+    if (!response?.ok || !Number.isInteger(response.tabId)) throw new Error('감시 임시 탭을 등록하지 못했습니다.');
+    return { id: response.tabId };
   },
-  isActive: () => Boolean(state.currentAgentLoop?.isRunning || state.runActive),
-  onSettle: (item) => settleScheduledRun(item),
+  unregisterWatchTab: (watchTabId) => chrome.runtime.sendMessage({
+    type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
+  }).catch(() => {}),
+  readWatchedText: (tabId, selector, { signal } = {}) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector), { signal })),
+  reloadStoredShortcut: async (shortcutId) => {
+    const shortcuts = await scheduler.getShortcuts();
+    return shortcuts.find((item) => (item.id || item.command || item.prompt) === shortcutId) ?? null;
+  },
+  downloadBlob: (blob, filename) => api.downloadBlob(blob, filename),
+  prepareExport: (value) => state.secretVault.redact(value),
+  onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item),
+  onFinished: async (item, outcome) => {
+    await scheduler.finishScheduledOccurrence(item, outcome);
+    settleScheduledRun(item);
+  },
 });
 
 services.secretSettings = createSecretSettings({

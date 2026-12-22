@@ -12,6 +12,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from '../agent
 import { assignGifObjectUrl, revokeGifObjectUrl } from '../ui/gif-object-url.js';
 import { icon } from '../ui/ui-icons.js';
 import { renderMarkdown } from '../ui/markdown.js';
+import { tabDomain } from '../ui/tab-picker.js';
 import { applyTranslations, numberLocale, t } from '../shared/i18n.js';
 
 const ACTION_ICONS = {
@@ -945,7 +946,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
       const reselectBtn = row.querySelector('.btn-reselect-continue-tab');
       const targetLabel = row.querySelector('.continue-target');
       const showTarget = (tab) => {
-        const domain = tab ? api.tabDomain(tab) : '';
+        const domain = tab ? tabDomain(tab) : '';
         const label = tab?.title ? `${tab.title} · ${domain}` : domain;
         targetLabel.textContent = tab
           ? t('turn.continueTarget', { tab: state.secretVault.redact(label) })

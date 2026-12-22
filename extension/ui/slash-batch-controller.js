@@ -356,6 +356,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
             let reply = null;
             let savedThread = null;
             let refusedReason = null;
+            let checkpointFailed = false;
             try {
               const started = await api.handleUserSubmit(row.prompt, {
                 note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
@@ -368,9 +369,9 @@ export function createSlashBatchController({ state, dom, services, api }) {
                   if (batchState.cancelled) return false;
                   if (batchThread) {
                     batchRows[i].status = 'running';
-                    if (!await saveBatch(true, 'stopped')) return false;
+                    checkpointFailed = !await saveBatch(true, 'stopped');
                   }
-                  return !batchState.cancelled;
+                  return !checkpointFailed && !batchState.cancelled;
                 },
                 batchMeta: {
                   batchId,
@@ -391,7 +392,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
               if (!started) {
                 return {
                   ok: false,
-                  outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                  outcome: checkpointFailed || batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
                   status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
                   text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(api.effectiveAgentBackend())),
                   threadId: null,
