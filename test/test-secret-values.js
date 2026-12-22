@@ -7,6 +7,7 @@ import { runLocalAction } from '../bridge/local/local-actions.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/connection/bridge-client.js';
 import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
+import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 import { buildFindScript } from '../extension/agent/page-scripts/read.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/settings/secret-values.js';
 import { formatHistoryExport } from '../extension/history/history-export.js';
@@ -1921,6 +1922,22 @@ test('buildActionQuery slices history before redaction, projects elements, and s
   assert.equal(queryRedactInput.history.length, QUERY_ACTION_HISTORY_LIMIT);
   assert.deepEqual(queryRedactInput.screenshot, { mimeType: 'image/jpeg', caption: `Caption ${SECRET}` });
   assert.equal('data' in queryRedactInput.screenshot, false);
+
+  const nonImageQuery = loop.buildActionQuery(
+    { url: LOGIN, title: 'Title', visibleText: 'Body', interactiveElements: [] },
+    { consoleText: '', networkText: '' },
+    '',
+    { screenshot: { mimeType: 'text/plain', data: `TEXT_${SECRET}` } },
+  );
+  assert.deepEqual(nonImageQuery.screenshot, { mimeType: 'text/plain', data: 'TEXT_{{secret:pw}}' });
+
+  const missingMimeQuery = loop.buildActionQuery(
+    { url: LOGIN, title: 'Title', visibleText: 'Body', interactiveElements: [] },
+    { consoleText: '', networkText: '' },
+    '',
+    { screenshot: { data: `RAW_${SECRET}` } },
+  );
+  assert.deepEqual(missingMimeQuery.screenshot, { data: 'RAW_{{secret:pw}}' });
 });
 
 test('refreshSecretVault preserves vault identity when unchanged and re-redacts snapshot when secrets change mid-run', async (t) => {
@@ -2066,4 +2083,103 @@ test('startPanelShot delivers panel screenshot to step logs without mutating fro
   });
   assert.equal(result.success, true);
   assert.equal(stepLogs.at(-1)?.screenshot, 'panel-shot-data');
+});
+
+test('CdpController freezes cached snapshots so AgentLoop run followed by MCP observe_current_tab safely hits cache', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Cached Page' };
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+    },
+    storage: {
+      local: {
+        get: async () => ({ secretValues: [] }),
+      },
+    },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: { addListener() {}, removeListener() {} },
+    },
+  };
+  const cdp = new CdpController();
+  let domReads = 0;
+  cdp.readMainDocument = async () => ({ id: 'doc-1', url: LOGIN });
+  cdp.scopeFor = async () => ({ tabId: 1 });
+  cdp.evaluateScoped = async () => ({ url: LOGIN, fingerprint: 'stable-fp-1' });
+  cdp.collectChildFrames = async () => {};
+  cdp.readDomSnapshot = async () => {
+    domReads += 1;
+    return {
+      url: LOGIN,
+      title: 'Cached Page',
+      visibleText: 'Hello cached world',
+      visibleTextParts: [{ url: LOGIN, text: 'Hello cached world', documentSources: [LOGIN] }],
+      documentSources: [LOGIN],
+      unreadFrames: ['https://child.example.com/frame'],
+      interactiveElements: [
+        { ref: 1, tag: 'button', role: 'button', text: 'Continue', region: 'main', inViewport: true },
+      ],
+    };
+  };
+
+  const emptyVault = createSecretVault([]);
+  const observeViaMcp = () => handleMcpPanelRequest(
+    { tool: 'observe_current_tab', args: {} },
+    {
+      tryLock: () => () => {},
+      observeTab: async () => emptyVault.redact(await cdp.takeSnapshot(tab.id, { discoverSiteTools: false })),
+    },
+  );
+
+  let cachedMcpReply = null;
+  const loop = new AgentLoop({ cdpController: cdp });
+  const runResult = await loop.start({
+    goal: 'Inspect page',
+    targetTabId: tab.id,
+    bridgeClient: {
+      async queryAction() {
+        assert.equal(domReads, 1);
+        assert.equal(Object.isFrozen(cdp.cachedSnapshot), true);
+        assert.equal(Object.isFrozen(cdp.cachedSnapshot.documentSources), true);
+        assert.equal(Object.isFrozen(cdp.cachedSnapshot.unreadFrames), true);
+        assert.equal(Object.isFrozen(cdp.cachedSnapshot.visibleTextParts), true);
+        assert.equal(Object.isFrozen(cdp.cachedSnapshot.interactiveElements), true);
+        cachedMcpReply = await observeViaMcp();
+        assert.equal(domReads, 1, 'MCP observe_current_tab should reuse the frozen cached snapshot');
+        return { success: true, action: { action: 'done', message: 'inspected' } };
+      },
+      stop() {},
+    },
+    vision: false,
+    maxSteps: 2,
+  });
+  assert.equal(runResult.success, true);
+  assert.equal(cachedMcpReply?.ok, true);
+  assert.equal(cachedMcpReply?.result.title, 'Cached Page');
+  assert.equal(cachedMcpReply?.result.unreadFrameCount, 1);
+  assert.equal(cachedMcpReply?.result.observationIncomplete, true);
+  assert.match(cachedMcpReply?.result.elements || '', /Continue/);
+
+  let postRunSnapshot = null;
+  const postRunMcpReply = await handleMcpPanelRequest(
+    { tool: 'observe_current_tab', args: {} },
+    {
+      tryLock: () => () => {},
+      observeTab: async () => {
+        postRunSnapshot = await cdp.takeSnapshot(tab.id, { discoverSiteTools: false });
+        return emptyVault.redact(postRunSnapshot);
+      },
+    },
+  );
+  assert.equal(postRunMcpReply.ok, true);
+  assert.equal(postRunMcpReply.result.title, 'Cached Page');
+  assert.equal(Object.isFrozen(postRunSnapshot), true);
+  assert.equal(Object.isFrozen(postRunSnapshot.documentSources), true);
+  assert.equal(Object.isFrozen(postRunSnapshot.unreadFrames), true);
 });

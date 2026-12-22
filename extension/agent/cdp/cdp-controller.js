@@ -6,7 +6,7 @@ import * as readWait from './cdp-read-wait.js';
 import { PAGE_FINGERPRINT_SCRIPT, getPageFingerprintScript } from '../snapshot/page-fingerprint.js';
 import { CdpSessionManager, FRAME_READ_TIMEOUT_MS, childTarget, frameUrlKey, isFrameTargetType, logIgnored, webOriginOf } from './cdp-session-manager.js';
 import { ignoreError, ignoreErrorAsync } from '../../shared/ignore-error.js';
-import { CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, FRAME_TEXT_LIMIT, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, SRCDOC_FRAME_LABEL, collectCustomElements, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, frameTextBlock, getSnapshotScript, isNonEmptyFrameDoc, labelHelpersSource, redactFrameLabel } from '../snapshot/dom-snapshot.js';
+import { CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, FRAME_TEXT_LIMIT, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, SRCDOC_FRAME_LABEL, collectCustomElements, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, frameTextBlock, freezeSnapshotTree, getSnapshotScript, isNonEmptyFrameDoc, labelHelpersSource, redactFrameLabel } from '../snapshot/dom-snapshot.js';
 import { buildClearRefsScript, buildFrameHostShownScript, buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../page-scripts/control.js';
 import { MAX_CHILD_FRAMES, flattenFrameTree } from './cdp-frame-geometry.js';
 import { capTextOnce, clampInt, javascriptResultCap, redactNetUrl } from '../page-tools.js';
@@ -1242,7 +1242,7 @@ export class CdpController extends CdpSessionManager {
       discovery = null;
     }
     if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
-      return {
+      return freezeSnapshotTree({
         ...this.cachedSnapshot,
         siteTools: siteToolNames,
         consoleLogs: this.consoleLogs.slice(-20),
@@ -1251,7 +1251,7 @@ export class CdpController extends CdpSessionManager {
         ...this.blockingDialogFields(target),
         screenshot: '',
         snapshotMs: Date.now() - started,
-      };
+      });
     }
 
     let snapshot;
@@ -1293,16 +1293,16 @@ export class CdpController extends CdpSessionManager {
     snapshot.downloadText = this.downloadDetail();
     snapshot.screenshot = '';
     snapshot.snapshotMs = Date.now() - started;
-    if (this.temporaryFrameSessions.has(target)) return snapshot;
+    if (this.temporaryFrameSessions.has(target)) return freezeSnapshotTree(snapshot);
     if (fingerprint && !this.dialogBlocksTarget(target)) {
       this.cachedFingerprint = fingerprint;
-      this.cachedSnapshot = snapshot;
+      this.cachedSnapshot = freezeSnapshotTree(snapshot);
     } else {
       this.cachedFingerprint = '';
       this.cachedSnapshot = null;
     }
 
-    return snapshot;
+    return freezeSnapshotTree(snapshot);
   }
 
   enableMcpNavigation(policy, options) {

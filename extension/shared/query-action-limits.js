@@ -1,0 +1,1 @@
+export const QUERY_ACTION_HISTORY_LIMIT = 8;

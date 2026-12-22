@@ -19,7 +19,8 @@ import { t } from '../../shared/i18n.js';
 import { isSnapshotRedactedBy, observeTurn } from './agent-turn-observation.js';
 import { prepareTurnQuery, queryTurnAction } from './agent-turn-query.js';
 import { executeTurnAction } from './agent-turn-action.js';
-import { QUERY_ACTION_HISTORY_LIMIT, actionFailureCode } from '../../shared/action-execution.js';
+import { actionFailureCode } from '../../shared/action-execution.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../../shared/query-action-limits.js';
 import { hashText, pageSignature, stallSignature } from '../snapshot/page-fingerprint.js';
 import { observationEntries } from '../snapshot/dom-snapshot.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from '../../shared/read-result-limits.js';
@@ -1972,7 +1973,11 @@ export class AgentLoop {
     const interactiveElements = Array.isArray(snapshot.interactiveElements)
       ? observationEntries(snapshotRedacted ? snapshot.interactiveElements : this.secretVault.redact(snapshot.interactiveElements))
       : snapshot.interactiveElements;
-    const screenshotData = screenshot && typeof screenshot === 'object' && typeof screenshot.data === 'string'
+    const screenshotData = screenshot
+      && typeof screenshot === 'object'
+      && typeof screenshot.data === 'string'
+      && typeof screenshot.mimeType === 'string'
+      && screenshot.mimeType.startsWith('image/')
       ? screenshot.data
       : undefined;
     const screenshotMeta = screenshotData !== undefined

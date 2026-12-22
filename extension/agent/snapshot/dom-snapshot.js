@@ -391,8 +391,18 @@ function observationKeyOf(item) {
 
 const OBSERVATION_ENTRY_KEYS = new Set(['ref', 'region', 'line']);
 
-function isObservationEntry(item) {
-  return typeof item.line === 'string'
+export function freezeSnapshotTree(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const entry of Object.values(value)) freezeSnapshotTree(entry);
+  return value;
+}
+
+export function isObservationEntry(item) {
+  return Boolean(item)
+    && typeof item === 'object'
+    && Object.hasOwn(item, 'ref')
+    && typeof item.line === 'string'
     && typeof item.region === 'string'
     && Object.keys(item).every((key) => OBSERVATION_ENTRY_KEYS.has(key));
 }

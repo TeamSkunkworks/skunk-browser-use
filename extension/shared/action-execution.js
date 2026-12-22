@@ -1,5 +1,3 @@
-export const QUERY_ACTION_HISTORY_LIMIT = 8;
-
 const codesByStatus = new Map([
   ['executed', new Set([
     'success', 'recovered', 'action_failed', 'covered', 'not_found', 'not_visible',

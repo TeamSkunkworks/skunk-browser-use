@@ -3,16 +3,10 @@ import { LIMIT_OUTCOME } from '../../shared/limit-outcomes.js';
 import { createStepMetric } from '../run-metrics.js';
 import { MISSING_TAB, PAGE_UNREADABLE, RunTimeLimitError, pageControlFailureReason } from './agent-loop-utils.js';
 import { originKeyOf } from '../risky-actions.js';
+import { freezeSnapshotTree } from '../snapshot/dom-snapshot.js';
 import { riskyHostnameOf } from '../../settings/risky-host-rules.js';
 
 const redactedSnapshotVaults = new WeakMap();
-
-function freezeSnapshotTree(value) {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  Object.freeze(value);
-  for (const entry of Object.values(value)) freezeSnapshotTree(entry);
-  return value;
-}
 
 export function isSnapshotRedactedBy(snapshot, secretVault) {
   return Boolean(snapshot && typeof snapshot === 'object' && secretVault && redactedSnapshotVaults.get(snapshot) === secretVault);

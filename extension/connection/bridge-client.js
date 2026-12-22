@@ -1,7 +1,7 @@
 import { observationEntries } from '../agent/snapshot/dom-snapshot.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../settings/user-instructions.js';
 import { normalizeSiteNotePayload } from '../settings/site-notes.js';
-import { QUERY_ACTION_HISTORY_LIMIT } from '../shared/action-execution.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../shared/query-action-limits.js';
 import { agentCliName } from '../shared/agent-backend.js';
 import { getLocale, t } from '../shared/i18n.js';
 import { isLimitOutcome } from '../shared/limit-outcomes.js';

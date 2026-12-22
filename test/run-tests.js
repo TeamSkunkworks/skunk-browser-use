@@ -27,7 +27,7 @@ import { encodeGif } from '../extension/agent/media/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/ui/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, observationEntries, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, isObservationEntry, observationEntries, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp/cdp-controller.js';
@@ -4305,15 +4305,22 @@ function testQueryActionPayloadCarriesAttachments() {
   );
   assert.deepStrictEqual(observationEntries(projectedPayload.interactiveElements), projectedPayload.interactiveElements);
   assert.deepStrictEqual(observationEntries([]), []);
+  assert.strictEqual(isObservationEntry(projectedPayload.interactiveElements[0]), true);
+  assert.strictEqual(isObservationEntry({ region: 'main', line: '[1] button "확인"' }), false);
+  assert.strictEqual(isObservationEntry({ ref: 5, text: '행 버튼', line: 'raw-line-meta', region: 'aside' }), false);
+  assert.strictEqual(isObservationEntry({ ref: 1, region: 'main', line: 123 }), false);
+  assert.strictEqual(isObservationEntry(null), false);
   const mixedEntries = observationEntries([
     projectedPayload.interactiveElements[0],
     { ref: 4, tag: 'button', text: '추가', region: 'aside', inViewport: true },
     { ref: 5, text: '행 버튼', line: 'raw-line-meta', region: 'aside' },
+    { region: 'aside', line: 'missing-ref-line' },
   ]);
   assert.deepStrictEqual(mixedEntries, [
     projectedPayload.interactiveElements[0],
     { ref: 4, region: 'aside', line: '[4] button "추가"' },
     { ref: 5, region: 'aside', line: '[5] element "행 버튼"' },
+    { ref: undefined, region: 'aside', line: 'element ""' },
   ]);
   assert.strictEqual(
     buildObservation({
