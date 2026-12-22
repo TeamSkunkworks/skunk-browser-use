@@ -1,4 +1,4 @@
-import http from 'http';
+import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { closeAgentStatusChecks } from '../backends/agent-backends.js';
 import { cleanupStaleDirs } from '../backends/session-directories.js';

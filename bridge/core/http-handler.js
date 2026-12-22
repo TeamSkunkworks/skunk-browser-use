@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import { getAgentStatus, resolveAgentBackend } from '../backends/agent-backends.js';
 import { handleMcpRpc, isRpcRequest, MCP_PROTOCOL_VERSIONS } from '../mcp/mcp-protocol.js';
 import { dispatchMcpTool } from '../mcp/mcp-hub.js';

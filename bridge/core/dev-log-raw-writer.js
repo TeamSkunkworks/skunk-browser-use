@@ -1,5 +1,5 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileIdentity, foldPath, sameSupportLogFile, warnDevLogWrite, warnRestrictionFailure } from './dev-log-files.js';
 import {
   appendRawLine, isWindowsRawWriter, resetRawFile, restrictOverride, rotateRawLogIfNeeded, writeWindowsRawLog,

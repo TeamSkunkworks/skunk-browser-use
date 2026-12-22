@@ -1,6 +1,6 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { actionFromResultEvent, planFromResultEvent } from './action-parser.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { AgentSessionError } from './agent-session-error.js';

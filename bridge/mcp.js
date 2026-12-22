@@ -1,6 +1,6 @@
-import fs from 'fs';
-import { randomBytes } from 'crypto';
-import http from 'http';
+import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import http from 'node:http';
 import { isMainModule } from './core/main-module.js';
 import { getSharedTokenFile, readSharedToken, TOKEN_READY_WAIT_MS } from './core/auth.js';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';

@@ -1,7 +1,7 @@
-import fs from 'fs';
-import path from 'path';
-import childProcess from 'child_process';
-import { Readable } from 'stream';
+import fs from 'node:fs';
+import path from 'node:path';
+import childProcess from 'node:child_process';
+import { Readable } from 'node:stream';
 import { fileIdentity, fileIdentityFromStats, sameFile, warnRestrictionFailure } from './dev-log-files.js';
 
 const WINDOWS_RAW_STDERR_LIMIT = 8192;

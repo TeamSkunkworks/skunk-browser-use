@@ -1,10 +1,10 @@
-import { execFile, spawn } from 'child_process';
-import crypto from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { StringDecoder } from 'string_decoder';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
 import { getSharedTokenFile } from '../core/auth.js';
 import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/process-tree.js';
 import { clampInt, clipText } from '../../extension/agent/page-tools.js';

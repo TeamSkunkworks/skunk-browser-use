@@ -1,7 +1,7 @@
 import { isMainModule } from '../bridge/core/main-module.js';
-import { spawnSync } from 'child_process';
+import { spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
-import { StringDecoder } from 'string_decoder';
+import { StringDecoder } from 'node:string_decoder';
 import { AgySession, retryPendingCleanup } from '../bridge/backends/agy-session.js';
 import { findAgyPath, readAgyVersion } from '../bridge/backends/agy-client.js';
 
