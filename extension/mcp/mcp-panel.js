@@ -217,6 +217,12 @@ function formatStructuredResult(structured) {
   };
 }
 
+export const HISTORY_JSON_DEPTH = Object.freeze({
+  turn: 2,
+  batchRow: 3,
+  step: 4,
+});
+
 function indentedJsonLength(value, depth) {
   const text = JSON.stringify(value, null, 2);
   let newlines = 0;
@@ -226,26 +232,34 @@ function indentedJsonLength(value, depth) {
   return text.length + (newlines + 1) * depth * 2;
 }
 
-function arrayItemJsonDelta(value, depth, isFirst) {
+export function arrayItemJsonDelta(value, depth, isFirst) {
   return indentedJsonLength(value, depth) + (isFirst ? (depth - 1) * 2 + 2 : 2);
 }
 
-function batchPaginationValueLength(pagination) {
-  return String(pagination.endRow).length
+export function batchPaginationValueLength(pagination) {
+  return String(pagination.totalRows).length
+    + String(pagination.startRow).length
+    + String(pagination.endRow).length
     + String(pagination.returnedRows).length
     + String(pagination.remainingRows).length
     + (pagination.nextCursor === null ? 4 : pagination.nextCursor.length + 2)
-    + (pagination.truncated ? 4 : 5);
+    + (pagination.truncated ? 4 : 5)
+    + (pagination.clipped ? 4 : 5);
 }
 
-function threadPaginationValueLength(pagination) {
-  return String(pagination.endTurn).length
+export function threadPaginationValueLength(pagination) {
+  return String(pagination.totalTurns).length
+    + String(pagination.totalSteps).length
+    + String(pagination.startTurn).length
+    + String(pagination.endTurn).length
+    + String(pagination.startStep).length
     + String(pagination.endStep).length
     + String(pagination.returnedSteps).length
     + String(pagination.remainingTurns).length
     + String(pagination.remainingSteps).length
     + (pagination.nextCursor === null ? 4 : pagination.nextCursor.length + 2)
-    + (pagination.truncated ? 4 : 5);
+    + (pagination.truncated ? 4 : 5)
+    + (pagination.clipped ? 4 : 5);
 }
 
 function formatHistoryBatch(thread, cursor, maxLength) {
@@ -304,7 +318,7 @@ function formatHistoryBatch(thread, cursor, maxLength) {
   let contentLength = serializedLength() - batchPaginationValueLength(result.pagination);
   for (let index = startRow; index < totalRows; index += 1) {
     const row = rows[index];
-    const rowDelta = arrayItemJsonDelta(row, 3, pageRows.length === 0);
+    const rowDelta = arrayItemJsonDelta(row, HISTORY_JSON_DEPTH.batchRow, pageRows.length === 0);
     pageRows.push(row);
     setEndRow(index + 1);
     if (contentLength + rowDelta + batchPaginationValueLength(result.pagination) <= budget) {
@@ -415,7 +429,7 @@ export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
     const turn = normalizedTurns[turnIndex];
     const firstStep = turnIndex === parsed.turnIndex ? parsed.stepIndex : 0;
     const pageTurn = { ...turn, steps: [] };
-    const turnDelta = arrayItemJsonDelta(pageTurn, 2, pageTurns.length === 0);
+    const turnDelta = arrayItemJsonDelta(pageTurn, HISTORY_JSON_DEPTH.turn, pageTurns.length === 0);
     pageTurns.push(pageTurn);
     contentLength += turnDelta;
     if (firstStep >= turn.steps.length) {
@@ -434,7 +448,7 @@ export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
     }
     for (let stepIndex = firstStep; stepIndex < turn.steps.length; stepIndex += 1) {
       const step = turn.steps[stepIndex];
-      const stepDelta = arrayItemJsonDelta(step, 4, pageTurn.steps.length === 0);
+      const stepDelta = arrayItemJsonDelta(step, HISTORY_JSON_DEPTH.step, pageTurn.steps.length === 0);
       pageTurn.steps.push(step);
       contentLength += stepDelta;
       const candidateNext = stepIndex + 1 < turn.steps.length
