@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import js from '@eslint/js';
 import globals from 'globals';
 import security from 'eslint-plugin-security';
@@ -47,6 +48,16 @@ function restrictImports(...patterns) {
     'no-restricted-syntax': restrictDynamicImports(...patterns),
   };
 }
+
+const ASYNC_SESSION_LIFECYCLE_FILES = [
+  'bridge/backends/agent-session.js',
+  'bridge/backends/agy-session.js',
+  'bridge/backends/agent-backends.js',
+  'bridge/backends/codex-backend.js',
+  'bridge/core/session-registry.js',
+];
+const SYNC_FS_IMPORT_NAMES = Object.keys(fs).filter((name) => name.endsWith('Sync') && typeof fs[name] === 'function');
+const SYNC_FS_IMPORT_MESSAGE = 'Active session lifecycle modules must use fs.promises instead of named synchronous fs imports.';
 
 export default [
   {
@@ -120,5 +131,17 @@ export default [
   {
     files: ['bridge/**/*.js'],
     rules: restrictImports(bridgeExtension),
+  },
+  {
+    files: ASYNC_SESSION_LIFECYCLE_FILES,
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{ ...bridgeExtension, caseSensitive: true }],
+        paths: [
+          { name: 'fs', importNames: SYNC_FS_IMPORT_NAMES, message: SYNC_FS_IMPORT_MESSAGE },
+          { name: 'node:fs', importNames: SYNC_FS_IMPORT_NAMES, message: SYNC_FS_IMPORT_MESSAGE },
+        ],
+      }],
+    },
   },
 ];

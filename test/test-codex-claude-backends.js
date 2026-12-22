@@ -109,7 +109,7 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
     CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key', AGY_BRIDGE_TOKEN: 'fake-bridge-token',
     ANTHROPIC_API_KEY: 'other-provider-key', UNRELATED_SECRET: 'private',
   });
-  const transport = codexBackend.createTransport({ cli, cwd, model: 'gpt-5.4', effort: 'high' });
+  const transport = await codexBackend.createTransport({ cli, cwd, model: 'gpt-5.4', effort: 'high' });
   let activity = 0;
   const first = await transport.request(PROMPT, {
     imagePaths: [path.join(cwd, 'screen.png')],
@@ -163,7 +163,7 @@ test('Codex sends a strict action schema on new and resumed turns and decodes st
       ],
     }), { input_tokens: 20, output_tokens: 4 }),
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd: dir, scope: 'browser' });
+  const transport = await codexBackend.createTransport({ cli, cwd: dir, scope: 'browser' });
   const first = await transport.request('First');
   assert.deepEqual(JSON.parse(first.text), { action: 'call_tool', tool: 'lookup', args: { sku: 'B2' } });
   assert.equal(extractAndValidateAction(first.text, 'browser').args.sku, 'B2');
@@ -303,7 +303,7 @@ test('Codex status requires --output-schema on both new and resumed exec help', 
 });
 
 test('Codex and Claude preserve input usage and report confirmed uncached input separately', async () => {
-  const codex = codexBackend.createTransport({
+  const codex = await codexBackend.createTransport({
     cli: fakeCli([codexTurn('Codex', {
       input_tokens: 100, cached_input_tokens: 24, cache_write_input_tokens: 30, output_tokens: 30,
     })]),
@@ -328,7 +328,7 @@ test('Codex and Claude preserve input usage and report confirmed uncached input 
 });
 
 test('backend usage omits unavailable cache details instead of reporting zero', async () => {
-  const codex = codexBackend.createTransport({ cli: fakeCli([codexTurn('Codex', { input_tokens: 10, output_tokens: 2 })]), cwd });
+  const codex = await codexBackend.createTransport({ cli: fakeCli([codexTurn('Codex', { input_tokens: 10, output_tokens: 2 })]), cwd });
   const claude = claudeBackend.createTransport({
     cli: fakeCli([
       claudeTurn({ result: 'Claude missing cache', usage: { input_tokens: 10, output_tokens: 2 } }),
@@ -401,7 +401,7 @@ test('Codex status and isolated execution use the selected auth store and keyrin
       UNRELATED_SECRET: 'private',
     });
     assert.equal((await codexBackend.checkStatus({ cli })).loggedIn, true);
-    const transport = codexBackend.createTransport({ cli, cwd });
+    const transport = await codexBackend.createTransport({ cli, cwd });
     assert.equal((await transport.request('Use the configured login')).text, account);
     await transport.close();
     const authStore = `cli_auth_credentials_store="${store}"`;
@@ -448,7 +448,7 @@ test('Codex on Windows uses case-insensitive CODEX_HOME and prefers USERPROFILE 
       { stderr: 'Logged in' }, codexExecHelp, codexResumeHelp, codexCatalogProbe(), codexTurn('Configured'),
     ], env);
     assert.equal((await codexBackend.checkStatus({ cli })).loggedIn, true);
-    const transport = codexBackend.createTransport({ cli, cwd });
+    const transport = await codexBackend.createTransport({ cli, cwd });
     try {
       await transport.request('Use the configured login');
       assert.ok(cli.calls[0].args.includes(`cli_auth_credentials_store="${store}"`));
@@ -462,7 +462,7 @@ test('Codex on Windows uses case-insensitive CODEX_HOME and prefers USERPROFILE 
 test('Codex rejects images outside its session directory before launching the CLI', async () => {
   const cli = fakeCli([codexTurn('Attached')]);
   const sessionDir = path.join(cwd, 'codex-session');
-  const transport = codexBackend.createTransport({ cli, cwd: sessionDir });
+  const transport = await codexBackend.createTransport({ cli, cwd: sessionDir });
   await assert.rejects(transport.request('Outside', { imagePaths: [path.join(cwd, 'outside.png')] }), /inside the session directory/);
   assert.equal(cli.calls.length, 0);
   assert.equal((await transport.request('Inside', { imagePaths: [path.join(sessionDir, '..inside.png')] })).text, 'Attached');
@@ -478,7 +478,7 @@ test('Codex maps stream auth errors and counts the full snapshot when there is n
     codexTurn('Third', { input_tokens: 150, output_tokens: 30 }),
     codexTurn('Fourth', { input_tokens: 80, output_tokens: 40 }),
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   assert.deepEqual((await transport.request('First')).usage, { inputTokens: 50, totalInputTokens: 50, outputTokens: 10, totalTokens: 60 });
   await assert.rejects(transport.request('Second'), { code: 'notLoggedIn' });
   assert.deepEqual((await transport.request('Third')).usage, { inputTokens: 150, totalInputTokens: 150, outputTokens: 30, totalTokens: 180 });
@@ -498,7 +498,7 @@ test('Codex keeps the cumulative baseline across an unreported turn and marks th
       input_tokens: 300, cached_input_tokens: 100, cache_write_input_tokens: 60, output_tokens: 65, reasoning_output_tokens: 12,
     }),
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   assert.deepEqual((await transport.request('First')).usage, {
     inputTokens: 100, uncachedInputTokens: 46, outputTokens: 30, thinkingTokens: 4,
     cacheReadTokens: 24, cacheWriteTokens: 30, totalInputTokens: 100, totalTokens: 130,
@@ -526,7 +526,7 @@ test('Codex displays completed warning items and resumes the successful thread',
     ]),
     codexTurn('{"action":"done"}'),
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   const first = await transport.request('First');
   assert.equal(first.text, '{"action":"snapshot"}');
   assert.equal(first.reasoning, undefined);
@@ -541,7 +541,7 @@ test('Codex rejects unknown completed items and errors without a warning message
     const cli = fakeCli([
       codexTurn('Must not be returned', undefined, [{ type: 'item.completed', item }]),
     ]);
-    const transport = codexBackend.createTransport({ cli, cwd });
+    const transport = await codexBackend.createTransport({ cli, cwd });
     await assert.rejects(transport.request('First'), /unexpected item/);
     assert.equal(cli.calls[0].killed, true);
   }
@@ -558,7 +558,7 @@ test('Codex rejects unexpected stream items without returning an action or resum
     ]),
     clean,
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   await transport.request('First');
   await assert.rejects(transport.request('Second'), /unexpected item/);
   assert.equal(cli.calls[1].killed, true);
@@ -577,7 +577,7 @@ test('Codex and Claude wait for a paused process to exit and resume the last con
   for (const [backend, first, continued, flag, id, effortFlag] of cases) {
     const started = Promise.withResolvers();
     const cli = fakeCli([first, { onStarted: started.resolve }, continued]);
-    const transport = backend.createTransport({ cli, cwd });
+    const transport = await backend.createTransport({ cli, cwd });
     assert.equal((await transport.request('First')).text, 'First');
     const controller = new AbortController();
     const paused = assert.rejects(transport.request('Pause me', { signal: controller.signal }), PAUSE_ABORT_REASON);
@@ -598,7 +598,7 @@ test('Codex accepts the prompt at turn.started and keeps the thread from thread.
     { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: beforeStart.resolve },
     codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }),
   ]);
-  const beforeTransport = codexBackend.createTransport({ cli: beforeCli, cwd });
+  const beforeTransport = await codexBackend.createTransport({ cli: beforeCli, cwd });
   let acceptedBeforeTurn = 0;
   const beforeController = new AbortController();
   const beforePaused = assert.rejects(beforeTransport.request('First', {
@@ -619,7 +619,7 @@ test('Codex accepts the prompt at turn.started and keeps the thread from thread.
     { events: [{ type: 'thread.started', thread_id: THREAD_ID }, { type: 'turn.started' }], onStarted: started.resolve },
     codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }),
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   let acceptedAfterTurn = 0;
   const controller = new AbortController();
   const paused = assert.rejects(transport.request('First', {
@@ -759,7 +759,7 @@ test('Codex does not charge cumulative usage spanning a cancelled turn to a resu
     codexTurn('New baseline', { input_tokens: 150, output_tokens: 30 }),
     codexTurn('Metered again', { input_tokens: 170, output_tokens: 35 }),
   ]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   t.after(() => transport.close());
   assert.equal((await transport.request('First')).usage.totalTokens, 60);
   const controller = new AbortController();
@@ -780,7 +780,7 @@ test('closing Codex and Claude waits for the cancelled process to close', { time
     const started = Promise.withResolvers();
     const killed = Promise.withResolvers();
     const cli = fakeCli([{ onStarted: started.resolve, onKill: killed.resolve }]);
-    const transport = backend.createTransport({ cli, cwd });
+    const transport = await backend.createTransport({ cli, cwd });
     const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
     await started.promise;
     let closed = false;
@@ -798,7 +798,7 @@ test('closing a stuck CLI reports an unconfirmed exit at the deadline', { timeou
   const started = Promise.withResolvers();
   const killed = Promise.withResolvers();
   const cli = fakeCli([{ onStarted: started.resolve, onKill: killed.resolve }]);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
   await started.promise;
   const closing = assert.rejects(transport.close(), { code: 'cliCleanupFailed' });
@@ -1001,7 +1001,7 @@ test('Codex and Claude resume the same session after a delayed process exit', { 
     const started = Promise.withResolvers();
     const killed = Promise.withResolvers();
     const cli = fakeCli([first, { onStarted: started.resolve, onKill: killed.resolve }, continued]);
-    const transport = backend.createTransport({ cli, cwd });
+    const transport = await backend.createTransport({ cli, cwd });
     await transport.request('First');
     const controller = new AbortController();
     const paused = assert.rejects(
@@ -1334,7 +1334,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
   assert.deepEqual(probe.options.env, { CODEX_HOME: '/stored-login', CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' });
   assert.equal(probe.options.cwd, cwd);
   assert.deepEqual(probe.args.slice(0, 4), ['app-server', '--listen', 'stdio://', '--strict-config']);
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
   await transport.close();
   const defaultArgs = cli.calls[4].args;
@@ -1348,7 +1348,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
     'allow_login_shell=false', 'features.login_shell_package_path=false', 'features.mcp_lazy_stdio_startup=true',
     'features.code_mode=false', 'features.code_mode_host=false', 'model_provider="openai"',
   ]) assert.ok(probeOverrides.includes(arg), `${arg} was not provided`);
-  const explicit = codexBackend.createTransport({
+  const explicit = await codexBackend.createTransport({
     cli, cwd, model: status.defaultModel, effort: status.modelEfforts[status.defaultModel][2],
   });
   await explicit.request('Selected turn');
@@ -1385,7 +1385,7 @@ test('Codex leaves execution on CLI defaults when the catalog is unavailable, am
     codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
   ]);
   assert.equal((await codexBackend.checkStatus({ cli })).modelCatalogReason, 'unavailable');
-  const transport = codexBackend.createTransport({ cli, cwd });
+  const transport = await codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
   await transport.close();
   assert.ok(cli.calls[4].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
@@ -1444,7 +1444,7 @@ test('Codex bridge status runs scoped probes and refreshes after an in-flight ch
   assert.equal(shared, fresh);
   assert.equal(await getAgentStatus('codex'), fresh);
 
-  const transport = codexBackend.createTransport({ cli: findAgentCli('codex'), cwd: dir });
+  const transport = await codexBackend.createTransport({ cli: findAgentCli('codex'), cwd: dir });
   try {
     for (const refresh of [
       () => getAgentStatus('codex', { force: true }),
@@ -1509,7 +1509,7 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     installed: true, loggedIn: true, availableModels: [], modelCatalogReason: 'configuration',
   });
   assert.equal(codexKey.calls.length, 3);
-  const transport = codexBackend.createTransport({ cli: codexKey, cwd });
+  const transport = await codexBackend.createTransport({ cli: codexKey, cwd });
   await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');
   assert.equal(codexKey.calls.length, 4);

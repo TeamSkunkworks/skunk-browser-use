@@ -10,10 +10,11 @@ import { isAgyLoginFailure } from './agy-login.js';
 import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { stopCliGroup, stopUnmanagedCliProcessTree } from './cli-process-group.js';
 import { killProcessTree } from './process-tree.js';
+import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 import { normalizeUsage, usageSincePrevious } from './session-usage.js';
 
 export { AgentSession, formatRawResponse, logRejected, RESULT_SILENCE_LIMIT_MS } from './agent-session.js';
-export { activeSessionDirs, cleanupDir, cleanupStaleDirs, retryPendingCleanup } from './session-directories.js';
+export { activeSessionDirs, cleanupDir, cleanupDirAsync, cleanupStaleDirs, retryPendingCleanup, retryPendingCleanupAsync } from './session-directories.js';
 export { modelTurnCount, PAGE_REUSE_LIMIT, REANCHOR_TURN_LIMIT, shouldReanchor } from './session-reanchor.js';
 export { addUsage, normalizeUsage } from './session-usage.js';
 
@@ -82,6 +83,7 @@ export class AgySession extends AgentSession {
   }
 
   async #closeProcess() {
+    this.advanceLifecycle();
     const proc = this.proc;
     this.proc = null;
     this.dead = true;
@@ -152,13 +154,20 @@ export class AgySession extends AgentSession {
   }
 
   async start() {
+    let dir = '';
+    let generation;
     try {
       if (this.#pathError) throw this.#pathError;
-      this.#closing = null;
-      this.#spawnError = null;
-      this.prepareDirectory();
-      this.writeAgentDefinition();
+      if (this.#closing) throw new AgentSessionError('agy session ended');
+      generation = this.advanceLifecycle();
+      const isStale = () => this.dead || Boolean(this.#closing) || this.lifecycleGeneration !== generation;
       this.dead = false;
+      this.#spawnError = null;
+      await this.prepareDirectory(generation);
+      dir = this.dir;
+      if (isStale()) throw new AgentSessionError('agy session ended');
+      await this.writeAgentDefinition();
+      if (isStale()) throw new AgentSessionError('agy session ended');
       this.lineReader = this.#createLineReader();
       this.stderrDecoder = new StringDecoder('utf8');
       this.stderrTail = '';
@@ -167,10 +176,11 @@ export class AgySession extends AgentSession {
       this.cumulativeUsage = null;
       this.usageFieldGaps = null;
       const args = this.args();
-      const env = this.spawnEnv();
+      const env = await this.spawnEnv();
+      if (isStale()) throw new AgentSessionError('agy session ended');
       this.spawnedAt = Date.now();
       this.proc = spawnAgy(this.agyPath, args, {
-        cwd: this.dir,
+        cwd: dir,
         stdio: ['pipe', 'pipe', 'pipe'],
         env,
         windowsHide: true,
@@ -210,16 +220,26 @@ export class AgySession extends AgentSession {
         this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
     } catch (err) {
-      await this.close();
+      if (generation === undefined || this.lifecycleGeneration === generation) {
+        const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
+        await this.close();
+        if (dirClearedBeforeClose) await cleanupDirAsync(dir);
+      } else {
+        if (this.#closing) await this.#closing;
+        if (dir && this.dir !== dir) {
+          activeSessionDirs.delete(dir);
+          await cleanupDirAsync(dir);
+        }
+      }
       throw err;
     }
   }
 
-  spawnEnv() {
+  async spawnEnv() {
     const env = agyProcessEnvironment();
     if (!this.isolateHome) return env;
     const home = path.join(this.dir, 'home');
-    fs.mkdirSync(home, { recursive: true });
+    await fs.promises.mkdir(home, { recursive: true });
     delete env.HOMEDRIVE;
     delete env.HOMEPATH;
     return Object.assign(env, {
@@ -232,11 +252,11 @@ export class AgySession extends AgentSession {
     });
   }
 
-  writeAgentDefinition() {
+  async writeAgentDefinition() {
     this.viewsImages = canViewImages(this);
     const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
-    fs.mkdirSync(agentDir, { recursive: true });
-    fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
+    await fs.promises.mkdir(agentDir, { recursive: true });
+    await fs.promises.writeFile(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
   }
 
   decodeChunk(decoder, data) {

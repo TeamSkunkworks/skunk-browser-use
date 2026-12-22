@@ -2930,7 +2930,7 @@ test('CLI token budget distinguishes absent, partial, and zero usage on successf
     const statuses = [];
     let launches = 0;
     let pausedAtLaunch;
-    const transport = codexBackend.createTransport({
+    const transport = await codexBackend.createTransport({
       cwd: os.tmpdir(),
       cli: {
         env: process.env,
@@ -3043,7 +3043,7 @@ for (const completedBeforePause of [0, 1]) {
         return spawn(process.execPath, ['-e', script], options);
       },
     };
-    const transport = codexBackend.createTransport({ cli, cwd: os.tmpdir() });
+    const transport = await codexBackend.createTransport({ cli, cwd: os.tmpdir() });
     const loop = new AgentLoop({
       cdpController: cdp, maxTokens: 100, onStepLog() {},
       onPauseStateChange(state) {

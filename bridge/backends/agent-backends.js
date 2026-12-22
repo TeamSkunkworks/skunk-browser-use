@@ -8,6 +8,7 @@ import { cleanupError } from './cli-process-group.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
+import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 import { imageAttachmentsAllowed } from '../../extension/shared/exec-scope.js';
 
 const externalBackends = { claude: claudeBackend, codex: codexBackend, grok: grokBackend };
@@ -184,6 +185,7 @@ export function createAgentSession(backend, options) {
 
 export class CliSession extends AgentSession {
   #probeScope;
+  #closing;
 
   constructor(options, adapter, cli = findAgentCli(options.backend)) {
     super(options);
@@ -203,18 +205,46 @@ export class CliSession extends AgentSession {
     if (!this.adapter.supportsImages && (this.attachments.length || this.screenToModel)) {
       throw new Error(`${this.backend} does not support images in the browser bridge.`);
     }
+    if (this.#closing) throw new AgentSessionError(`${this.backend} session ended`);
+    const generation = this.advanceLifecycle();
+    const isStale = () => this.dead || Boolean(this.#closing) || this.lifecycleGeneration !== generation;
+    this.dead = false;
+    let dir = '';
+    let probeScope = null;
     try {
-      this.prepareDirectory();
+      await this.prepareDirectory(generation);
+      dir = this.dir;
+      if (isStale()) throw new AgentSessionError(`${this.backend} session ended`);
       this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
       const { model, effort } = this.modelSettings;
-      if (this.backend === 'grok') this.#probeScope = createAgentProcessScope(this.cli, this.dir, this.backend);
-      this.transport = this.adapter.createTransport({
-        cli: this.cli, cwd: this.dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts,
-        run: this.#probeScope?.run,
+      if (this.backend === 'grok') {
+        probeScope = createAgentProcessScope(this.cli, dir, this.backend);
+        this.#probeScope = probeScope;
+      }
+      const transport = await this.adapter.createTransport({
+        cli: this.cli, cwd: dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts,
+        run: probeScope?.run,
       });
-      this.dead = false;
+      if (isStale()) {
+        await transport?.close?.();
+        throw new AgentSessionError(`${this.backend} session ended`);
+      }
+      this.transport = transport;
     } catch (err) {
-      await this.close();
+      if (this.lifecycleGeneration === generation) {
+        const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
+        await this.close();
+        if (dirClearedBeforeClose) await cleanupDirAsync(dir);
+      } else {
+        if (this.#closing) await this.#closing;
+        if (probeScope && this.#probeScope !== probeScope) {
+          await probeScope.close(new AgentSessionError(`${this.backend} session ended`)).catch(() => {});
+        }
+        if (dir && this.dir !== dir) {
+          activeSessionDirs.delete(dir);
+          await cleanupDirAsync(dir);
+        }
+      }
       throw err;
     }
   }
@@ -294,21 +324,39 @@ export class CliSession extends AgentSession {
   }
 
   async close() {
+    const closing = this.#closing ??= this.#closeSession();
+    try {
+      await closing;
+    } finally {
+      if (this.#closing === closing) this.#closing = null;
+    }
+  }
+
+  async #closeSession() {
+    const closeGeneration = this.advanceLifecycle();
     const reason = new AgentSessionError(`${this.backend} session ended`);
     this.turnController?.abort(reason);
+    const probeScope = this.#probeScope;
     const transport = this.transport;
+    const turnRequest = this.turnRequest;
+    const dir = this.dir;
     this.dead = true;
     try {
       try {
-        await this.#probeScope?.close(reason);
+        await probeScope?.close(reason);
       } finally {
         await transport?.close();
       }
     } finally {
-      this.#probeScope = null;
-      await this.turnRequest?.catch(() => {});
-      this.transport = null;
-      await super.close();
+      if (this.#probeScope === probeScope) this.#probeScope = null;
+      await turnRequest?.catch(() => {});
+      if (this.transport === transport) this.transport = null;
+      if (this.lifecycleGeneration === closeGeneration) {
+        await super.close();
+      } else if (dir && this.dir !== dir) {
+        activeSessionDirs.delete(dir);
+        await cleanupDirAsync(dir);
+      }
     }
   }
 }

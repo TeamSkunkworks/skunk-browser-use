@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { strictActionSchemaFor, strictPlanSchema } from './action-schema.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 import { CLI_GROUP_STOP_TIMEOUT_MS } from './cli-process-group.js';
@@ -91,19 +91,19 @@ function envValue(env, name) {
   }
 }
 
-function resolveAuthStore(cli) {
+async function resolveAuthStore(cli, { allowOsHomedir = cli.env === process.env } = {}) {
   const env = cli.env ?? {};
   const codexHomeOverride = envValue(env, 'CODEX_HOME');
   const configuredHome = typeof codexHomeOverride === 'string' ? codexHomeOverride.trim() : '';
   const home = envValue(env, 'HOME');
   const profile = envValue(env, 'USERPROFILE');
   const userHome = (process.platform === 'win32' ? profile || home : home || profile)
-    || (env === process.env ? os.homedir() : '');
+    || (allowOsHomedir ? os.homedir() : '');
   const codexHome = configuredHome || (userHome && path.join(userHome, '.codex'));
   if (!codexHome) return 'file';
   let config;
   try {
-    config = readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
+    config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
   } catch (error) {
     if (error.code === 'ENOENT') return 'file';
     throw error;
@@ -299,14 +299,15 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
     };
   }
   const deadlineAt = Date.now() + Math.max(0, timeoutMs - CLI_GROUP_STOP_TIMEOUT_MS);
-  const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'codex' }));
+  const scopedCli = cli.env === process.env ? { ...cli, env: { ...cli.env } } : cli;
+  const exec = run || ((args, opts) => runAgentProcess(opts?.cli || scopedCli, args, { ...opts, backend: 'codex' }));
   const runStep = (args, maxMs) => {
     const stepTimeoutMs = remainingTimeoutMs(deadlineAt, maxMs);
     if (stepTimeoutMs <= 0) throw statusTimeoutError();
-    return exec(args, { signal, timeoutMs: stepTimeoutMs });
+    return exec(args, { cli: scopedCli, signal, timeoutMs: stepTimeoutMs });
   };
   try {
-    const authStore = resolveAuthStore(cli);
+    const authStore = await resolveAuthStore(scopedCli, { allowOsHomedir: cli.env === process.env });
     const authStoreOverride = `cli_auth_credentials_store=${JSON.stringify(authStore)}`;
     const { code, stdout, stderr } = await runStep(['-c', authStoreOverride, 'login', 'status'], STATUS_LOGIN_TIMEOUT_MS);
     const status = `${stdout}\n${stderr}`;
@@ -325,7 +326,7 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       if (resumeHelp.code !== 0 || !hasFlag(resumeHelp.stdout, 'output-schema')) {
         return incompatible;
       }
-      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineAt })) };
+      return { installed: true, loggedIn: true, ...(await readModelCatalog(scopedCli, apiKey, authStore, { signal, run, deadlineAt })) };
     }
     if (isCliAuthFailure(status, CODEX_AUTH_FAILURE)) {
       return {
@@ -391,10 +392,11 @@ function turnUsage(snapshot, previous) {
   return Object.keys(usage).length ? usage : undefined;
 }
 
-function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
-  const authStore = resolveAuthStore(cli);
-  const processScope = createAgentProcessScope(cli, cwd, 'codex');
-  const apiKey = envValue(cli.env ?? {}, 'CODEX_API_KEY')?.trim();
+async function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
+  const scopedCli = cli.env === process.env ? { ...cli, env: { ...cli.env } } : cli;
+  const authStore = await resolveAuthStore(scopedCli, { allowOsHomedir: cli.env === process.env });
+  const processScope = createAgentProcessScope(scopedCli, cwd, 'codex');
+  const apiKey = envValue(scopedCli.env ?? {}, 'CODEX_API_KEY')?.trim();
   const apiKeyHash = apiKey && hashApiKey(apiKey);
   const baseArgs = [
     'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs(authStore),
@@ -404,18 +406,23 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
   let actionSchemaFile = null;
   let planSchemaFile = null;
   if (cwd) {
+    const outputSchemaId = `${process.pid}-${++outputSchemaCounter}`;
+    actionSchemaFile = `codex-action-schema-${outputSchemaId}.json`;
+    planSchemaFile = `codex-plan-schema-${outputSchemaId}.json`;
+    let failed = false;
     try {
-      const outputSchemaId = `${process.pid}-${++outputSchemaCounter}`;
-      actionSchemaFile = `codex-action-schema-${outputSchemaId}.json`;
-      planSchemaFile = `codex-plan-schema-${outputSchemaId}.json`;
-      writeFileSync(path.join(cwd, actionSchemaFile), JSON.stringify(strictActionSchemaFor(scope, mcpAllowedHosts)), 'utf8');
-      writeFileSync(path.join(cwd, planSchemaFile), JSON.stringify(strictPlanSchema()), 'utf8');
+      const results = await Promise.allSettled([
+        writeFile(path.join(cwd, actionSchemaFile), JSON.stringify(strictActionSchemaFor(scope, mcpAllowedHosts)), 'utf8'),
+        writeFile(path.join(cwd, planSchemaFile), JSON.stringify(strictPlanSchema()), 'utf8'),
+      ]);
+      failed = results.some((result) => result.status === 'rejected');
     } catch {
-      for (const file of [actionSchemaFile, planSchemaFile]) {
-        if (file) {
-          try { rmSync(path.join(cwd, file), { force: true }); } catch {}
-        }
-      }
+      failed = true;
+    }
+    if (failed) {
+      await Promise.all([actionSchemaFile, planSchemaFile].map((file) => (
+        file ? rm(path.join(cwd, file), { force: true }).catch(() => {}) : undefined
+      )));
       actionSchemaFile = null;
       planSchemaFile = null;
     }
@@ -541,13 +548,11 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
       }
     },
     close() {
-      return processScope.close(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' })).finally(() => {
-        for (const file of [actionSchemaFile, planSchemaFile]) {
-          if (file && cwd) {
-            try { rmSync(path.join(cwd, file), { force: true }); } catch {}
-          }
-        }
-      });
+      return processScope.close(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' })).finally(() => Promise.all(
+        [actionSchemaFile, planSchemaFile].map((file) => (
+          file && cwd ? rm(path.join(cwd, file), { force: true }).catch(() => {}) : undefined
+        )),
+      ));
     },
   };
 }

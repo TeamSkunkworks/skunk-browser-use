@@ -14,7 +14,7 @@ import {
   observationElementsBlock,
   pageIdentities,
 } from './observation-builder.js';
-import { activeSessionDirs, cleanupDir, retryPendingCleanup } from './session-directories.js';
+import { activeSessionDirs, cleanupDirAsync, retryPendingCleanupAsync } from './session-directories.js';
 import { buildRetryPrompt, buildRunGoalPrompt, buildSessionPreamble } from './session-prompts.js';
 import { modelTurnCount, PAGE_REUSE_LIMIT, stripHash } from './session-reanchor.js';
 import { addUsage } from './session-usage.js';
@@ -115,6 +115,8 @@ export function canViewImages({ scope, attachments, screenToModel }) {
 }
 
 export class AgentSession {
+  #generation = 0;
+
   constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, mcpAllowedHosts, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
     this.inlineImages = backend === 'claude';
@@ -193,24 +195,52 @@ export class AgentSession {
     this.abortedTurnWritten = false;
   }
 
-  prepareDirectory() {
-    if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(imageAttachmentScopeMessage());
-    retryPendingCleanup();
-    this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
-    activeSessionDirs.add(this.dir);
-    try {
-      fs.writeFileSync(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
-    } catch (err) {
-      console.warn(`Failed to write PID file in ${this.dir}:`, err);
-    }
-    if (!this.inlineImages) this.writeAttachments();
+  get lifecycleGeneration() {
+    return this.#generation;
   }
 
-  writeAttachments() {
+  advanceLifecycle() {
+    return ++this.#generation;
+  }
+
+  async prepareDirectory(generation = this.#generation) {
+    const isStale = () => this.dead || this.#generation !== generation;
+    if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(imageAttachmentScopeMessage());
+    if (isStale()) throw new AgentSessionError(`${this.backend} session ended`);
+    await retryPendingCleanupAsync();
+    if (isStale()) throw new AgentSessionError(`${this.backend} session ended`);
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-browser-'));
+    if (isStale()) {
+      await cleanupDirAsync(dir);
+      throw new AgentSessionError(`${this.backend} session ended`);
+    }
+    this.dir = dir;
+    activeSessionDirs.add(dir);
+    try {
+      await fs.promises.writeFile(path.join(dir, '.owner-pid'), String(process.pid), 'utf8');
+    } catch (err) {
+      if (!isStale()) console.warn(`Failed to write PID file in ${dir}:`, err);
+    }
+    if (isStale()) {
+      activeSessionDirs.delete(dir);
+      if (await cleanupDirAsync(dir) && this.dir === dir) this.dir = '';
+      throw new AgentSessionError(`${this.backend} session ended`);
+    }
+    if (!this.inlineImages) {
+      await this.writeAttachments();
+      if (isStale()) {
+        activeSessionDirs.delete(dir);
+        if (await cleanupDirAsync(dir) && this.dir === dir) this.dir = '';
+        throw new AgentSessionError(`${this.backend} session ended`);
+      }
+    }
+  }
+
+  async writeAttachments() {
     const names = userImageFileNames(this.attachments);
-    this.attachments.forEach((image, index) => {
-      fs.writeFileSync(path.join(this.dir, names[index]), Buffer.from(image.data, 'base64'));
-    });
+    await Promise.all(this.attachments.map((image, index) => (
+      fs.promises.writeFile(path.join(this.dir, names[index]), Buffer.from(image.data, 'base64'))
+    )));
   }
 
   logPrompt(parts, meta) {
@@ -255,7 +285,9 @@ export class AgentSession {
       const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
       screenFile = `screen-${this.screenFrames + (newFrame ? 1 : 0)}.${extension}`;
       if (newFrame && !this.inlineImages) {
-        fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
+        await fs.promises.writeFile(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
+        if (signal?.aborted) throw this.userAbortError(signal);
+        if (!this.transportIdentity || this.dead) throw new AgentSessionError(`${this.backend} session ended`);
       }
     }
     const historyAction = Array.isArray(params?.history) && params.history.length > 0
@@ -594,11 +626,13 @@ export class AgentSession {
   }
 
   async close() {
+    this.advanceLifecycle();
     this.dead = true;
-    if (this.dir) {
-      activeSessionDirs.delete(this.dir);
-      if (cleanupDir(this.dir)) {
-        this.dir = '';
+    const dir = this.dir;
+    if (dir) {
+      activeSessionDirs.delete(dir);
+      if (await cleanupDirAsync(dir)) {
+        if (this.dir === dir) this.dir = '';
       }
     }
   }

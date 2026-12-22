@@ -41,12 +41,12 @@ test('standby with screen capture is claimed only by a run that also requests it
   try {
     const plainWs = {};
     const plain = armStandbySession(plainWs, { scope: 'local-read', conversationId: 'c1' });
-    assert.equal(claimStandbySession(plainWs, { scope: 'local-read', conversationId: 'c1', screenToModel: true }), null);
+    assert.equal(await claimStandbySession(plainWs, { scope: 'local-read', conversationId: 'c1', screenToModel: true }), null);
     assert.equal(plain.dead, true);
 
     const screenWs = {};
     const screen = armStandbySession(screenWs, { scope: 'local-read', conversationId: 'c2', screenToModel: true });
-    assert.equal(claimStandbySession(screenWs, { scope: 'local-read', conversationId: 'c2', screenToModel: true }), screen);
+    assert.equal(await claimStandbySession(screenWs, { scope: 'local-read', conversationId: 'c2', screenToModel: true }), screen);
     assert.equal(screen.dead, false);
     await screen.close();
   } finally {
@@ -60,7 +60,7 @@ test('screen frames are numbered by the session, never by the client step, and c
     const session = new AgySession({ scope: 'local-read', screenToModel: true, agyPath: 'agy' });
     session.dir = dir;
     session.proc = {};
-    session.writeAgentDefinition();
+    await session.writeAgentDefinition();
     const url = 'https://example.test/';
     const frame = (text, mimeType = 'image/jpeg') => ({ mimeType, data: Buffer.from(text).toString('base64') });
     const first = { step: '../../outside', url, history: [], screenshot: frame('one', 'image/png') };

@@ -440,7 +440,7 @@ test('codexBackend and claudeBackend cap per-turn reasoning accumulation', async
         console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }));
       });
     `);
-    const codexTransport = codexBackend.createTransport({ cli: codexCli, cwd: dir });
+    const codexTransport = await codexBackend.createTransport({ cli: codexCli, cwd: dir });
     try {
       const response = await codexTransport.request('test', { planOnly: true });
       assert.equal(response.text, '정상응답');

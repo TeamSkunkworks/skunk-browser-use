@@ -4302,7 +4302,7 @@ async function testAgySessionWritesAttachmentsForFirstTurn() {
       ],
     });
     session.dir = dir;
-    session.writeAttachments();
+    await session.writeAttachments();
     assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'user-image-1.png')), png);
     assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'user-image-2.jpg')), jpg);
 
@@ -11657,11 +11657,11 @@ async function testAgySessionIsolatesHomeOnlyWhenEnabled() {
   try {
     const plain = new AgySession({ goal: 'home', isolateHome: false });
     plain.dir = dir;
-    assert.strictEqual(plain.spawnEnv(), process.env);
+    assert.strictEqual(await plain.spawnEnv(), process.env);
 
     const isolated = new AgySession({ goal: 'home', isolateHome: true });
     isolated.dir = dir;
-    const env = isolated.spawnEnv();
+    const env = await isolated.spawnEnv();
     const home = path.join(dir, 'home');
     assert.strictEqual(env.HOME, home);
     assert.strictEqual(env.USERPROFILE, home);
@@ -12008,18 +12008,18 @@ async function testFailedSessionStartCleansResources() {
   }
   const session = new AgySession({ goal: 'failed startup cleanup retry' });
   const failure = new Error('startup failure before locked directory cleanup');
-  const originalRmSync = fs.rmSync;
+  const originalRm = fs.promises.rm;
   let createdDir = '';
   let failRm = true;
   session.writeAttachments = () => {
     createdDir = session.dir;
     throw failure;
   };
-  fs.rmSync = (target, options) => {
+  fs.promises.rm = async (target, options) => {
     if (failRm && target === createdDir) {
       throw Object.assign(new Error('EPERM: directory is locked'), { code: 'EPERM' });
     }
-    return originalRmSync(target, options);
+    return originalRm(target, options);
   };
   try {
     await assert.rejects(session.start(), (err) => err === failure);
@@ -12035,7 +12035,7 @@ async function testFailedSessionStartCleansResources() {
     await session.close();
     assert.strictEqual(session.dir, '');
   } finally {
-    fs.rmSync = originalRmSync;
+    fs.promises.rm = originalRm;
     await session.close();
   }
   console.log('OK Failed startup cleans temporary directories and spawned processes before rejecting.');
@@ -12071,13 +12071,13 @@ async function testSessionCloseWaitsForExitAndCleansTempDir() {
 
   const retryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-retry-'));
   assert.ok(fs.existsSync(retryDir));
-  const origRmSync = fs.rmSync;
+  const origRm = fs.promises.rm;
   let failRm = true;
-  fs.rmSync = (target, opts) => {
+  fs.promises.rm = async (target, opts) => {
     if (failRm && typeof target === 'string' && target === retryDir) {
       throw new Error('EBUSY: resource busy or locked');
     }
-    return origRmSync(target, opts);
+    return origRm(target, opts);
   };
   try {
     const failingSession = new AgySession({ goal: 'retry' });
@@ -12097,12 +12097,12 @@ async function testSessionCloseWaitsForExitAndCleansTempDir() {
     } catch {}
     assert.strictEqual(fs.existsSync(retryDir), false);
     if (nextSession.dir && fs.existsSync(nextSession.dir)) {
-      try { origRmSync(nextSession.dir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(nextSession.dir, { recursive: true, force: true }); } catch {}
     }
   } finally {
-    fs.rmSync = origRmSync;
+    fs.promises.rm = origRm;
     if (fs.existsSync(retryDir)) {
-      try { origRmSync(retryDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(retryDir, { recursive: true, force: true }); } catch {}
     }
   }
   console.log('OK close() waits for exit and startup retries cleaning pending directories.');
