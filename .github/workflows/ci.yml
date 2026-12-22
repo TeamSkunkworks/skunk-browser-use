@@ -132,19 +132,22 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Audit production dependencies
-        run: npm audit --omit=dev
-
-      - name: Audit all dependencies
-        continue-on-error: true
+      - name: Audit dependencies
         run: npm audit
 
       - name: Lint JavaScript
         env:
           REPO_ID: ${{ github.repository_id }}
+          CACHE_DIR: ${{ runner.temp }}
         run: |
-          mkdir -p "$HOME/.cache"
-          npm run lint -- --cache --cache-location "$HOME/.cache/eslint-${REPO_ID}" --cache-strategy content
+          mkdir -p "$HOME/.cache" "$CACHE_DIR"
+          SHARED_CACHE="$HOME/.cache/eslint-${REPO_ID}"
+          LOCAL_CACHE="$CACHE_DIR/eslint-${REPO_ID}.cache"
+          if [ -f "$SHARED_CACHE" ]; then
+            cp "$SHARED_CACHE" "$LOCAL_CACHE"
+          fi
+          npm run lint -- --cache --cache-location "$LOCAL_CACHE" --cache-strategy content
+          cp -f "$LOCAL_CACHE" "$SHARED_CACHE.tmp.$$" && mv -f "$SHARED_CACHE.tmp.$$" "$SHARED_CACHE"
 
       - name: Verify lint and coverage reporting
         run: node scripts/run-tests.js tooling
@@ -412,10 +415,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Check preinstalled Playwright system dependencies
         run: |
@@ -428,10 +430,40 @@ jobs:
         id: chromium-125
         run: |
           set -euo pipefail
-          mkdir -p "${{ runner.temp }}/playwright-1.44.1"
-          npm install --prefix "${{ runner.temp }}/playwright-1.44.1" --no-audit --no-fund playwright@1.44.1
-          PLAYWRIGHT_BROWSERS_PATH="${{ runner.temp }}/ms-playwright-125" "${{ runner.temp }}/playwright-1.44.1/node_modules/.bin/playwright" install chromium
-          CHROMIUM_125_PATH="$(PLAYWRIGHT_BROWSERS_PATH="${{ runner.temp }}/ms-playwright-125" node -p "require('${{ runner.temp }}/playwright-1.44.1/node_modules/playwright').chromium.executablePath()")"
+          PW125_CACHE="$HOME/.cache/chromium-125"
+          PW125_DIR="$PW125_CACHE/playwright-1.44.1"
+          BROWSERS_DIR="$PW125_CACHE/ms-playwright-125"
+          mkdir -p "$PW125_CACHE"
+          if command -v flock >/dev/null 2>&1; then
+            exec 9>"$PW125_CACHE/install.lock"
+            flock 9
+          fi
+          if [ ! -f "$PW125_DIR/node_modules/playwright/package.json" ]; then
+            rm -rf "$PW125_DIR.tmp"
+            mkdir -p "$PW125_DIR.tmp"
+            npm install --prefix "$PW125_DIR.tmp" --ignore-scripts --no-audit --no-fund --no-save playwright@1.44.1
+            rm -rf "$PW125_DIR"
+            mv "$PW125_DIR.tmp" "$PW125_DIR"
+          fi
+          resolve_chromium_125() {
+            PLAYWRIGHT_BROWSERS_PATH="$BROWSERS_DIR" PW125_DIR="$PW125_DIR" node --input-type=commonjs - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const pwPkg = require.resolve('playwright/package.json', { paths: [process.env.PW125_DIR] });
+          const { chromium } = require(path.dirname(pwPkg));
+          const exe = chromium.executablePath();
+          const chromDir = path.dirname(path.dirname(exe));
+          const ready = fs.existsSync(exe) && fs.existsSync(path.join(chromDir, 'INSTALLATION_COMPLETE'));
+          process.stdout.write(JSON.stringify({ exe, ready }));
+          EOF
+          }
+          INFO="$(resolve_chromium_125)"
+          READY="$(INFO="$INFO" node -e "process.stdout.write(String(JSON.parse(process.env.INFO).ready))")"
+          if [ "$READY" != "true" ]; then
+            PLAYWRIGHT_BROWSERS_PATH="$BROWSERS_DIR" "$PW125_DIR/node_modules/.bin/playwright" install chromium
+            INFO="$(resolve_chromium_125)"
+          fi
+          CHROMIUM_125_PATH="$(INFO="$INFO" node -e "process.stdout.write(JSON.parse(process.env.INFO).exe)")"
           echo "executable=$CHROMIUM_125_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Verify Chromium 125 executable
@@ -447,10 +479,11 @@ jobs:
         env:
           CHROMIUM_125_EXECUTABLE: ${{ steps.chromium-125.outputs.executable }}
           CHROMIUM_125_REQUIRED: '1'
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
         run: |
           set -o pipefail
-          mkdir -p "${{ runner.temp }}/test-logs"
-          node scripts/run-tests.js chromium-125 --test-concurrency=1 2>&1 | tee "${{ runner.temp }}/test-logs/chromium-125-tests.log"
+          mkdir -p "$RUNNER_TEMP_DIR/test-logs"
+          node scripts/run-tests.js chromium-125 --test-concurrency=1 2>&1 | tee "$RUNNER_TEMP_DIR/test-logs/chromium-125-tests.log"
 
       - name: Report Chromium 125 result
         if: ${{ !cancelled() }}

@@ -75,14 +75,46 @@ test('processTree returns null when powershell fails or stdout is not JSON', () 
   assert.equal(processTree(1, { ...options, run: () => ({ status: 0, stdout: 'not-json' }) }), null);
   assert.equal(processTree(1, { ...options, run() { throw new Error('boom'); } }), null);
   let called = false;
-  assert.equal(processTree(1, {
-    platform: 'linux',
-    run() {
-      called = true;
-      return { status: 0, stdout: '{}' };
-    },
-  }), null);
+  for (const invalidPid of [0, -1, 1.5, NaN, '1; evil', null, undefined]) {
+    assert.equal(processTree(invalidPid, {
+      platform: 'win32',
+      run() {
+        called = true;
+        return { status: 0, stdout: '{}' };
+      },
+    }), null);
+  }
   assert.equal(called, false);
+  assert.equal(processTree(1, { platform: 'linux', run: () => ({ error: new Error('no ps'), stdout: '', status: null }) }), null);
+  assert.equal(processTree(1, { platform: 'linux', run: () => ({ status: 1, stdout: '' }) }), null);
+  assert.equal(processTree(1, { platform: 'linux', run: () => ({ status: 0, stdout: '' }) }), null);
+  assert.equal(processTree(99, { platform: 'linux', run: () => ({ status: 0, stdout: '  1 0 1024 init\n' }) }), null);
+});
+
+test('processTree collects POSIX descendants via ps output', () => {
+  let command;
+  let args;
+  const output = [
+    '  10   1 2048 /usr/local/bin/agy',
+    '  20  10 1024 /usr/bin/node',
+    '  30  20 1024 node',
+    '  40   1 4096 unrelated',
+  ].join('\n');
+  const tree = processTree(10, {
+    platform: 'linux',
+    run(cmd, cmdArgs) {
+      command = cmd;
+      args = cmdArgs;
+      return { status: 0, stdout: output };
+    },
+  });
+  assert.equal(command, 'ps');
+  assert.deepEqual(args, ['-axo', 'pid=,ppid=,rss=,comm=']);
+  assert.deepEqual(tree, {
+    count: 3,
+    privateMB: 4,
+    byName: { agy: 1, node: 2 },
+  });
 });
 
 test('processTree keeps a parsed tree, including a single PowerShell group object', () => {
@@ -167,12 +199,8 @@ describe('measure-agy-session mock agy runs', { concurrency: 2 }, () => {
       const report = reportOf(await runMeasure(writeMockAgy(dir), { settleMs: 0 }));
       assert.equal(report.tools, 2);
       assert.equal(report.note, undefined);
-      if (process.platform === 'win32') {
-        assert.equal(typeof report.processes?.count, 'number');
-        assert.ok(report.processes.count >= 1);
-      } else {
-        assert.equal(report.processes, null);
-      }
+      assert.equal(typeof report.processes?.count, 'number');
+      assert.ok(report.processes.count >= 1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

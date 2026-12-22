@@ -10,7 +10,9 @@ function installHook(key, url, port) {
   const waiting = new Promise((resolve) => { started = resolve; });
   const changed = new Promise((resolve) => { release = resolve; });
   function intercept(data) {
-    if (new URL(this.url).port === String(port) && typeof data === 'string') {
+    const parsed = new URL(this.url);
+    const effectivePort = parsed.port || (parsed.protocol === 'wss:' ? '443' : parsed.protocol === 'ws:' ? '80' : '');
+    if (effectivePort === String(port) && typeof data === 'string') {
       let message;
       try {
         message = JSON.parse(data);

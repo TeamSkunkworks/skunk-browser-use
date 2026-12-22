@@ -718,12 +718,12 @@ test('mutation trigger updates only its run, including listeners that connect af
   });
 });
 
-function mockMutationSockets(t) {
+function mockMutationSockets(t, { socketUrl = 'ws://127.0.0.1:1234/', bridgePort = 1234 } = {}) {
   const url = 'http://127.0.0.1/mid-wait-mutation';
   const forwarded = [];
   const sent = [];
   class PanelSocket {
-    url = 'ws://127.0.0.1:1234/';
+    url = socketUrl;
     onmessage = (event) => forwarded.push(JSON.parse(event.data).id);
     send(data) { sent.push(data); }
   }
@@ -771,7 +771,7 @@ function mockMutationSockets(t) {
   t.after(() => Object.defineProperty(globalThis, 'WebSocket', webSocketDescriptor));
   return {
     url, panel, sent, forwarded, send, PanelSocket,
-    arm: (page, mutate) => armMutation('http://127.0.0.1:1235', 1234, page, url, mutate),
+    arm: (page, mutate) => armMutation('http://127.0.0.1:1235', bridgePort, page, url, mutate),
     closePanel: () => { panelClosed = true; },
     disconnect: () => chrome.close(),
     isConnected: () => chrome.readyState === ChromeSocket.OPEN,
@@ -805,6 +805,29 @@ test('mutation gate forwards non-JSON outbound data unchanged', async (t) => {
     await gate.close();
   }
 });
+
+for (const { socketUrl, bridgePort } of [
+  { socketUrl: 'ws://127.0.0.1/bridge', bridgePort: 80 },
+  { socketUrl: 'wss://127.0.0.1/bridge', bridgePort: 443 },
+]) {
+  test(`mutation gate matches default port ${bridgePort} for ${socketUrl}`, async (t) => {
+    const { arm, url, panel, forwarded } = mockMutationSockets(t, { socketUrl, bridgePort });
+    const mutate = t.mock.fn(async () => {});
+    const page = { locator: () => ({ waitFor: async () => {} }) };
+    const gate = await arm(page, mutate);
+    try {
+      const applying = gate.apply(2000);
+      panel.send(JSON.stringify({ type: 'query_action', id: 'default-port', url }));
+      panel.onmessage({ data: JSON.stringify({ type: 'action_result', id: 'default-port' }) });
+      await applying;
+      assert.equal(mutate.mock.callCount(), 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(forwarded, ['default-port']);
+    } finally {
+      await gate.close();
+    }
+  });
+}
 
 test('mutation gate holds the matching model response until the fixture DOM changes', { timeout: 3000 }, async (t) => {
   const { arm, url, panel, sent, forwarded, send, PanelSocket } = mockMutationSockets(t);

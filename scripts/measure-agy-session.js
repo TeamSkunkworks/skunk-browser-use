@@ -1,5 +1,6 @@
 import { isMainModule } from '../bridge/core/main-module.js';
 import { spawnSync } from 'child_process';
+import { basename } from 'node:path';
 import { StringDecoder } from 'string_decoder';
 import { AgySession, retryPendingCleanup } from '../bridge/backends/agy-session.js';
 import { findAgyPath, readAgyVersion } from '../bridge/backends/agy-client.js';
@@ -49,9 +50,53 @@ $groups = @($tree | Group-Object Name | ForEach-Object { [pscustomobject]@{ name
 `;
 }
 
+function posixProcessTree(rootPid, run) {
+  const result = run('ps', ['-axo', 'pid=,ppid=,rss=,comm='], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  if (result?.error || result?.status !== 0 || typeof result?.stdout !== 'string') return null;
+  const rows = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/);
+    if (!match) continue;
+    rows.push({
+      pid: Number(match[1]),
+      ppid: Number(match[2]),
+      rssKiB: Number(match[3]),
+      name: basename(match[4].trim()),
+    });
+  }
+  const set = new Set([rootPid]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const row of rows) {
+      if (set.has(row.ppid) && !set.has(row.pid)) {
+        set.add(row.pid);
+        added = true;
+      }
+    }
+  }
+  const tree = rows.filter((row) => set.has(row.pid));
+  if (tree.length === 0) return null;
+  const byName = {};
+  let totalRssKiB = 0;
+  for (const row of tree) {
+    totalRssKiB += row.rssKiB;
+    byName[row.name] = (byName[row.name] ?? 0) + 1;
+  }
+  return {
+    count: tree.length,
+    privateMB: Math.round(totalRssKiB / 1024),
+    byName,
+  };
+}
+
 export function processTree(rootPid, { run = spawnSync, platform = process.platform } = {}) {
-  if (platform !== 'win32') return null;
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return null;
   try {
+    if (platform !== 'win32') return posixProcessTree(rootPid, run);
     const result = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', processTreeScript(rootPid)], {
       encoding: 'utf8',
       timeout: 30000,

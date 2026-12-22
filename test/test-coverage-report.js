@@ -58,3 +58,43 @@ test('choose', () => assert.equal(choose(true), dependency + ${passes ? 0 : 1}))
     assert.equal(readFileSync(output, 'utf8'), passes ? `line=${line}\nbranch=${branch}\nfunction=${fn}\n` : '');
   });
 }
+
+test('coverage summary sorts covered files deterministically and lists uncovered source files', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'coverage-order-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'bridge'));
+  mkdirSync(join(cwd, 'extension'));
+  mkdirSync(join(cwd, 'scripts'));
+  mkdirSync(join(cwd, 'test'));
+  writeFileSync(join(cwd, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(cwd, 'bridge', 'zeta.js'), 'export function zeta() { return 1; }\n');
+  writeFileSync(join(cwd, 'extension', 'alpha.js'), 'export function alpha() { return 2; }\n');
+  writeFileSync(join(cwd, 'extension', 'uncovered.js'), 'export function neverImported() { return 3; }\n');
+  writeFileSync(join(cwd, 'scripts', 'beta.js'), 'export function beta() { return 4; }\n');
+  writeFileSync(join(cwd, 'scripts', 'test-coverage.js'), 'export const excluded = true;\n');
+  writeFileSync(join(cwd, 'test', 'fixture.mjs'), `
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { zeta } from '../bridge/zeta.js';
+import { alpha } from '../extension/alpha.js';
+import { beta } from '../scripts/beta.js';
+test('all', () => assert.equal(zeta() + alpha() + beta(), 7));
+`);
+  writeFileSync(join(cwd, 'test', 'manifest.json'), JSON.stringify({
+    unit: ['test/fixture.mjs'],
+    chromium: [],
+  }));
+  const summary = join(cwd, 'summary.md');
+  const env = { ...process.env, GITHUB_STEP_SUMMARY: summary };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, [script], { cwd, encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const markdown = readFileSync(summary, 'utf8');
+  const zetaIdx = markdown.indexOf(join('bridge', 'zeta.js'));
+  const alphaIdx = markdown.indexOf(join('extension', 'alpha.js'));
+  const betaIdx = markdown.indexOf(join('scripts', 'beta.js'));
+  assert.ok(zetaIdx > 0 && alphaIdx > zetaIdx && betaIdx > alphaIdx, markdown);
+  assert.ok(markdown.includes('### Uncovered source files (1)'), markdown);
+  assert.ok(markdown.includes(`| <code>${join('extension', 'uncovered.js')}</code> | Not imported by unit tests |`), markdown);
+  assert.doesNotMatch(markdown, /test-coverage\.js/);
+});
