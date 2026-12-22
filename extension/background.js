@@ -556,27 +556,15 @@ async function removeTemporaryWatchTab(tabId) {
   }
 }
 
-function debuggerRequest(method, ...args) {
-  return new Promise((resolve, reject) => {
-    try {
-      chrome.debugger[method](...args, (result) => {
-        const error = chrome.runtime.lastError;
-        if (error) reject(new Error(error.message));
-        else resolve(result);
-      });
-    } catch (error) {
-      reject(error);
-    }
-  });
-}
-
 async function readScheduledWatchText(tabId, selector, { signal } = {}) {
   const target = { tabId };
   let attached = false;
   const detach = async () => {
     if (!attached) return;
     attached = false;
-    await debuggerRequest('detach', target).catch(() => {});
+    try {
+      await chrome.debugger.detach(target);
+    } catch {}
   };
   const onAbort = () => {
     detach().catch(() => {});
@@ -584,10 +572,10 @@ async function readScheduledWatchText(tabId, selector, { signal } = {}) {
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     if (signal?.aborted) throw watchTimeoutError();
-    await debuggerRequest('attach', target, '1.3');
+    await chrome.debugger.attach(target, '1.3');
     attached = true;
     if (signal?.aborted) throw watchTimeoutError();
-    const command = debuggerRequest('sendCommand', target, 'Runtime.evaluate', {
+    const command = chrome.debugger.sendCommand(target, 'Runtime.evaluate', {
       expression: watchTextExpression(selector),
       returnByValue: true,
       awaitPromise: true,
