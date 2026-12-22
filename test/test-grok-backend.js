@@ -397,6 +397,65 @@ test('Default Grok classifies unsupported CLI flags during startup', { timeout: 
   assert.equal(acpLaunches, 1);
 });
 
+test('Default Grok preserves unsupportedFlag when stdin EPIPE arrives before close', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, {
+    version: 'grok 1.0.104 (c886b8920efa) [stable]',
+    onPrompt() {},
+  });
+  const originalSpawn = cli.spawn;
+  cli.spawn = (args, options) => {
+    if (args[0] === '--version') return originalSpawn(args, options);
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => true;
+    proc.stdin.on('data', () => {
+      const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+      proc.stdin.emit('error', epipe);
+      proc.stderr.end("error: unexpected argument '--agent-profile' found\n");
+      proc.stdout.end();
+      setImmediate(() => proc.emit('close', 2));
+    });
+    return proc;
+  };
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  await assert.rejects(transport.start(), (err) => {
+    assert.equal(err.code, 'unsupported');
+    assert.equal(err.errorKey, 'bridge.status.grok.unsupportedFlag');
+    assert.match(err.message, /unexpected argument/);
+    return true;
+  });
+});
+
+test('Grok times out and closes when stdin errors without process exit', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, { onPrompt() {} });
+  let killed = false;
+  cli.spawn = () => {
+    const proc = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => {
+      killed = true;
+      queueMicrotask(() => proc.emit('close', null, 'SIGKILL'));
+      return true;
+    };
+    proc.stdin.on('data', () => {
+      proc.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    });
+    return proc;
+  };
+  const transport = verifiedBackend.createTransport({ cli, closeTimeoutMs: 50 });
+  await assert.rejects(transport.start(), {
+    code: 'sessionEnded',
+    message: 'Grok stdin closed: write EPIPE',
+  });
+  await transport.close();
+  assert.equal(killed, true);
+});
+
 test('Default Grok never opens ACP for an unverified version or failed version command', { timeout: 5000 }, async (t) => {
   for (const options of [
     { version: 'grok 1.0.105 (unknown) [stable]' },

@@ -135,6 +135,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
   let spawnedAt = 0;
   let stderrTail = '';
   let exitTimer;
+  let stdinErrorTimer;
   let root;
   let exited;
   let startPromise;
@@ -145,6 +146,21 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
   let sessionId;
   let turn;
   const observedTools = new Map();
+
+  function clearTimers() {
+    clearTimeout(exitTimer);
+    clearTimeout(stdinErrorTimer);
+    exitTimer = null;
+    stdinErrorTimer = null;
+  }
+
+  function scheduleStdinError(error) {
+    if (failure || exitTimer || stdinErrorTimer) return;
+    stdinErrorTimer = setTimeout(() => {
+      stdinErrorTimer = null;
+      end(grokError(`Grok stdin closed: ${error.message}`, 'sessionEnded'));
+    }, closeWaitMs);
+  }
 
   function end(error) {
     failure ??= error;
@@ -256,8 +272,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
       }
       send({ id, method, params }, (err) => {
         if (pending?.id !== id) return;
-        if (err) finish(err);
-        else onPromptAccepted?.();
+        if (err) {
+          scheduleStdinError(err);
+          return;
+        }
+        onPromptAccepted?.();
       });
     });
   }
@@ -321,12 +340,14 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
       end(error);
       if (!child.pid) resolveExited();
     });
-    child.stdin.on('error', (error) => end(grokError(`Grok stdin closed: ${error.message}`, 'sessionEnded')));
+    child.stdin.on('error', scheduleStdinError);
     child.once('exit', (code, signal) => {
+      clearTimeout(stdinErrorTimer);
+      stdinErrorTimer = null;
       if (!failure) exitTimer = setTimeout(() => end(processExitError(code, signal)), closeWaitMs);
     });
     child.once('close', (code, signal) => {
-      clearTimeout(exitTimer);
+      clearTimers();
       end(processExitError(code, signal));
       resolveExited();
     });
@@ -363,7 +384,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
   }
 
   async function release() {
-    clearTimeout(exitTimer);
+    clearTimers();
     let processError = null;
     try {
       if (child) {
