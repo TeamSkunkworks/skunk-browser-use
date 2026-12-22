@@ -26,7 +26,7 @@ import {
   pagePath,
 } from './element-delta.js';
 import { observationEntries } from '../../extension/agent/snapshot/dom-snapshot.js';
-import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../../extension/shared/exec-scope.js';
+import { imageAttachmentScopeMessage, imageAttachmentsAllowed, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { userImageFileNames } from '../../extension/settings/user-images.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../../extension/agent/media/screen-capture.js';
 import { normalizeUserInstructions } from '../../extension/settings/user-instructions.js';
@@ -194,7 +194,7 @@ export class AgentSession {
   }
 
   prepareDirectory() {
-    if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+    if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(imageAttachmentScopeMessage());
     retryPendingCleanup();
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
     activeSessionDirs.add(this.dir);

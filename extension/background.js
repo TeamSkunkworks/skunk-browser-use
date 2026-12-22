@@ -12,13 +12,15 @@ async function syncBackgroundLocale() {
   try {
     const stored = await chrome.storage?.local?.get('uiLocale');
     setLocale(resolveLocale(stored?.uiLocale, chrome.i18n?.getUILanguage?.()));
-  } catch {}
+  } catch (err) {
+    console.warn('[Background] Locale sync failed:', err?.message || err);
+  }
 }
 
 chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !Object.hasOwn(changes, 'uiLocale')) return;
   setLocale(resolveLocale(changes.uiLocale.newValue, chrome.i18n?.getUILanguage?.()));
-  registerContextMenus();
+  void registerContextMenus();
 });
 
 const scheduler = new SchedulerManager();
@@ -419,25 +421,42 @@ function deliverContextGoal(tabId) {
   }
 }
 
-async function registerContextMenus() {
-  await localeReady;
-  if (!chrome.contextMenus) return;
-  chrome.contextMenus.removeAll(() => {
-    if (chrome.runtime.lastError) {
-      console.warn('[ContextMenus] Registration failed:', chrome.runtime.lastError.message);
-      return;
-    }
-    chrome.contextMenus.create({
-      id: SELECTION_MENU_ID,
-      title: t('contextMenu.askSelection'),
-      contexts: ['selection'],
+let contextMenuQueue = Promise.resolve();
+
+function registerContextMenus() {
+  contextMenuQueue = contextMenuQueue
+    .then(async () => {
+      await localeReady;
+      if (!chrome.contextMenus) return;
+      await new Promise((resolve, reject) => {
+        chrome.contextMenus.removeAll(() => {
+          try {
+            if (chrome.runtime?.lastError) {
+              console.warn('[ContextMenus] Registration failed:', chrome.runtime.lastError.message);
+              resolve();
+              return;
+            }
+            chrome.contextMenus.create({
+              id: SELECTION_MENU_ID,
+              title: t('contextMenu.askSelection'),
+              contexts: ['selection'],
+            });
+            chrome.contextMenus.create({
+              id: SUMMARY_MENU_ID,
+              title: t('contextMenu.summarizePage'),
+              contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
+            });
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    })
+    .catch((err) => {
+      console.warn('[ContextMenus] Registration failed:', err?.message || err);
     });
-    chrome.contextMenus.create({
-      id: SUMMARY_MENU_ID,
-      title: t('contextMenu.summarizePage'),
-      contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
-    });
-  });
+  return contextMenuQueue;
 }
 
 if (chrome.contextMenus?.onClicked) {
@@ -758,19 +777,19 @@ function ensureScheduleAlarm() {
 }
 
 ensureScheduleAlarm();
+void registerContextMenus();
 if (chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
-    registerContextMenus();
     ensureScheduleAlarm();
     initDefaultSidePanel();
-    return queueDebuggerWork(cleanupDebuggerTabs);
+    return Promise.all([registerContextMenus(), queueDebuggerWork(cleanupDebuggerTabs)]);
   });
 }
 if (chrome.runtime?.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     ensureScheduleAlarm();
     initDefaultSidePanel();
-    return queueDebuggerWork(cleanupDebuggerTabs);
+    return Promise.all([registerContextMenus(), queueDebuggerWork(cleanupDebuggerTabs)]);
   });
 }
 if (chrome.alarms?.onAlarm) {

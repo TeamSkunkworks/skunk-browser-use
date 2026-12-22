@@ -13,7 +13,7 @@ import { armQueryDeadline } from '../bridge/core/session-registry.js';
 import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteShareError } from '../bridge/local/remote-share.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
-import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
+import { EXEC_SCOPES, imageAttachmentScopeMessage, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -2098,11 +2098,11 @@ async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
   }
 
   const refusedReadOnly = new AgySession({ scope: 'read-only', attachments: [image], agyPath: process.env.AGY_PATH });
-  await assert.rejects(refusedReadOnly.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+  await assert.rejects(refusedReadOnly.start(), (err) => err.message === imageAttachmentScopeMessage());
   assert.strictEqual(refusedReadOnly.dir, '', 'The refusal happens before any session directory exists');
 
   const refused = new AgySession({ scope: 'browser', attachments: [image], agyPath: process.env.AGY_PATH });
-  await assert.rejects(refused.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+  await assert.rejects(refused.start(), (err) => err.message === imageAttachmentScopeMessage());
   assert.strictEqual(refused.dir, '', 'The refusal happens before any session directory exists');
   console.log('OK view_file is written only for local-read and full sessions with images; browser sessions refuse them.');
 }
@@ -2137,7 +2137,7 @@ async function testBridgeRefusesImagesInBrowserScope() {
   });
   try {
     assert.strictEqual(reply.success, false);
-    assert.strictEqual(reply.error, IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+    assert.strictEqual(reply.error, imageAttachmentScopeMessage());
     assert.deepStrictEqual(runImagesFor(ws, runId), [], 'The refused run keeps no images');
   } finally {
     ws.close();
