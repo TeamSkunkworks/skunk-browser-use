@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import js from '@eslint/js';
 import globals from 'globals';
 import security from 'eslint-plugin-security';
@@ -55,18 +56,7 @@ const ASYNC_SESSION_LIFECYCLE_FILES = [
   'bridge/backends/codex-backend.js',
   'bridge/core/session-registry.js',
 ];
-const SYNC_FS_IMPORT_NAMES = [
-  'mkdtempSync',
-  'mkdirSync',
-  'writeFileSync',
-  'readFileSync',
-  'rmSync',
-  'unlinkSync',
-  'readdirSync',
-  'openSync',
-  'writeSync',
-  'closeSync',
-];
+const SYNC_FS_IMPORT_NAMES = Object.keys(fs).filter((name) => name.endsWith('Sync') && typeof fs[name] === 'function');
 const SYNC_FS_IMPORT_MESSAGE = 'Active session lifecycle modules must use fs.promises instead of named synchronous fs imports.';
 
 export default [

@@ -21,18 +21,7 @@ const {
   setSessionFactory,
 } = await import('../bridge/server.js');
 
-const SYNC_FS_METHODS = [
-  'mkdtempSync',
-  'mkdirSync',
-  'writeFileSync',
-  'readFileSync',
-  'rmSync',
-  'unlinkSync',
-  'readdirSync',
-  'openSync',
-  'writeSync',
-  'closeSync',
-];
+const SYNC_FS_METHODS = Object.keys(fs).filter((name) => name.endsWith('Sync') && typeof fs[name] === 'function');
 
 // Patches default/namespace fs.*Sync properties at runtime; named imports such as
 // `import { mkdtempSync } from 'node:fs'` bypass this guard and are blocked by eslint.config.js.
@@ -687,5 +676,69 @@ test('codexBackend.createTransport snapshots process.env before awaiting resolve
     await fs.promises.rm(codexHomeA, { recursive: true, force: true });
     await fs.promises.rm(codexHomeB, { recursive: true, force: true });
     await fs.promises.rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('CliSession.start rejects while close() is in flight without clobbering state, and withNoSyncFs guards all fs.*Sync methods', async () => {
+  let closeStarted;
+  let releaseClose;
+  const closeEntered = new Promise((resolve) => { closeStarted = resolve; });
+  const closeGate = new Promise((resolve) => { releaseClose = resolve; });
+  let createCalls = 0;
+  let firstClosed = false;
+  const adapter = {
+    supportsImages: true,
+    async createTransport() {
+      createCalls += 1;
+      const callIndex = createCalls;
+      return {
+        callIndex,
+        async request() {
+          throw new Error('should not be called');
+        },
+        async close() {
+          if (callIndex === 1) {
+            closeStarted();
+            await closeGate;
+            firstClosed = true;
+          }
+        },
+      };
+    },
+  };
+  const session = new CliSession({ backend: 'codex', scope: 'browser', goal: 'close race' }, adapter, { path: 'codex', env: {} });
+  try {
+    await session.start();
+    const firstDir = session.dir;
+    assert.ok(firstDir && fs.existsSync(firstDir));
+
+    const closing = session.close();
+    await closeEntered;
+
+    await assert.rejects(session.start(), { name: 'AgentSessionError', message: /codex session ended/ });
+    assert.equal(createCalls, 1, 'start() during in-flight close() must not create a new transport');
+
+    releaseClose();
+    await closing;
+    assert.equal(firstClosed, true);
+    assert.equal(session.transport, null);
+    assert.equal(session.dir, '');
+    assert.equal(fs.existsSync(firstDir), false);
+
+    await session.start();
+    assert.equal(createCalls, 2);
+    assert.equal(session.transport?.callIndex, 2);
+    assert.ok(session.dir && fs.existsSync(session.dir));
+  } finally {
+    await session.close();
+  }
+
+  for (const method of ['existsSync', 'statSync', 'appendFileSync', 'renameSync']) {
+    await assert.rejects(
+      withNoSyncFs(async () => {
+        fs[method]('/nonexistent-sync-fs-guard-check');
+      }),
+      (err) => err instanceof Error && err.message.includes(`Unexpected synchronous fs.${method} call`),
+    );
   }
 });
