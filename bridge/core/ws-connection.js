@@ -65,6 +65,20 @@ const SESSION_ERROR_KEYS = new Map([
 ]);
 const MAX_ENDED_RUNS = 2000;
 
+function localizeStatusText(status, locale) {
+  const params = status.errorParams ? { ...status.errorParams } : {};
+  if ('summary' in params && !params.summary) {
+    params.summary = tForLocale(locale, 'bridge.status.agy.noOutput');
+  }
+  if ('code' in params && (params.code === '' || params.code == null)) {
+    params.code = tForLocale(locale, 'bridge.status.agy.noExitCode');
+  }
+  return {
+    error: status.errorKey ? tForLocale(locale, status.errorKey, params) : status.error,
+    details: status.detailsKey ? tForLocale(locale, status.detailsKey) : status.details,
+  };
+}
+
 function guardMessageHandler(handler) {
   return (raw) => {
     try {
@@ -98,14 +112,22 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     }
     let restriction = runs?.get(runId);
     if (msg.type === 'query_action' && msg.mcpGoal === true && !restriction) {
-      let error = '';
+      let errorKey = '';
+      let fallbackError = '';
       let allowedHosts = [];
-      try { allowedHosts = withLocale(locale, () => normalizeMcpAllowedHosts(msg.allowedHosts)); } catch (err) { error = err.message; }
-      restriction = { allowedHosts, error };
+      try {
+        allowedHosts = withLocale(locale, () => normalizeMcpAllowedHosts(msg.allowedHosts));
+      } catch (err) {
+        if (err?.i18nKey) errorKey = err.i18nKey;
+        else fallbackError = err.message;
+      }
+      restriction = { allowedHosts, errorKey, fallbackError };
       if (!runs) { runs = new Map(); mcpGoalRuns.set(ws, runs); }
       runs.set(runId, restriction);
     }
-    return restriction || null;
+    if (!restriction) return null;
+    const error = restriction.errorKey ? tForLocale(locale, restriction.errorKey) : restriction.fallbackError;
+    return { allowedHosts: restriction.allowedHosts, error };
   }
 
   function validateGoalAction(action, restriction, currentUrl) {
@@ -291,6 +313,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           try {
             backend = resolveAgentBackend(msg.backend);
             const status = await getAgentStatus(backend, { force: msg.force === true });
+            const { error, details } = localizeStatusText(status, requestLocale);
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({
                 type: 'status_result',
@@ -301,8 +324,8 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
                 installed: status.installed,
                 loggedIn: status.loggedIn,
                 reason: status.reason,
-                error: status.error,
-                details: status.details,
+                error,
+                details,
                 availableModels: status.availableModels || [],
                 defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
                 modelEfforts: status.modelEfforts,

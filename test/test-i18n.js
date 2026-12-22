@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { resetAgyStatusCache } from '../bridge/backends/agy-client.js';
+import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
+import { grokBackend } from '../bridge/backends/grok-backend.js';
 import { messages as panelMessages } from '../extension/locales/panel.js';
 import { effectiveTheme, normalizeThemePreference } from '../extension/ui/ui-theme.js';
 import { messages as moduleMessages } from '../extension/locales/modules.js';
@@ -388,6 +392,127 @@ test('ws-connection translates mcpGoal allowedHosts validation errors in request
   const result = await ws.waitFor((m) => m.type === 'action_result' && m.id === 'mcp-en-hosts');
   assert.equal(result.success, false);
   assert.equal(result.error, tForLocale('en', 'mcp.error.allowedHosts.notArray'));
+
+  ws.emitMessage({
+    type: 'query_action',
+    id: 'mcp-ko-hosts-same-run',
+    runId: 'run-mcp-en-hosts',
+    locale: 'ko',
+    mcpGoal: true,
+    allowedHosts: 'example.com',
+    backend: 'agy',
+  });
+
+  const koResult = await ws.waitFor((m) => m.type === 'action_result' && m.id === 'mcp-ko-hosts-same-run');
+  assert.equal(koResult.success, false);
+  assert.equal(koResult.error, tForLocale('ko', 'mcp.error.allowedHosts.notArray'));
+
+  ws.emitMessage({
+    type: 'query_action',
+    id: 'mcp-en-hosts-again',
+    runId: 'run-mcp-en-hosts',
+    locale: 'en',
+    mcpGoal: true,
+    allowedHosts: 'example.com',
+    backend: 'agy',
+  });
+
+  const enAgain = await ws.waitFor((m) => m.type === 'action_result' && m.id === 'mcp-en-hosts-again');
+  assert.equal(enAgain.success, false);
+  assert.equal(enAgain.error, tForLocale('en', 'mcp.error.allowedHosts.notArray'));
+
+  ws.emit('close');
+});
+
+test('ws-connection translates cached check_status errors and details per request locale', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-i18n-status-'));
+  const previousAgyPath = process.env.AGY_PATH;
+  t.after(() => {
+    resetAgyStatusCache();
+    invalidateAgentStatus('grok');
+    if (previousAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previousAgyPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const fakeAgy = process.platform === 'win32'
+    ? path.join(dir, 'agy.cmd')
+    : path.join(dir, 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(fakeAgy, '@echo off\r\nexit /b 1\r\n');
+  } else {
+    fs.writeFileSync(fakeAgy, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+  process.env.AGY_PATH = fakeAgy;
+  resetAgyStatusCache();
+
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = new MockSocket();
+  handleConnection(ws);
+
+  ws.emitMessage({
+    type: 'check_status',
+    id: 'status-en-exit',
+    backend: 'agy',
+    locale: 'en',
+  });
+  const enExit = await ws.waitFor((m) => m.type === 'status_result' && m.id === 'status-en-exit');
+  assert.equal(enExit.loggedIn, false);
+  assert.equal(enExit.reason, 'exited');
+  assert.equal(enExit.error, tForLocale('en', 'bridge.status.agy.exited', { code: 1, summary: tForLocale('en', 'bridge.status.agy.noOutput') }));
+  assert.doesNotMatch(enExit.error, /[가-힣]/);
+
+  ws.emitMessage({
+    type: 'check_status',
+    id: 'status-ko-exit-cached',
+    backend: 'agy',
+    locale: 'ko',
+  });
+  const koExit = await ws.waitFor((m) => m.type === 'status_result' && m.id === 'status-ko-exit-cached');
+  assert.equal(koExit.error, tForLocale('ko', 'bridge.status.agy.exited', { code: 1, summary: tForLocale('ko', 'bridge.status.agy.noOutput') }));
+
+  invalidateAgentStatus('grok');
+  let checks = 0;
+  t.mock.method(grokBackend, 'checkStatus', async () => {
+    checks += 1;
+    return {
+      installed: true,
+      loggedIn: false,
+      reason: 'timeout',
+      error: tForLocale('ko', 'bridge.status.agy.timeout'),
+      errorKey: 'bridge.status.agy.timeout',
+      details: tForLocale('ko', 'bridge.status.agy.connected'),
+      detailsKey: 'bridge.status.agy.connected',
+    };
+  });
+
+  ws.emitMessage({
+    type: 'check_status',
+    id: 'status-en-timeout',
+    backend: 'grok',
+    locale: 'en',
+  });
+  const enTimeout = await ws.waitFor((m) => m.type === 'status_result' && m.id === 'status-en-timeout');
+  assert.equal(enTimeout.reason, 'timeout');
+  assert.equal(enTimeout.error, tForLocale('en', 'bridge.status.agy.timeout'));
+  assert.equal(enTimeout.details, tForLocale('en', 'bridge.status.agy.connected'));
+  assert.doesNotMatch(enTimeout.error, /[가-힣]/);
+  assert.doesNotMatch(enTimeout.details, /[가-힣]/);
+
+  ws.emitMessage({
+    type: 'check_status',
+    id: 'status-ko-timeout-cached',
+    backend: 'grok',
+    locale: 'ko',
+  });
+  const koTimeout = await ws.waitFor((m) => m.type === 'status_result' && m.id === 'status-ko-timeout-cached');
+  assert.equal(koTimeout.error, tForLocale('ko', 'bridge.status.agy.timeout'));
+  assert.equal(koTimeout.details, tForLocale('ko', 'bridge.status.agy.connected'));
+  assert.equal(checks, 1);
 
   ws.emit('close');
 });
