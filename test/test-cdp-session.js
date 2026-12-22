@@ -1744,3 +1744,147 @@ test('captureSnapshot fingerprints external child frames concurrently and produc
   assert.equal(forward.readDomCalls, 1);
 });
 
+test('captureSnapshot reads nested frames without sessionId unlocked by inner externalFrameUrls under parallel fingerprinting', async () => {
+  const controller = new CdpController();
+  const contextByFrame = new Map([
+    ['root', 1],
+    ['frame-child', 2],
+    ['frame-grandchild', 3],
+    ['frame-great-grandchild', 4],
+    ['frame-same-ignored', 5],
+  ]);
+  const frameByContext = new Map([...contextByFrame.entries()].map(([frameId, contextId]) => [contextId, frameId]));
+  const evaluatedFrames = [];
+  let grandchildFp = 'fp-grandchild-v1';
+  let readDomCalls = 0;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'root', url: 'https://example.com/' },
+          childFrames: [
+            {
+              frame: { id: 'frame-child', parentId: 'root', url: 'https://partner.example/embed' },
+              childFrames: [
+                {
+                  frame: { id: 'frame-grandchild', parentId: 'frame-child', url: 'https://example.com/nested-grandchild' },
+                  childFrames: [
+                    {
+                      frame: { id: 'frame-great-grandchild', parentId: 'frame-grandchild', url: 'https://example.com/great-grandchild' },
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              frame: { id: 'frame-same-ignored', parentId: 'root', url: 'https://example.com/normal-same-origin' },
+            },
+          ],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      return { executionContextId: contextByFrame.get(params.frameId) };
+    }
+    if (method === 'Runtime.evaluate') {
+      const frameId = frameByContext.get(params.contextId) || 'root';
+      if (frameId === 'root') {
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/',
+              fingerprint: 'fp-main',
+              needsExternalFrames: true,
+              externalFrameUrls: [],
+              roleCandidateCount: 0,
+            },
+          },
+        };
+      }
+      evaluatedFrames.push(frameId);
+      if (frameId === 'frame-child') {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return {
+          result: {
+            value: {
+              url: 'https://partner.example/embed',
+              fingerprint: 'fp-child',
+              roleCandidateCount: 0,
+              externalFrameUrls: ['https://example.com/nested-grandchild'],
+            },
+          },
+        };
+      }
+      if (frameId === 'frame-grandchild') {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/nested-grandchild',
+              fingerprint: grandchildFp,
+              roleCandidateCount: 0,
+              externalFrameUrls: ['https://example.com/great-grandchild'],
+            },
+          },
+        };
+      }
+      if (frameId === 'frame-great-grandchild') {
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/great-grandchild',
+              fingerprint: 'fp-great-grandchild',
+              roleCandidateCount: 0,
+              externalFrameUrls: [],
+            },
+          },
+        };
+      }
+      return {
+        result: {
+          value: {
+            url: 'https://example.com/normal-same-origin',
+            fingerprint: 'fp-ignored',
+            roleCandidateCount: 0,
+            externalFrameUrls: [],
+          },
+        },
+      };
+    }
+    return {};
+  };
+
+  controller.readDomSnapshot = async () => {
+    readDomCalls += 1;
+    return {
+      url: 'https://example.com/',
+      viewport: { width: 1280, height: 800 },
+      crossOriginFrames: [],
+      interactiveElements: [],
+      visibleText: `body-v${readDomCalls}`,
+    };
+  };
+  controller.collectChildFrames = async () => {};
+
+  const first = await controller.captureSnapshot(8, { tabId: 8 }, false);
+  assert.equal(first.visibleText, 'body-v1');
+  assert.equal(readDomCalls, 1);
+  assert.deepEqual(evaluatedFrames, ['frame-child', 'frame-grandchild', 'frame-great-grandchild']);
+  const firstFingerprint = controller.cachedFingerprint;
+  assert.ok(firstFingerprint.includes('fp-grandchild-v1'));
+  assert.ok(firstFingerprint.includes('fp-great-grandchild'));
+
+  const second = await controller.captureSnapshot(8, { tabId: 8 }, false);
+  assert.equal(second.visibleText, 'body-v1');
+  assert.equal(readDomCalls, 1);
+
+  grandchildFp = 'fp-grandchild-v2';
+  const third = await controller.captureSnapshot(8, { tabId: 8 }, false);
+  assert.equal(third.visibleText, 'body-v2');
+  assert.equal(readDomCalls, 2);
+  assert.notEqual(controller.cachedFingerprint, firstFingerprint);
+  assert.ok(controller.cachedFingerprint.includes('fp-grandchild-v2'));
+});
+
+

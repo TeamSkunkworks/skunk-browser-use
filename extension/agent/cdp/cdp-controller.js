@@ -452,22 +452,45 @@ export class CdpController extends CdpSessionManager {
     const readingFrames = new Set();
     const sessionFrames = new Set();
     const outcomes = new Map();
+    const filterSkipped = [];
+    let pendingIndices = null;
+    let pendingCursor = 0;
     let nextIndex = 0;
     let realSuccessCount = 0;
     let blankSuccessCount = 0;
     let blankEvaluatedCount = 0;
     let stopped = false;
 
+    const nextCandidateIndex = () => {
+      if (pendingIndices) {
+        if (pendingCursor < pendingIndices.length) {
+          const index = pendingIndices[pendingCursor];
+          pendingCursor += 1;
+          return index;
+        }
+        return -1;
+      }
+      if (nextIndex < rawCandidates.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        return index;
+      }
+      return -1;
+    };
+
     const pickNext = () => {
       if (stopped || commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
         stopped = true;
         return null;
       }
-      while (nextIndex < rawCandidates.length) {
-        const index = nextIndex;
-        nextIndex += 1;
+      while (true) {
+        const index = nextCandidateIndex();
+        if (index < 0) return null;
         const cand = rawCandidates[index];
-        if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
+        if (!unknownChildUrl(cand) && !matchesCandidate(cand)) {
+          if (!pendingIndices) filterSkipped.push(index);
+          continue;
+        }
         if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           if (blankEvaluatedCount >= MAX_FRAME_PROBES) continue;
@@ -479,7 +502,6 @@ export class CdpController extends CdpSessionManager {
         }
         return { index, probeOnly: false };
       }
-      return null;
     };
 
     const worker = async () => {
@@ -495,8 +517,10 @@ export class CdpController extends CdpSessionManager {
       }
     };
     const runWorkers = async () => {
+      const remaining = pendingIndices ? pendingIndices.length - pendingCursor : rawCandidates.length - nextIndex;
+      if (remaining <= 0) return;
       const result = await settleBeforeDeadline(Promise.all(Array.from({
-        length: Math.min(concurrency, rawCandidates.length - nextIndex),
+        length: Math.min(concurrency, remaining),
       }, worker)), operationDeadline);
       if (!result.completed) {
         commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
@@ -526,6 +550,23 @@ export class CdpController extends CdpSessionManager {
       }
     }
     if (!stopped && nextIndex < rawCandidates.length) await runWorkers();
+    while (!stopped && filterSkipped.length) {
+      const retry = [];
+      const stillSkipped = [];
+      for (const index of filterSkipped) {
+        const cand = rawCandidates[index];
+        if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
+        if (matchesCandidate(cand)) retry.push(index);
+        else stillSkipped.push(index);
+      }
+      filterSkipped.length = 0;
+      filterSkipped.push(...stillSkipped);
+      if (!retry.length) break;
+      pendingIndices = retry;
+      pendingCursor = 0;
+      await runWorkers();
+      pendingIndices = null;
+    }
 
     const unread = [...treeFailures];
     const capSkipped = [];
