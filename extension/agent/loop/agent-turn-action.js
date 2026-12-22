@@ -1,7 +1,5 @@
 import { RunTimeLimitError, extractDoneAnswer } from './agent-loop-utils.js';
-import { DOCUMENT_CHANGE_LIMIT_REASON, PARTIAL_READ_NOTICE, TURN_STOPPED, failureDetail, requestsMoreReadChunks } from './agent-turn-utils.js';
-import { t } from '../../shared/i18n.js';
-import { agentCliName } from '../../shared/agent-backend.js';
+import { DOCUMENT_CHANGE_LIMIT_REASON, PARTIAL_READ_NOTICE, TURN_STOPPED, discardStaleDocument, failureDetail, guardUnmeteredContinuation, handleQueryError, pauseAndRestoreTurn, requestsMoreReadChunks } from './agent-turn-utils.js';
 import { REPLAY_PATH_VERSION, captureReplayStep, normalizeReplayPath, replayPathContainsInput } from '../replay.js';
 import { CHANGED_REVIEW_SKIP } from './agent-action-guard.js';
 
@@ -9,6 +7,7 @@ const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 
 
 export async function executeTurnAction(loop, state, { snapshot, document, stepBackup }, { guard, replayAction }, query, discardObservation) {
   const { action, actionType, modelReason, rawBridgeResponse, bridgeResponse, unavailable, currentLastResults, stepAttachments, currentUserNote, skip, reportResult } = query;
+  const restoreOptions = { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote };
   const scopeError = loop.actionScopeError(action);
   if (scopeError) {
     skip('scope_blocked');
@@ -45,15 +44,8 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
         loop.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
         let retried;
         if (unavailable && !loop.tokenBudgetReason()) {
-          if (!await loop.confirmUnmeteredContinuation(unavailable)) {
-            if (loop.isStopped) return TURN_STOPPED;
-            return { result: loop.failStepQuery(snapshot, unavailable) };
-          }
-          if (loop.pendingUserNote) {
-            skip('paused');
-            loop.restoreStepState(stepBackup, { lastResults: currentLastResults });
-            return null;
-          }
+          const unmeteredResult = await guardUnmeteredContinuation(loop, snapshot, unavailable, { skip, stepBackup, lastResults: currentLastResults });
+          if (unmeteredResult !== undefined) return unmeteredResult;
         }
         try {
           retried = await loop.retryStructuredDone(snapshot, answer, checked.validation);
@@ -61,32 +53,23 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
           if (e instanceof RunTimeLimitError) throw e;
           if (loop.isStopped) return TURN_STOPPED;
           if (loop.pauseRequested || (e?.aborted && e?.reason === 'paused')) {
-            loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+            loop.restoreStepState(stepBackup, restoreOptions);
             await loop.enterPause();
             return null;
           }
-          if (e?.outcome === 'stopped') {
-            loop.stop(e.message);
-            return TURN_STOPPED;
-          }
-          throw new Error(t('run.queryFailed', { cli: agentCliName(loop.backend), error: e.message }));
+          return handleQueryError(loop, e);
         }
         if (loop.isStopped || retried.stopped) return TURN_STOPPED;
         if (retried.paused) {
-          loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          loop.restoreStepState(stepBackup, restoreOptions);
           const retryUnavailable = await loop.pauseAfterQuery(snapshot, retried.abortedQuery, retried.error);
           if (loop.isStopped) return TURN_STOPPED;
           if (retryUnavailable) return { result: loop.failStepQuery(snapshot, retryUnavailable) };
           return null;
         }
         if (retried.budgetExhausted) return { result: loop.failStepQuery(snapshot, retried.error, true) };
-        if (document && !await loop.observationDocumentMatches(document)) {
-          skip('stale_document');
-          if (await discardObservation()) return { result: loop.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON) };
-          if (loop.isStopped) return TURN_STOPPED;
-          loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-          return null;
-        }
+        const staleRetry = await discardStaleDocument(loop, document, snapshot, { skip, discardObservation, stepBackup, restoreOptions });
+        if (staleRetry !== undefined) return staleRetry;
         goalAchieved = retried.goalAchieved !== false;
         answer = loop.secretVault.redact(retried.answer);
         structured = loop.secretVault.redact(retried.structured);
@@ -192,11 +175,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
     return null;
   }
 
-  if (loop.pauseRequested) {
-    skip('paused');
-    loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-    return null;
-  }
+  if (loop.pauseRequested) return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
 
   const { connectionGeneration } = rawBridgeResponse;
   if (actionType === 'batch') {
@@ -220,11 +199,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
   }
 
   const riskyDecision = await loop.actionGuard.enforceRiskyAction(snapshot, action, targetElement);
-  if (riskyDecision.status === 'paused') {
-    skip('paused');
-    loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-    return null;
-  }
+  if (riskyDecision.status === 'paused') return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
   if (riskyDecision.status === 'needs_confirm') {
     skip('needs_confirm');
     return { result: { success: false, outcome: 'needs_confirm', reason: riskyDecision.reason } };
@@ -237,18 +212,9 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
     skip(riskyDecision.status === 'skip' ? 'user_skipped' : 'blocked');
     return null;
   }
-  if (document && !await loop.observationDocumentMatches(document)) {
-    skip('stale_document');
-    if (await discardObservation()) return { result: loop.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON) };
-    if (loop.isStopped) return TURN_STOPPED;
-    loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-    return null;
-  }
-  if (loop.pauseRequested) {
-    skip('paused');
-    loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-    return null;
-  }
+  const staleAction = await discardStaleDocument(loop, document, snapshot, { skip, discardObservation, stepBackup, restoreOptions });
+  if (staleAction !== undefined) return staleAction;
+  if (loop.pauseRequested) return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
   if (loop.isStopped) {
     skip('stopped');
     return TURN_STOPPED;
@@ -257,11 +223,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
 
   try {
     const outcome = await loop.executeStepAction(action, targetElement, riskyDecision, document, reportResult, connectionGeneration);
-    if (outcome?.paused) {
-      skip('paused');
-      loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-      return null;
-    }
+    if (outcome?.paused) return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
     if (outcome?.approvalStale) {
       loop.actionGuard.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
       return null;

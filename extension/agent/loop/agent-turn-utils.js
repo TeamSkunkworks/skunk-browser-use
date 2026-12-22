@@ -1,3 +1,6 @@
+import { t } from '../../shared/i18n.js';
+import { agentCliName } from '../../shared/agent-backend.js';
+
 export const DOCUMENT_CHANGE_LIMIT_REASON = '관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.';
 
 export const READ_CHUNK_ACTIONS = new Set(['read', 'extract_table']);
@@ -35,3 +38,42 @@ export function failureDetail(outcome) {
 }
 
 export const TURN_STOPPED = Symbol('turn stopped');
+
+export function pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions) {
+  skip('paused');
+  loop.restoreStepState(stepBackup, restoreOptions);
+  return null;
+}
+
+export async function guardUnmeteredContinuation(loop, snapshot, unavailable, { skip, stepBackup, lastResults, skipOnDecline }) {
+  if (!await loop.confirmUnmeteredContinuation(unavailable)) {
+    if (skipOnDecline) skip(skipOnDecline);
+    if (loop.isStopped) return TURN_STOPPED;
+    return { result: loop.failStepQuery(snapshot, unavailable) };
+  }
+  if (loop.pendingUserNote) {
+    return pauseAndRestoreTurn(loop, skip, stepBackup, { lastResults });
+  }
+  return undefined;
+}
+
+export function handleQueryError(loop, error) {
+  if (error?.outcome === 'stopped') {
+    loop.stop(error.message);
+    return TURN_STOPPED;
+  }
+  throw new Error(t('run.queryFailed', { cli: agentCliName(loop.backend), error: error.message }));
+}
+
+export async function discardStaleDocument(loop, document, snapshot, { skip, discardObservation, stepBackup, restoreOptions, beforeDiscard }) {
+  if (!document || await loop.observationDocumentMatches(document)) return undefined;
+  skip('stale_document');
+  if (beforeDiscard) {
+    const preDiscard = await beforeDiscard();
+    if (preDiscard !== undefined) return preDiscard;
+  }
+  if (await discardObservation()) return { result: loop.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON) };
+  if (loop.isStopped) return TURN_STOPPED;
+  loop.restoreStepState(stepBackup, restoreOptions);
+  return null;
+}
