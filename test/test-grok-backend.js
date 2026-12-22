@@ -366,6 +366,38 @@ test('Default Grok accepts version 1.0.104 (c886b8920efa) [stable]', { timeout: 
   assert.equal(launches.length, 2);
 });
 
+test('Default Grok accepts version 1.0.118 (679acdc20aa7) [alpha]', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, {
+    version: 'grok 1.0.118 (679acdc20aa7) [alpha]',
+    availableCommandTools: [],
+    onPrompt({ emit, frame }) {
+      emit(chunk('{"action":"done","message":"ok"}'), grokComplete(frame), {
+        id: frame.id,
+        result: {
+          stopReason: 'end_turn',
+          _meta: {
+            usage: { inputTokens: 120, outputTokens: 12, reasoningTokens: 5, cachedReadTokens: 24, totalTokens: 132 },
+          },
+        },
+      });
+    },
+  });
+  const status = await grokBackend.checkStatus({ cli });
+  assert.deepEqual(status, {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+    defaultModel: 'grok-build',
+  });
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  assert.deepEqual(await transport.request('page text'), {
+    text: '{"action":"done","message":"ok"}',
+    usage: { inputTokens: 120, outputTokens: 12, thinkingTokens: 5, cacheReadTokens: 24, totalTokens: 132 },
+  });
+  assert.equal(launches.length, 2);
+});
+
 test('Default Grok classifies unsupported CLI flags during startup', { timeout: 5000 }, async (t) => {
   const { cli } = await fixture(t, {
     version: 'grok 1.0.104 (c886b8920efa) [stable]',
@@ -458,6 +490,8 @@ test('Grok times out and closes when stdin errors without process exit', { timeo
 
 test('Default Grok never opens ACP for an unverified version or failed version command', { timeout: 5000 }, async (t) => {
   for (const options of [
+    { version: 'grok 1.0.118 (679acdc20aa7) [stable]' },
+    { version: 'grok 1.0.119 (unknown) [alpha]' },
     { version: 'grok 1.0.105 (unknown) [stable]' },
     { version: 'grok 1.0.45 (unknown) [stable]' },
     { version: 'grok 1.0.45-rc.1 (c33bff361a6f)' },
@@ -468,6 +502,7 @@ test('Default Grok never opens ACP for an unverified version or failed version c
     assert.equal(status.reason, 'unsupported');
     assert.match(status.error, /1\.0\.45 \(c33bff361a6f\)/);
     assert.match(status.error, /1\.0\.104 \(c886b8920efa\)/);
+    assert.match(status.error, /1\.0\.118 \(679acdc20aa7\) \[alpha\]/);
     const transport = grokBackend.createTransport({ cli });
     await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
     await transport.close();

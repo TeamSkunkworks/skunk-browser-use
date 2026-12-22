@@ -34,7 +34,7 @@ Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 #### Grok 지원 조건
 
 [Grok Build CLI](https://github.com/xai-org/grok-build#installing-the-released-binary)
-**1.0.45 (`c33bff361a6f`)**와 **1.0.104 (`c886b8920efa`)**만 지원합니다.
+**1.0.45 (`c33bff361a6f`)**, **1.0.104 (`c886b8920efa`)**, **1.0.118 (`679acdc20aa7`, `[alpha]`)**만 지원합니다.
 `grok --version`으로 버전과 빌드가 지원 목록과 일치하는지 확인하세요.
 다른 버전이나 빌드는 더 최신이어도 브리지가 실행하지 않습니다.
 

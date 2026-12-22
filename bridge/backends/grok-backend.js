@@ -11,6 +11,7 @@ const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridg
 const SUPPORTED_VERSIONS = [
   'grok 1.0.45 (c33bff361a6f)',
   'grok 1.0.104 (c886b8920efa)',
+  'grok 1.0.118 (679acdc20aa7) [alpha]',
 ];
 const SUPPORTED_VERSION_SET = new Set(SUPPORTED_VERSIONS);
 const SUPPORTED_VERSION = SUPPORTED_VERSIONS.join(', ');
