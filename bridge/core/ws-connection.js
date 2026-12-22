@@ -66,16 +66,17 @@ const SESSION_ERROR_KEYS = new Map([
 const MAX_ENDED_RUNS = 2000;
 
 function localizeStatusText(status, locale) {
-  const params = status.errorParams ? { ...status.errorParams } : {};
-  if ('summary' in params && !params.summary) {
-    params.summary = tForLocale(locale, 'bridge.status.agy.noOutput');
+  const errorParams = status.errorParams ? { ...status.errorParams } : {};
+  if ('summary' in errorParams && !errorParams.summary) {
+    errorParams.summary = tForLocale(locale, 'bridge.status.agy.noOutput');
   }
-  if ('code' in params && (params.code === '' || params.code == null)) {
-    params.code = tForLocale(locale, 'bridge.status.agy.noExitCode');
+  if ('code' in errorParams && (errorParams.code === '' || errorParams.code == null)) {
+    errorParams.code = tForLocale(locale, 'bridge.status.agy.noExitCode');
   }
+  const detailsParams = status.detailsParams ? { ...status.detailsParams } : {};
   return {
-    error: status.errorKey ? tForLocale(locale, status.errorKey, params) : status.error,
-    details: status.detailsKey ? tForLocale(locale, status.detailsKey) : status.details,
+    error: status.errorKey ? tForLocale(locale, status.errorKey, errorParams) : status.error,
+    details: status.detailsKey ? tForLocale(locale, status.detailsKey, detailsParams) : status.details,
   };
 }
 
@@ -326,6 +327,10 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
                 reason: status.reason,
                 error,
                 details,
+                ...(status.errorKey ? { errorKey: status.errorKey } : {}),
+                ...(status.errorParams ? { errorParams: status.errorParams } : {}),
+                ...(status.detailsKey ? { detailsKey: status.detailsKey } : {}),
+                ...(status.detailsParams ? { detailsParams: status.detailsParams } : {}),
                 availableModels: status.availableModels || [],
                 defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
                 modelEfforts: status.modelEfforts,

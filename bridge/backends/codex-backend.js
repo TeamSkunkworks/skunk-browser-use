@@ -278,13 +278,25 @@ function invalidateStatus() {
 
 async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS_TIMEOUT_MS }) {
   if (!cli) {
-    return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
+    return {
+      installed: false,
+      loggedIn: false,
+      reason: 'notInstalled',
+      error: 'Install Codex CLI or set CODEX_PATH.',
+      errorKey: 'bridge.status.codex.notInstalled',
+    };
   }
   if (force) rejectedApiKeys.delete(cli.path);
   const apiKey = envValue(cli.env ?? {}, 'CODEX_API_KEY')?.trim();
   const rejectedKeyHash = rejectedApiKeys.get(cli.path);
   if (apiKey && rejectedKeyHash && hashApiKey(apiKey) === rejectedKeyHash) {
-    return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
+    return {
+      installed: true,
+      loggedIn: false,
+      reason: 'notLoggedIn',
+      error: 'Codex rejected CODEX_API_KEY. Replace or unset it.',
+      errorKey: 'bridge.status.codex.apiKeyRejected',
+    };
   }
   const deadlineAt = Date.now() + Math.max(0, timeoutMs - CLI_GROUP_STOP_TIMEOUT_MS);
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'codex' }));
@@ -303,6 +315,7 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       const incompatible = {
         installed: true, loggedIn: false, reason: 'incompatible',
         error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
+        errorKey: 'bridge.status.codex.incompatible',
       };
       const help = await runStep(['exec', '--help'], STATUS_HELP_TIMEOUT_MS);
       if (help.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(help.stdout, flag))) {
@@ -315,9 +328,21 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineAt })) };
     }
     if (isCliAuthFailure(status, CODEX_AUTH_FAILURE)) {
-      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
+      return {
+        installed: true,
+        loggedIn: false,
+        reason: 'notLoggedIn',
+        error: 'Run codex login or set CODEX_API_KEY.',
+        errorKey: 'bridge.status.codex.notLoggedIn',
+      };
     }
-    return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
+    return {
+      installed: true,
+      loggedIn: false,
+      reason: 'exited',
+      error: 'Codex login status could not be determined.',
+      errorKey: 'bridge.status.codex.unknownStatus',
+    };
   } catch (err) {
     const missing = err.code === 'ENOENT';
     return {
@@ -325,6 +350,7 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       loggedIn: false,
       reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
       error: missing ? 'Codex CLI could not be launched.' : err.message,
+      ...(missing ? { errorKey: 'bridge.status.codex.launchFailed' } : {}),
     };
   }
 }

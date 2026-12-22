@@ -282,6 +282,58 @@ test('formats the same diagnostics in the selected language without checking CLI
   assert.equal(checkStatus.mock.callCount(), 1);
 });
 
+test('re-translates status errorKey and detailsKey immediately when locale changes after or during checkStatus', async (context) => {
+  context.after(() => setLocale('ko'));
+  setLocale('ko');
+  let resolveStatus;
+  const pendingStatus = new Promise((resolve) => { resolveStatus = resolve; });
+  const checkStatus = context.mock.fn(() => pendingStatus);
+  const diagnosticsPromise = collectDiagnostics({ checkStatus });
+
+  setLocale('en');
+  resolveStatus({
+    backend: 'claude',
+    installed: true,
+    loggedIn: false,
+    reason: 'notLoggedIn',
+    cliPath: '/opt/claude',
+    error: 'claude auth login을 실행하거나 Claude Code 인증 정보를 설정하세요.',
+    errorKey: 'bridge.status.claude.notLoggedIn',
+    details: 'agy 정상 연결됨',
+    detailsKey: 'bridge.status.agy.connected',
+  });
+  const diagnostics = await diagnosticsPromise;
+  const enRows = byKey(diagnostics.rows());
+  assert.match(enRows.agyLogin.guidance, /Run claude auth login/);
+  assert.match(enRows.agyLogin.guidance, /agy connected/);
+  assert.doesNotMatch(enRows.agyLogin.guidance, /[가-힣]/);
+
+  setLocale('ko');
+  const koRows = byKey(diagnostics.rows());
+  assert.match(koRows.agyLogin.guidance, /claude auth login을 실행하거나/);
+  assert.match(koRows.agyLogin.guidance, /agy 정상 연결됨/);
+
+  const agyDiagnostics = await collectDiagnostics({
+    checkStatus: async () => ({
+      backend: 'agy',
+      installed: true,
+      loggedIn: false,
+      reason: 'exited',
+      cliPath: '/opt/agy',
+      error: 'agy CLI가 비정상 종료했습니다 (종료 코드 없음): 출력이 없습니다',
+      errorKey: 'bridge.status.agy.exited',
+      errorParams: { code: null, summary: '' },
+    }),
+  });
+  const agyKo = byKey(agyDiagnostics.rows());
+  assert.match(agyKo.agyLogin.guidance, /종료 코드 없음.*출력이 없습니다/);
+  setLocale('en');
+  const agyEn = byKey(agyDiagnostics.rows());
+  assert.match(agyEn.agyLogin.guidance, /exit code none.*no output/);
+  assert.doesNotMatch(agyEn.agyLogin.guidance, /[가-힣]/);
+  assert.equal(checkStatus.mock.callCount(), 1);
+});
+
 test('uses the selected CLI path, sign-in details, and default model when no models are listed', async () => {
   const status = {
     backend: 'codex',

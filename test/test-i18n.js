@@ -6,6 +6,8 @@ import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resetAgyStatusCache } from '../bridge/backends/agy-client.js';
 import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
+import { claudeBackend } from '../bridge/backends/claude-backend.js';
+import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { grokBackend } from '../bridge/backends/grok-backend.js';
 import { messages as panelMessages } from '../extension/locales/panel.js';
 import { effectiveTheme, normalizeThemePreference } from '../extension/ui/ui-theme.js';
@@ -503,6 +505,8 @@ test('ws-connection translates cached check_status errors and details per reques
   assert.equal(enTimeout.reason, 'timeout');
   assert.equal(enTimeout.error, tForLocale('en', 'bridge.status.agy.timeout'));
   assert.equal(enTimeout.details, tForLocale('en', 'bridge.status.agy.connected'));
+  assert.equal(enTimeout.errorKey, 'bridge.status.agy.timeout');
+  assert.equal(enTimeout.detailsKey, 'bridge.status.agy.connected');
   assert.doesNotMatch(enTimeout.error, /[가-힣]/);
   assert.doesNotMatch(enTimeout.details, /[가-힣]/);
 
@@ -660,6 +664,75 @@ test('ws-connection preserves original error message when budgetExhausted is add
   assert.equal(koBudgetOnly.success, false);
   assert.equal(koBudgetOnly.budgetExhausted, true);
   assert.equal(koBudgetOnly.error, tForLocale('ko', 'bridge.session.budgetExhausted'));
+
+  ws.emit('close');
+});
+
+test('ws-connection localizes claude, codex, and grok check_status errors and preserves i18n keys', async (t) => {
+  t.after(() => {
+    invalidateAgentStatus('claude');
+    invalidateAgentStatus('codex');
+    invalidateAgentStatus('grok');
+  });
+
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: () => {},
+    bridgeIdentityFields: () => ({}),
+  });
+  const ws = new MockSocket();
+  handleConnection(ws);
+
+  const originalClaudeCheck = claudeBackend.checkStatus;
+  const originalCodexCheck = codexBackend.checkStatus;
+  const cases = [
+    {
+      backend: 'claude',
+      mock: () => t.mock.method(claudeBackend, 'checkStatus', async () => originalClaudeCheck({
+        cli: { path: '/fake/claude', env: {} },
+        run: async () => ({ code: 1, stdout: '{"loggedIn":false}', stderr: '' }),
+      })),
+      errorKey: 'bridge.status.claude.notLoggedIn',
+    },
+    {
+      backend: 'codex',
+      mock: () => t.mock.method(codexBackend, 'checkStatus', async () => originalCodexCheck({
+        cli: { path: '/fake/codex', env: {} },
+        run: async () => ({ code: 1, stdout: '', stderr: 'Incorrect API key provided' }),
+      })),
+      errorKey: 'bridge.status.codex.notLoggedIn',
+    },
+    {
+      backend: 'grok',
+      mock: () => t.mock.method(grokBackend, 'checkStatus', async () => ({
+        installed: true,
+        loggedIn: false,
+        reason: 'unsupported',
+        error: 'The bridge requires grok 1.0.45 (c33bff361a6f)...',
+        errorKey: 'bridge.status.grok.unsupported',
+        errorParams: { version: 'grok 1.0.45 (c33bff361a6f)' },
+      })),
+      errorKey: 'bridge.status.grok.unsupported',
+      errorParams: { version: 'grok 1.0.45 (c33bff361a6f)' },
+    },
+  ];
+
+  for (const item of cases) {
+    invalidateAgentStatus(item.backend);
+    item.mock();
+
+    ws.emitMessage({ type: 'check_status', id: `${item.backend}-ko`, backend: item.backend, locale: 'ko' });
+    const koResult = await ws.waitFor((m) => m.type === 'status_result' && m.id === `${item.backend}-ko`);
+    assert.equal(koResult.errorKey, item.errorKey);
+    assert.deepEqual(koResult.errorParams, item.errorParams);
+    assert.equal(koResult.error, tForLocale('ko', item.errorKey, item.errorParams));
+
+    ws.emitMessage({ type: 'check_status', id: `${item.backend}-en`, backend: item.backend, locale: 'en' });
+    const enResult = await ws.waitFor((m) => m.type === 'status_result' && m.id === `${item.backend}-en`);
+    assert.equal(enResult.errorKey, item.errorKey);
+    assert.deepEqual(enResult.errorParams, item.errorParams);
+    assert.equal(enResult.error, tForLocale('en', item.errorKey, item.errorParams));
+  }
 
   ws.emit('close');
 });
