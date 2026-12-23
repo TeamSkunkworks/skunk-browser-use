@@ -464,11 +464,11 @@ export class CdpSessionManager {
     return formatDownloadDetail(this.downloads);
   }
 
-  async #attachTarget(target, assertActive, options) {
+  async #attachTarget(target, options) {
     let abandoned = false;
     try {
       await this.invokeDebugger(async () => {
-        assertActive?.();
+        targetGuards.get(target)?.();
         await chrome.debugger.attach(target, '1.3');
         if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       }, 'attach', options);
@@ -493,7 +493,7 @@ export class CdpSessionManager {
     assertActive?.();
     const target = guardedTarget({ tabId }, assertActive);
     try {
-      await this.#attachTarget(target, assertActive);
+      await this.#attachTarget(target);
     } catch (err) {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
@@ -971,7 +971,7 @@ export class CdpSessionManager {
     const target = guardedTarget({ tabId: popupTabId }, assertActive);
     let attachedByUs = false;
     try {
-      await this.#attachTarget(target, assertActive);
+      await this.#attachTarget(target);
       attachedByUs = true;
     } catch (err) {
       const msg = String(err?.message || err);
@@ -1091,7 +1091,7 @@ export class CdpSessionManager {
     assertDebuggerAvailable();
     const assertActive = this.runAssertActive;
     const target = guardedTarget({ tabId }, assertActive);
-    await this.#attachTarget(target, assertActive, options);
+    await this.#attachTarget(target, options);
     try {
       assertActive?.();
       return await (options.observeFrames ? this.observeTemporaryFrames(target, () => fn(target)) : fn(target));

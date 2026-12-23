@@ -2208,8 +2208,9 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
     globalThis.chrome = {
       runtime: {},
       debugger: {
-        attach: () => new Promise((resolve) => { resolveAttach = resolve; }),
+        attach: ({ tabId }) => (tabId === 11 ? new Promise((resolve) => { resolveAttach = resolve; }) : Promise.resolve()),
         detach: async (target) => { detached.push(target.tabId); },
+        sendCommand: (_target, _method, _params, callback) => { callback({}); },
       },
     };
     const controller = new CdpController();
@@ -2221,12 +2222,18 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
       assert.equal(err.isDeadlineExceeded, false);
       return true;
     });
+    assert.equal(controller.session, null);
     assert.deepEqual(detached, []);
+
+    await controller.beginSession(10);
+    const activeSession = controller.session;
+    assert.equal(activeSession?.tabId, 10);
 
     resolveAttach();
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(detached, [11]);
-    assert.equal(controller.session, null);
+    assert.equal(controller.session, activeSession);
+    await controller.endSession();
   });
 
   await t.test('withDebugger detaches after attach abort', async () => {
