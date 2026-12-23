@@ -565,7 +565,7 @@ export class AgentActionGuard {
     const fallbackUrl = tab.pendingUrl || tab.url;
     const hasRef = action?.ref !== undefined && action?.ref !== null && action.ref !== '';
     let target = null;
-    if (type === 'click_at' || (!hasRef && MCP_POINT_ACTIONS.has(type))) {
+    if (MCP_POINT_ACTIONS.has(type) && (type === 'click_at' || !hasRef)) {
       if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
       target = await this.inspectPointTarget(action.x, action.y);
       if (!target) return 'mcp_host_not_allowed';
