@@ -724,18 +724,28 @@ export class AgentLoop {
       : t('agent.budgetReached', { max: this.maxTokens, summary: this.formatProgressSummary() });
   }
 
-  stopForTokenBudget(snapshot, reason) {
+  stopForLimit({ url = '', action, status, reason, outcome }) {
     this.onStepLog({
       step: this.currentStep,
-      url: snapshot.url,
-      action: 'budget',
+      url,
+      action,
       reason,
       badge: 'blocked',
-      status: t('step.status.tokens'),
+      status,
     });
     this.onStatusChange({ status: 'error', text: reason });
-    this.stop(reason, LIMIT_OUTCOME.BUDGET);
-    return { success: false, outcome: LIMIT_OUTCOME.BUDGET, reason };
+    this.stop(reason, outcome);
+    return { success: false, outcome, reason };
+  }
+
+  stopForTokenBudget(snapshot, reason) {
+    return this.stopForLimit({
+      url: snapshot.url,
+      action: 'budget',
+      status: t('step.status.tokens'),
+      reason,
+      outcome: LIMIT_OUTCOME.BUDGET,
+    });
   }
 
   runTimeRemaining() {
@@ -1393,16 +1403,13 @@ export class AgentLoop {
       ? t('agent.readChunksReachedScheduled', { count: this.consecutiveReadChunks })
       : t('agent.readChunksReached', { count: this.consecutiveReadChunks, summary: this.formatProgressSummary() });
     const reason = this.lastReadChunkPartial ? `${limitReason}\n\n${PARTIAL_READ_NOTICE}` : limitReason;
-    this.onStepLog({
-      step: this.currentStep,
+    this.stopForLimit({
       url: snapshot.url,
       action: 'read_limit',
-      reason,
-      badge: 'blocked',
       status: t('step.status.read'),
+      reason,
+      outcome: LIMIT_OUTCOME.READ_CHUNKS,
     });
-    this.onStatusChange({ status: 'error', text: reason });
-    this.stop(reason, LIMIT_OUTCOME.READ_CHUNKS);
     return { aborted: true, outcome: LIMIT_OUTCOME.READ_CHUNKS, reason };
   }
 
@@ -1410,17 +1417,12 @@ export class AgentLoop {
     const reason = this.isScheduled
       ? t('agent.timeReachedScheduled', { seconds: Math.round(this.maxDurationMs / 1000) })
       : t('agent.timeReached', { summary: this.formatProgressSummary() });
-    this.onStepLog({
-      step: this.currentStep,
-      url: '',
+    return this.stopForLimit({
       action: 'timeout',
-      reason,
-      badge: 'blocked',
       status: t('step.status.time'),
+      reason,
+      outcome: LIMIT_OUTCOME.TIME,
     });
-    this.onStatusChange({ status: 'error', text: reason });
-    this.stop(reason, LIMIT_OUTCOME.TIME);
-    return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
   }
 
   async executeStepAction(action, target, decision, document, reportResult, connectionGeneration, batchIndex) {

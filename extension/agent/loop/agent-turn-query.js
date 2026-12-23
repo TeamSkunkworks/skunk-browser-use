@@ -53,17 +53,15 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
     const reason = loop.isScheduled
       ? `페이지 변화 없는 상태가 ${loop.consecutiveUnchangedSignatures}스텝 연속 지속되어 작업을 중단했습니다.`
       : `페이지 변화 없는 상태가 ${loop.consecutiveUnchangedSignatures}스텝 연속 지속되었습니다.${loop.formatProgressSummary()}`;
-    loop.onStepLog({
-      step: loop.currentStep,
-      url: snapshot.url,
-      action: 'stall',
-      reason,
-      badge: 'blocked',
-      status: '진전 없음',
-    });
-    loop.onStatusChange({ status: 'error', text: reason });
-    loop.stop(reason, LIMIT_OUTCOME.STALL);
-    return { result: { success: false, outcome: LIMIT_OUTCOME.STALL, reason } };
+    return {
+      result: loop.stopForLimit({
+        url: snapshot.url,
+        action: 'stall',
+        status: '진전 없음',
+        reason,
+        outcome: LIMIT_OUTCOME.STALL,
+      }),
+    };
   }
 
   loop.lastElements = snapshot.interactiveElements || [];

@@ -24,17 +24,14 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     const reason = loop.isScheduled
       ? `예약 실행 최대 스텝(${loop.maxSteps})에 도달하여 작업을 중단했습니다.`
       : `최대 스텝(${loop.maxSteps})에 도달했습니다.${loop.formatProgressSummary()}`;
-    loop.onStepLog({
-      step: loop.currentStep,
-      url: '',
-      action: 'timeout',
-      reason,
-      badge: 'blocked',
-      status: '스텝 초과',
-    });
-    loop.onStatusChange({ status: 'error', text: reason });
-    loop.stop(reason, LIMIT_OUTCOME.STEPS);
-    return { result: { success: false, outcome: LIMIT_OUTCOME.STEPS, reason } };
+    return {
+      result: loop.stopForLimit({
+        action: 'timeout',
+        status: '스텝 초과',
+        reason,
+        outcome: LIMIT_OUTCOME.STEPS,
+      }),
+    };
   }
 
   loop.assertRunTimeRemaining();
