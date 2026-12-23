@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { copyWithFeedback } from '../extension/ui/copy-feedback.js';
-import { setLocale } from '../extension/shared/i18n.js';
+import { copyWithFeedback, createInlineCopyButton } from '../extension/ui/copy-feedback.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
 import { icon } from '../extension/ui/ui-icons.js';
 
 test('복사 결과를 공용 상태 영역에 알리고 버튼 이름과 타이머를 유지한다', async () => {
@@ -144,4 +144,160 @@ test('복사 결과를 공용 상태 영역에 알리고 버튼 이름과 타이
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
     else delete navigator.clipboard;
   }
+});
+
+function mockInlineButtonDoc() {
+  const announcements = [];
+  const status = {
+    textContent: '',
+    replaceChildren(text) {
+      this.textContent = text;
+      announcements.push(text);
+    },
+  };
+  const doc = {
+    getElementById: (id) => (id === 'copyStatus' ? status : null),
+    createElement(tag) {
+      const attributes = {};
+      return {
+        tagName: tag.toUpperCase(),
+        type: '',
+        className: '',
+        textContent: '',
+        ownerDocument: doc,
+        onclick: null,
+        attributes,
+        setAttribute(name, value) {
+          attributes[name] = String(value);
+        },
+        getAttribute(name) {
+          return attributes[name] ?? null;
+        },
+      };
+    },
+  };
+  return { doc, status, announcements };
+}
+
+function stubNavigator(context, value) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  context.after(() => {
+    setLocale('ko');
+    if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
+    else delete globalThis.navigator;
+  });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value });
+}
+
+test('createInlineCopyButton updates text, aria-label, live status, and re-evaluates labels on locale change', async (context) => {
+  setLocale('ko');
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const copied = [];
+  stubNavigator(context, {
+    clipboard: {
+      writeText: async (text) => { copied.push(text); },
+    },
+  });
+  const { doc, status, announcements } = mockInlineButtonDoc();
+
+  const defaultButton = createInlineCopyButton('npm start', { doc });
+  assert.equal(defaultButton.tagName, 'BUTTON');
+  assert.equal(defaultButton.type, 'button');
+  assert.equal(defaultButton.className, 'btn btn-secondary btn-sm inline-copy-btn');
+  assert.equal(defaultButton.textContent, t('diag.copy'));
+  assert.equal(defaultButton.getAttribute('aria-label'), t('diag.copyValueAria', { value: 'npm start' }));
+
+  await defaultButton.onclick();
+  assert.deepEqual(copied, ['npm start']);
+  assert.equal(defaultButton.textContent, t('diag.copied'));
+  assert.equal(defaultButton.getAttribute('aria-label'), t('diag.copied'));
+  assert.equal(status.textContent, t('copyFeedback.done'));
+  context.mock.timers.tick(1499);
+  assert.equal(defaultButton.textContent, t('diag.copied'));
+  setLocale('en');
+  context.mock.timers.tick(1);
+  assert.equal(defaultButton.textContent, t('diag.copy'));
+  assert.equal(defaultButton.getAttribute('aria-label'), t('diag.copyValueAria', { value: 'npm start' }));
+
+  setLocale('ko');
+  const dynamicButton = createInlineCopyButton('bridge/secret.token', {
+    label: () => t('diag.copyValue', { value: 'bridge/secret.token' }),
+    doc,
+  });
+  assert.equal(dynamicButton.textContent, t('diag.copyValue', { value: 'bridge/secret.token' }));
+  await dynamicButton.onclick();
+  assert.deepEqual(copied, ['npm start', 'bridge/secret.token']);
+  assert.equal(dynamicButton.textContent, t('diag.copied'));
+  assert.equal(dynamicButton.getAttribute('aria-label'), t('diag.copied'));
+  setLocale('en');
+  context.mock.timers.tick(1500);
+  assert.equal(dynamicButton.textContent, t('diag.copyValue', { value: 'bridge/secret.token' }));
+  assert.equal(dynamicButton.getAttribute('aria-label'), t('diag.copyValueAria', { value: 'bridge/secret.token' }));
+  assert.deepEqual(announcements, ['복사 완료', '복사 완료']);
+});
+
+for (const [name, navigatorValue] of [
+  ['clipboard rejection', { clipboard: { writeText: async () => { throw new Error('denied'); } } }],
+  ['unavailable clipboard', {}],
+]) {
+  test(`createInlineCopyButton shows copyFailed, announces failure, and resets after 1500ms on ${name}`, async (context) => {
+    setLocale('ko');
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    stubNavigator(context, navigatorValue);
+    const { doc, status } = mockInlineButtonDoc();
+
+    const button = createInlineCopyButton('npm start', {
+      label: () => t('diag.copyValue', { value: 'npm start' }),
+      doc,
+    });
+    await button.onclick();
+    assert.equal(button.textContent, t('diag.copyFailed'));
+    assert.equal(button.getAttribute('aria-label'), t('diag.copyFailed'));
+    assert.equal(status.textContent, t('copyFeedback.failed'));
+    context.mock.timers.tick(1499);
+    assert.equal(button.textContent, t('diag.copyFailed'));
+    context.mock.timers.tick(1);
+    assert.equal(button.textContent, t('diag.copyValue', { value: 'npm start' }));
+    assert.equal(button.getAttribute('aria-label'), t('diag.copyValueAria', { value: 'npm start' }));
+  });
+}
+
+test('createInlineCopyButton guards against overlapping timers and stale async clipboard results', async (context) => {
+  setLocale('ko');
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  let writeText = async () => {};
+  stubNavigator(context, {
+    clipboard: {
+      writeText: (text) => writeText(text),
+    },
+  });
+  const { doc, status } = mockInlineButtonDoc();
+  const button = createInlineCopyButton('npm start', { doc });
+
+  await button.onclick();
+  assert.equal(button.textContent, t('diag.copied'));
+  context.mock.timers.tick(1000);
+  await button.onclick();
+  context.mock.timers.tick(500);
+  assert.equal(button.textContent, t('diag.copied'));
+  context.mock.timers.tick(999);
+  assert.equal(button.textContent, t('diag.copied'));
+  context.mock.timers.tick(1);
+  assert.equal(button.textContent, t('diag.copy'));
+
+  const pending = [];
+  writeText = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  const firstClick = button.onclick();
+  const secondClick = button.onclick();
+  pending[1].resolve();
+  await secondClick;
+  assert.equal(button.textContent, t('diag.copied'));
+  assert.equal(status.textContent, t('copyFeedback.done'));
+  pending[0].reject(new Error('stale failure'));
+  await firstClick;
+  assert.equal(button.textContent, t('diag.copied'));
+  assert.equal(button.getAttribute('aria-label'), t('diag.copied'));
+  assert.equal(status.textContent, t('copyFeedback.done'));
+  context.mock.timers.tick(1500);
+  assert.equal(button.textContent, t('diag.copy'));
 });

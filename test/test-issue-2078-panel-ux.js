@@ -7,7 +7,7 @@ import { isUploadPathAllowed } from '../extension/agent/cdp/cdp-upload-utils.js'
 import { upload } from '../extension/agent/cdp/cdp-upload.js';
 import { parseSettingsFile, SETTINGS_FILE_FORMAT, SETTINGS_FILE_VERSION } from '../extension/settings/settings-transfer.js';
 import { renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
-import { setLocale } from '../extension/shared/i18n.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -188,6 +188,9 @@ test('renderDiagnosticRows adds inline copy buttons for npm start, token path, a
   const actions = detailCell.children.find((node) => node.className === 'diag-copy-actions');
   assert.ok(actions, 'expected copy actions container');
   assert.equal(actions.children.length, 3);
+  assert.equal(actions.children[0].textContent, t('diag.copyValue', { value: 'npm start' }));
+  assert.equal(actions.children[1].textContent, t('diag.copyValue', { value: 'bridge/secret.token' }));
+  assert.equal(actions.children[2].textContent, t('diag.copyValue', { value: extId }));
   assert.match(actions.children[0].attributes['aria-label'], /npm start/);
   assert.match(actions.children[1].attributes['aria-label'], /bridge\/secret\.token/);
   assert.match(actions.children[2].attributes['aria-label'], new RegExp(extId));

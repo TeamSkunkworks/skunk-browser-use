@@ -4,27 +4,75 @@ import { t } from '../shared/i18n.js';
 const feedbackStates = new WeakMap();
 const feedbackTimers = new WeakMap();
 
-export async function copyWithFeedback(button, text, size) {
-  const originalIcon = feedbackStates.get(button)?.originalIcon ?? button.firstElementChild;
-  const state = { originalIcon };
-  feedbackStates.set(button, state);
-  let feedbackIcon = 'check';
+async function writeClipboardText(text) {
+  if (!navigator.clipboard?.writeText) return false;
   try {
     await navigator.clipboard.writeText(text);
+    return true;
   } catch {
-    feedbackIcon = 'alert';
+    return false;
   }
+}
+
+function announceCopyStatus(doc, ok) {
+  const status = doc?.getElementById?.('copyStatus');
+  status?.replaceChildren(t(ok ? 'copyFeedback.done' : 'copyFeedback.failed'));
+}
+
+async function runCopyFeedback({ button, text, doc, durationMs, initialState, onResult, onReset }) {
+  const state = initialState ? initialState(feedbackStates.get(button)) : {};
+  feedbackStates.set(button, state);
+  const ok = await writeClipboardText(text);
   if (feedbackStates.get(button) !== state) return;
   clearTimeout(feedbackTimers.get(button));
-  button.firstElementChild.outerHTML = icon(feedbackIcon, size);
-  const status = button.ownerDocument.getElementById('copyStatus');
-  status?.replaceChildren(t(feedbackIcon === 'alert' ? 'copyFeedback.failed' : 'copyFeedback.done'));
+  onResult(ok, state);
+  announceCopyStatus(button.ownerDocument || doc, ok);
   const timer = setTimeout(() => {
-    button.firstElementChild.replaceWith(originalIcon);
+    onReset(state);
     feedbackTimers.delete(button);
     if (feedbackStates.get(button) === state) feedbackStates.delete(button);
-  }, 1200);
+  }, durationMs);
   feedbackTimers.set(button, timer);
+}
+
+export async function copyWithFeedback(button, text, size) {
+  return runCopyFeedback({
+    button,
+    text,
+    durationMs: 1200,
+    initialState: (prev) => ({ originalIcon: prev?.originalIcon ?? button.firstElementChild }),
+    onResult: (ok) => {
+      button.firstElementChild.outerHTML = icon(ok ? 'check' : 'alert', size);
+    },
+    onReset: (state) => {
+      button.firstElementChild.replaceWith(state.originalIcon);
+    },
+  });
+}
+
+export function createInlineCopyButton(value, { label = () => t('diag.copy'), doc = document } = {}) {
+  const resolveLabel = typeof label === 'function' ? label : () => label;
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-secondary btn-sm inline-copy-btn';
+  button.textContent = resolveLabel();
+  button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
+  button.onclick = () => runCopyFeedback({
+    button,
+    text: value,
+    doc,
+    durationMs: 1500,
+    onResult: (ok) => {
+      const feedback = t(ok ? 'diag.copied' : 'diag.copyFailed');
+      button.textContent = feedback;
+      button.setAttribute('aria-label', feedback);
+    },
+    onReset: () => {
+      button.textContent = resolveLabel();
+      button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
+    },
+  });
+  return button;
 }
 
 export function bindCodeCopyButtons(root) {

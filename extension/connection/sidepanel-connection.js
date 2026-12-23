@@ -1,10 +1,11 @@
 import { readBridgeTokenFile } from './bridge-token-file.js';
-import { createInlineCopyButton, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
+import { renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { modelScreenAllowed } from '../agent/media/screen-capture.js';
 import { positiveTokenBudget } from '../schedule/scheduler.js';
 import { agentCliName, agentCliPathEnv, normalizeAgentBackend } from '../shared/agent-backend.js';
 import { t } from '../shared/i18n.js';
+import { createInlineCopyButton } from '../ui/copy-feedback.js';
 import { icon } from '../ui/ui-icons.js';
 
 const AGY_BADGE_KEYS = [
