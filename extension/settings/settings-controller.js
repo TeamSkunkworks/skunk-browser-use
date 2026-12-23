@@ -7,7 +7,6 @@ import { HISTORY_SETTING_KEYS, normalizeHistorySettings } from '../history/run-h
 import { bindHistoryLimitInput } from '../history/history-limit-settings.js';
 import { renderHistorySummary } from '../history/history-summary.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from '../ui/drawer-focus.js';
-import { slashQuery } from '../ui/slash-query.js';
 import { clockToMinutes, isValidBridgePort, schedRunsGoal } from '../schedule/schedule-form-utils.js';
 import { icon } from '../ui/ui-icons.js';
 import { EFFORT_LEVELS, baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from '../shared/model-options.js';
@@ -984,55 +983,6 @@ export function createSettingsController({ state, dom, services, api }) {
     }
   }
 
-  function setupPromptListeners() {
-    dom.promptInput.addEventListener('input', api.handlePromptInput);
-    dom.promptInput.addEventListener('keydown', api.handlePromptKeydown);
-    dom.promptInput.addEventListener('blur', () => {
-      if (state.slashCurrentQuery) api.hideSlashPopup();
-    });
-    const handleSelectionChange = () => {
-      if (state.slashCurrentQuery && document.activeElement === dom.promptInput
-        && state.slashCurrentQuery !== slashQuery(dom.promptInput.value, dom.promptInput.selectionStart)) {
-        api.hideSlashPopup();
-      }
-    };
-    dom.promptInput.addEventListener('selectionchange', handleSelectionChange);
-    document.addEventListener('selectionchange', handleSelectionChange);
-    dom.promptInput.addEventListener('paste', api.handlePromptPaste);
-    dom.promptInput.addEventListener('focus', () => {
-      if (state.slashFillOpen) api.hideSlashPopup();
-      if (dom.promptInput.value.trim().length > 0) api.maybePrepareSession();
-    });
-
-    if (dom.btnPause) dom.btnPause.onclick = api.pauseCurrentExecution;
-    if (dom.btnResume) dom.btnResume.onclick = api.resumeCurrentExecution;
-    dom.btnSend.onclick = () => api.handleUserSubmit();
-    dom.btnSteer.onclick = () => api.steerCurrentExecution();
-    dom.btnStop.onclick = api.stopCurrentExecution;
-    dom.btnNewChat.onclick = api.startNewChat;
-    dom.btnOpenHistory.onclick = (event) => services.historyView.open({ trigger: event.currentTarget });
-    dom.btnBannerRetry.onclick = api.retryConnection;
-    dom.btnBannerSettings.onclick = (event) => openSettingsDrawer({ trigger: event.currentTarget });
-
-    if (dom.composerModelSelect) dom.composerModelSelect.onchange = handleModelChange;
-    if (dom.composerEffortSelect) dom.composerEffortSelect.onchange = handleEffortChange;
-    if (dom.composerScopeSelect) dom.composerScopeSelect.onchange = handleScopeChange;
-
-    document.querySelectorAll('.suggestion').forEach((chip) => {
-      chip.onclick = () => {
-        const prompt = chip.getAttribute('data-prompt')?.trim();
-        if (prompt && api.submitBusy()) api.enqueueSubmit({ prompt, images: [] });
-        else if (prompt) api.handleUserSubmit(prompt);
-      };
-    });
-
-    document.addEventListener('click', (e) => {
-      if (!dom.slashPopup.contains(e.target) && e.target !== dom.promptInput) {
-        api.hideSlashPopup();
-      }
-    });
-  }
-
   function setDrawerPortError(invalid) {
     dom.drawerPortInput.setAttribute('aria-invalid', String(invalid));
     dom.drawerPortError.classList.toggle('hidden', !invalid);
@@ -1283,7 +1233,6 @@ export function createSettingsController({ state, dom, services, api }) {
     setModelValue,
     setRadioValue,
     setUiLocalePreference,
-    setupPromptListeners,
     setupSettingsDrawerListeners,
     showFormError,
     showSettingsTransferMessage,
