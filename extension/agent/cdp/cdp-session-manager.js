@@ -247,6 +247,32 @@ export function childTarget(target, sessionId) {
   return guardedTarget({ tabId: target.tabId, sessionId }, targetGuards.get(target));
 }
 
+function assertDebuggerAvailable() {
+  if (typeof chrome === 'undefined' || !chrome.debugger) {
+    throw new Error('chrome.debugger API not available');
+  }
+}
+
+function createDeadlineGuard(label, timeoutMs, { deadline, signal } = {}) {
+  const remaining = deadline === undefined ? Infinity : deadline - Date.now();
+  const timeoutError = () => Object.assign(new Error(`CDP 응답 시간 초과: ${label}`), {
+    isCommandTimeout: true,
+    isDeadlineExceeded: remaining <= timeoutMs,
+  });
+  const abortError = () => Object.assign(new Error('CDP command aborted'), { isAborted: true });
+  const initialError = signal?.aborted ? abortError() : remaining <= 0 ? timeoutError() : null;
+  const arm = (onReject) => {
+    const onAbort = () => onReject(abortError());
+    const timer = setTimeout(() => onReject(timeoutError()), Math.min(timeoutMs, remaining));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    return () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+  };
+  return { initialError, arm };
+}
+
 export class CdpSessionManager {
   #redactVaultText = (text) => this.secretVault.redact(text);
 
@@ -438,10 +464,22 @@ export class CdpSessionManager {
     return formatDownloadDetail(this.downloads);
   }
 
-  async beginSession(tabId, { dialogScopeError, assertActive } = {}) {
-    if (typeof chrome === 'undefined' || !chrome.debugger) {
-      throw new Error('chrome.debugger API not available');
+  async #attachTarget(target, assertActive, options) {
+    let abandoned = false;
+    try {
+      await this.invokeDebugger(async () => {
+        assertActive?.();
+        await chrome.debugger.attach(target, '1.3');
+        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      }, 'attach', options);
+    } catch (err) {
+      abandoned = true;
+      throw err;
     }
+  }
+
+  async beginSession(tabId, { dialogScopeError, assertActive } = {}) {
+    assertDebuggerAvailable();
     const token = (this.sessionEpoch = (this.sessionEpoch || 0) + 1);
     if (this.session?.tabId === tabId) {
       this.session.token = token;
@@ -454,15 +492,9 @@ export class CdpSessionManager {
     if (this.sessionDetach) await this.sessionDetach;
     assertActive?.();
     const target = guardedTarget({ tabId }, assertActive);
-    let abandoned = false;
     try {
-      await this.invokeDebugger(async () => {
-        assertActive?.();
-        await chrome.debugger.attach(target, '1.3');
-        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
-      }, 'attach');
+      await this.#attachTarget(target, assertActive);
     } catch (err) {
-      abandoned = true;
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
       throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
@@ -937,20 +969,11 @@ export class CdpSessionManager {
     if (this.popupTabs.has(popupTabId)) return;
     this.popupTabs.add(popupTabId);
     const target = guardedTarget({ tabId: popupTabId }, assertActive);
-    let abandoned = false;
     let attachedByUs = false;
     try {
-      await this.invokeDebugger(async () => {
-        assertActive?.();
-        await chrome.debugger.attach(target, '1.3');
-        if (abandoned) {
-          await ignoreErrorAsync(() => chrome.debugger.detach(target));
-          return;
-        }
-        attachedByUs = true;
-      }, 'attach');
+      await this.#attachTarget(target, assertActive);
+      attachedByUs = true;
     } catch (err) {
-      abandoned = true;
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) {
         this.popupTabs.delete(popupTabId);
@@ -1065,22 +1088,10 @@ export class CdpSessionManager {
   }
 
   async withDebugger(tabId, fn, options = {}) {
-    if (typeof chrome === 'undefined' || !chrome.debugger) {
-      throw new Error('chrome.debugger API not available');
-    }
+    assertDebuggerAvailable();
     const assertActive = this.runAssertActive;
     const target = guardedTarget({ tabId }, assertActive);
-    let abandoned = false;
-    try {
-      await this.invokeDebugger(async () => {
-        assertActive?.();
-        await chrome.debugger.attach(target, '1.3');
-        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
-      }, 'attach', options);
-    } catch (err) {
-      abandoned = true;
-      throw err;
-    }
+    await this.#attachTarget(target, assertActive, options);
     try {
       assertActive?.();
       return await (options.observeFrames ? this.observeTemporaryFrames(target, () => fn(target)) : fn(target));
@@ -1138,26 +1149,19 @@ export class CdpSessionManager {
     return this.temporaryFrameSessions.get(target)?.children ?? this.childSessions;
   }
 
-  invokeDebugger(work, label, { deadline, signal } = {}) {
+  invokeDebugger(work, label, options = {}) {
     return new Promise((resolve, reject) => {
-      const remaining = deadline === undefined ? Infinity : deadline - Date.now();
-      const timeoutError = () => Object.assign(new Error(`CDP 응답 시간 초과: ${label}`), {
-        isCommandTimeout: true,
-        isDeadlineExceeded: remaining <= this.commandTimeoutMs,
-      });
-      const abortError = () => Object.assign(new Error('CDP command aborted'), { isAborted: true });
-      if (signal?.aborted || remaining <= 0) {
-        reject(signal?.aborted ? abortError() : timeoutError());
+      const guard = createDeadlineGuard(label, this.commandTimeoutMs, options);
+      if (guard.initialError) {
+        reject(guard.initialError);
         return;
       }
+      let disarm = () => {};
       const finish = (settle, value) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
+        disarm();
         settle(value);
       };
-      const onAbort = () => finish(reject, abortError());
-      const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(this.commandTimeoutMs, remaining));
-      signal?.addEventListener('abort', onAbort, { once: true });
+      disarm = guard.arm((err) => finish(reject, err));
       Promise.resolve().then(work).then(
         (value) => finish(resolve, value),
         (err) => finish(reject, err),
@@ -1227,19 +1231,13 @@ export class CdpSessionManager {
     return this.#dispatchCommand(target, method, params, timeoutMs, options);
   }
 
-  #dispatchCommand(target, method, params, timeoutMs, { deadline, signal, allowDuringDialog } = {}) {
+  #dispatchCommand(target, method, params, timeoutMs, options = {}) {
+    const { allowDuringDialog } = options;
     return new Promise((resolve, reject) => {
       if (method !== 'IO.close') targetGuards.get(target)?.();
-      const remaining = deadline === undefined ? Infinity : deadline - Date.now();
-      const timeoutError = () => {
-        const error = new Error(`CDP 응답 시간 초과: ${method}`);
-        error.isCommandTimeout = true;
-        error.isDeadlineExceeded = remaining <= timeoutMs;
-        return error;
-      };
-      const abortError = () => Object.assign(new Error('CDP command aborted'), { isAborted: true });
-      if (signal?.aborted || remaining <= 0) {
-        reject(signal?.aborted ? abortError() : timeoutError());
+      const guard = createDeadlineGuard(method, timeoutMs, options);
+      if (guard.initialError) {
+        reject(guard.initialError);
         return;
       }
       const sameSessionTab = Boolean(this.session && target?.tabId === this.session.tabId);
@@ -1255,19 +1253,17 @@ export class CdpSessionManager {
       let settled = false;
       let onDialog = null;
       let crashWaiter = null;
-      const onAbort = () => finish(reject, abortError());
-      const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(timeoutMs, remaining));
+      let disarm = () => {};
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        disarm();
         if (onDialog) this._dialogWaiters.delete(onDialog);
         if (crashWaiter) this._crashWaiters.delete(crashWaiter);
-        signal?.removeEventListener('abort', onAbort);
         if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
-      signal?.addEventListener('abort', onAbort, { once: true });
+      disarm = guard.arm((err) => finish(reject, err));
       if (sameSessionTab) {
         crashWaiter = {
           sessionId: target?.sessionId || '',

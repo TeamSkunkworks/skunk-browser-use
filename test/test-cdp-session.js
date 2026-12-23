@@ -2174,3 +2174,264 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
   assert.equal(peakAxCalls, MAX_FRAME_CONCURRENCY);
   assert.ok(controller.cachedFingerprint);
 });
+
+test('beginSession and withDebugger reject when chrome.debugger API is unavailable', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  globalThis.chrome = {};
+
+  const controller = new CdpController();
+  const existingSession = { tabId: 7, target: { tabId: 7 }, token: 3 };
+  controller.session = existingSession;
+  controller.sessionEpoch = 3;
+
+  await assert.rejects(controller.beginSession(8), (err) => {
+    assert.equal(err.message, 'chrome.debugger API not available');
+    return true;
+  });
+  assert.equal(controller.sessionEpoch, 3);
+  assert.equal(controller.session, existingSession);
+
+  await assert.rejects(controller.withDebugger(8, async () => 'unreachable'), (err) => {
+    assert.equal(err.message, 'chrome.debugger API not available');
+    return true;
+  });
+});
+
+test('abandoned attach detaches the target once a late attach resolves in beginSession, withDebugger, and attachPopupTab', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+
+  await t.test('beginSession detaches after attach timeout', async () => {
+    let resolveAttach;
+    const detached = [];
+    globalThis.chrome = {
+      runtime: {},
+      debugger: {
+        attach: () => new Promise((resolve) => { resolveAttach = resolve; }),
+        detach: async (target) => { detached.push(target.tabId); },
+      },
+    };
+    const controller = new CdpController();
+    controller.commandTimeoutMs = 15;
+
+    await assert.rejects(controller.beginSession(11), (err) => {
+      assert.equal(err.message, 'CDP 응답 시간 초과: attach');
+      assert.equal(err.isCommandTimeout, true);
+      assert.equal(err.isDeadlineExceeded, false);
+      return true;
+    });
+    assert.deepEqual(detached, []);
+
+    resolveAttach();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(detached, [11]);
+    assert.equal(controller.session, null);
+  });
+
+  await t.test('withDebugger detaches after attach abort', async () => {
+    let resolveAttach;
+    const detached = [];
+    globalThis.chrome = {
+      runtime: {},
+      debugger: {
+        attach: () => new Promise((resolve) => { resolveAttach = resolve; }),
+        detach: async (target) => { detached.push(target.tabId); },
+      },
+    };
+    const controller = new CdpController();
+    const abortController = new AbortController();
+    let workCalled = false;
+
+    const pending = controller.withDebugger(12, async () => {
+      workCalled = true;
+    }, { signal: abortController.signal });
+    await Promise.resolve();
+    abortController.abort();
+
+    await assert.rejects(pending, (err) => {
+      assert.equal(err.message, 'CDP command aborted');
+      assert.equal(err.isAborted, true);
+      return true;
+    });
+    assert.equal(workCalled, false);
+    assert.deepEqual(detached, []);
+
+    resolveAttach();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(detached, [12]);
+  });
+
+  await t.test('attachPopupTab detaches on abandoned attach and preserves attachedByUs on already-attached errors', async () => {
+    let resolvePopupAttach;
+    const detached = [];
+    globalThis.chrome = {
+      runtime: {},
+      debugger: {
+        attach: async ({ tabId }) => {
+          if (tabId === 21) return new Promise((resolve) => { resolvePopupAttach = resolve; });
+          if (tabId === 22) throw new Error('Another debugger is already attached');
+        },
+        detach: async (target) => { detached.push(target.tabId); },
+        sendCommand: ({ tabId }, method, _params, callback) => {
+          if (tabId === 22 && method === 'Page.enable') {
+            globalThis.chrome.runtime.lastError = { message: 'popup enable failed' };
+            callback();
+            delete globalThis.chrome.runtime.lastError;
+            return;
+          }
+          callback({});
+        },
+      },
+    };
+    const controller = new CdpController();
+    await controller.beginSession(20);
+    controller.commandTimeoutMs = 15;
+
+    await controller.attachPopupTab(21, 20, controller.session);
+    assert.equal(controller.popupTabs.has(21), false);
+    resolvePopupAttach();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(detached, [21]);
+
+    detached.length = 0;
+    await controller.attachPopupTab(22, 20, controller.session);
+    assert.equal(controller.popupTabs.has(22), false);
+    assert.deepEqual(detached, []);
+
+    await controller.endSession();
+  });
+});
+
+test('invokeDebugger and sendCommand reject immediately on pre-aborted signals or expired deadlines', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+
+  let sendCommandCalls = 0;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: () => { sendCommandCalls += 1; },
+    },
+  };
+  const controller = new CdpController();
+  const target = { tabId: 30 };
+
+  const aborted = new AbortController();
+  aborted.abort();
+
+  let workCalled = false;
+  await assert.rejects(
+    controller.invokeDebugger(() => { workCalled = true; }, 'attach', {
+      signal: aborted.signal,
+      deadline: Date.now() - 10,
+    }),
+    (err) => {
+      assert.equal(err.message, 'CDP command aborted');
+      assert.equal(err.isAborted, true);
+      return true;
+    },
+  );
+  assert.equal(workCalled, false);
+
+  await assert.rejects(
+    controller.invokeDebugger(() => { workCalled = true; }, 'attach', {
+      deadline: Date.now() - 1,
+    }),
+    (err) => {
+      assert.equal(err.message, 'CDP 응답 시간 초과: attach');
+      assert.equal(err.isCommandTimeout, true);
+      assert.equal(err.isDeadlineExceeded, true);
+      return true;
+    },
+  );
+  assert.equal(workCalled, false);
+
+  await assert.rejects(
+    controller.sendCommand(target, 'Page.navigate', {}, 1000, {
+      signal: aborted.signal,
+      deadline: Date.now() - 10,
+    }),
+    (err) => {
+      assert.equal(err.message, 'CDP command aborted');
+      assert.equal(err.isAborted, true);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    controller.sendCommand(target, 'Page.navigate', {}, 1000, {
+      deadline: Date.now() - 1,
+    }),
+    (err) => {
+      assert.equal(err.message, 'CDP 응답 시간 초과: Page.navigate');
+      assert.equal(err.isCommandTimeout, true);
+      assert.equal(err.isDeadlineExceeded, true);
+      return true;
+    },
+  );
+  assert.equal(sendCommandCalls, 0);
+});
+
+test('late sendCommand callbacks close late PDF streams and ignore post-timeout responses', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+
+  let pdfCallback = null;
+  let evalCallback = null;
+  const closedStreams = [];
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, params, callback) => {
+        if (method === 'Page.printToPDF') {
+          pdfCallback = callback;
+          return;
+        }
+        if (method === 'Runtime.evaluate') {
+          evalCallback = callback;
+          return;
+        }
+        if (method === 'IO.close') {
+          closedStreams.push(params.handle);
+          callback({});
+          return;
+        }
+        callback({});
+      },
+    },
+  };
+
+  const controller = new CdpController();
+  const target = { tabId: 40 };
+
+  await assert.rejects(
+    controller.sendCommand(target, 'Page.printToPDF', { transferMode: 'ReturnAsStream' }, 15),
+    (err) => {
+      assert.equal(err.message, 'CDP 응답 시간 초과: Page.printToPDF');
+      assert.equal(err.isCommandTimeout, true);
+      assert.equal(err.isDeadlineExceeded, false);
+      return true;
+    },
+  );
+
+  pdfCallback({ stream: 'late-pdf-stream' });
+  await Promise.resolve();
+  assert.deepEqual(closedStreams, ['late-pdf-stream']);
+
+  await assert.rejects(
+    controller.sendCommand(target, 'Runtime.evaluate', { expression: '1' }, 15, {
+      deadline: Date.now() + 10,
+    }),
+    (err) => {
+      assert.equal(err.message, 'CDP 응답 시간 초과: Runtime.evaluate');
+      assert.equal(err.isCommandTimeout, true);
+      assert.equal(err.isDeadlineExceeded, true);
+      return true;
+    },
+  );
+
+  evalCallback({ result: { value: 1 } });
+  assert.deepEqual(closedStreams, ['late-pdf-stream']);
+});
+
