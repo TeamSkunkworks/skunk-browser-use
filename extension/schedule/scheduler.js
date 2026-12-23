@@ -113,6 +113,13 @@ function boundedScheduledRunRecords(records) {
   return [...settled.slice(-SCHEDULED_RUNS_LIMIT), ...active];
 }
 
+function cloneSavedShortcuts(savedShortcuts) {
+  return (savedShortcuts || []).map((shortcut) => ({
+    ...shortcut,
+    ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
+  }));
+}
+
 function advanceScheduledCursor(shortcuts, record, timestamp) {
   const shortcut = shortcuts.find((item) => item.id === record.id);
   if (!shortcut?.schedule
@@ -122,6 +129,21 @@ function advanceScheduledCursor(shortcuts, record, timestamp) {
   if (timestamp > lastRun) shortcut.schedule.lastRunTimestamp = timestamp;
   if (shortcut.schedule.type === 'once') shortcut.schedule.enabled = false;
   return true;
+}
+
+function applyScheduledCursorAdvance(savedShortcuts, current, record, cursorTimestamp, changes) {
+  const shortcuts = cloneSavedShortcuts(savedShortcuts);
+  const before = shortcuts.find((entry) => entry.id === record.id)?.schedule;
+  const restore = before && current.status === 'dispatching' && record.status === 'interrupted'
+    ? {
+      lastRunTimestamp: Number.isFinite(before.lastRunTimestamp) ? before.lastRunTimestamp : null,
+      enabled: before.enabled,
+    }
+    : null;
+  if (advanceScheduledCursor(shortcuts, record, cursorTimestamp)) {
+    changes.savedShortcuts = shortcuts;
+    if (restore) record.cursorRestore = restore;
+  }
 }
 
 function getEffectiveDay(year, month, target) {
@@ -771,10 +793,6 @@ export class SchedulerManager {
       const status = transition(current);
       if (!status) return null;
       const record = { ...current, status, updatedAt: Date.now() };
-      const cloneShortcuts = () => (data.savedShortcuts || []).map((shortcut) => ({
-        ...shortcut,
-        ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
-      }));
       const changes = {};
       if (status === 'refused' && current.status === 'interrupted' && current.cursorRestore) {
         const shortcuts = data.savedShortcuts || [];
@@ -795,18 +813,7 @@ export class SchedulerManager {
         delete record.cursorRestore;
       }
       if (Number.isSafeInteger(cursorTimestamp) && cursorTimestamp > 0) {
-        const shortcuts = cloneShortcuts();
-        const before = shortcuts.find((entry) => entry.id === record.id)?.schedule;
-        const restore = before && current.status === 'dispatching' && status === 'interrupted'
-          ? {
-            lastRunTimestamp: Number.isFinite(before.lastRunTimestamp) ? before.lastRunTimestamp : null,
-            enabled: before.enabled,
-          }
-          : null;
-        if (advanceScheduledCursor(shortcuts, record, cursorTimestamp)) {
-          changes.savedShortcuts = shortcuts;
-          if (restore) record.cursorRestore = restore;
-        }
+        applyScheduledCursorAdvance(data.savedShortcuts, current, record, cursorTimestamp, changes);
       }
       records[index] = record;
       changes[SCHEDULED_RUNS_KEY] = boundedScheduledRunRecords(records);
@@ -892,21 +899,7 @@ export class SchedulerManager {
           ...(message ? { error: message } : {}),
         };
         if (current.status === 'dispatching' || current.status === 'accepted') {
-          const shortcuts = (data.savedShortcuts || []).map((shortcut) => ({
-            ...shortcut,
-            ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
-          }));
-          const before = shortcuts.find((entry) => entry.id === record.id)?.schedule;
-          const restore = before && current.status === 'dispatching' && status === 'interrupted'
-            ? {
-              lastRunTimestamp: Number.isFinite(before.lastRunTimestamp) ? before.lastRunTimestamp : null,
-              enabled: before.enabled,
-            }
-            : null;
-          if (advanceScheduledCursor(shortcuts, record, item.occurrenceTimestamp)) {
-            changes.savedShortcuts = shortcuts;
-            if (restore) record.cursorRestore = restore;
-          }
+          applyScheduledCursorAdvance(data.savedShortcuts, current, record, item.occurrenceTimestamp, changes);
         }
         records[index] = record;
       }
@@ -923,10 +916,7 @@ export class SchedulerManager {
     return this.withShortcutLock(async () => {
       const data = await storage.get([SCHEDULED_RUNS_KEY, 'savedShortcuts']);
       const records = scheduledRunRecords(data[SCHEDULED_RUNS_KEY]);
-      const shortcuts = (data.savedShortcuts || []).map((shortcut) => ({
-        ...shortcut,
-        ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
-      }));
+      const shortcuts = cloneSavedShortcuts(data.savedShortcuts);
       const recovered = [];
       const now = Date.now();
       for (let index = 0; index < records.length; index += 1) {
@@ -984,13 +974,19 @@ export class SchedulerManager {
     return true;
   }
 
-  async markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp) {
+  async withActiveWatchRun(shortcutId, watch, occurrenceTimestamp, callback) {
     return this.withShortcutLock(async () => {
       const list = await this.readShortcutsBody();
       const item = list.find((s) => s.id === shortcutId);
       const run = item?.watchRun;
       if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
         watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
+      return callback({ list, item, run });
+    });
+  }
+
+  async markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp) {
+    return this.withActiveWatchRun(shortcutId, watch, occurrenceTimestamp, async ({ list, run }) => {
       if (!run.executionStarted) {
         run.executionStarted = true;
         delete run.started;
@@ -1001,12 +997,7 @@ export class SchedulerManager {
   }
 
   async finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart) {
-    return this.withShortcutLock(async () => {
-      const list = await this.readShortcutsBody();
-      const item = list.find((s) => s.id === shortcutId);
-      const run = item?.watchRun;
-      if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
-        watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
+    return this.withActiveWatchRun(shortcutId, watch, occurrenceTimestamp, async ({ list, item, run }) => {
       if (run.executionStarted && didStart !== false) return true;
       if (run.previousDigest == null) delete item.lastDigest;
       else item.lastDigest = run.previousDigest;
