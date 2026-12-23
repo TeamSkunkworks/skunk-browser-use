@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 import { ancestorClippingHelpersSource, clearAgyRefs, composePageText, getSnapshotScript } from '../extension/agent/snapshot/dom-snapshot.js';
+import * as domSnapshot from '../extension/agent/snapshot/dom-snapshot.js';
 import { interactionScopeSource } from '../extension/agent/snapshot/interaction-scope.js';
 
 function createMockElement(tagName, { id = '', attrs = {}, text = '', rect = null, style = null, form = null, parent = null, doc = null, onRead = null, onWrite = null } = {}) {
@@ -782,4 +783,24 @@ test('inPageSnapshot clearAgyRefs cleans stale refs across closed details iframe
   clearAgyRefs(env.doc, undefined, []);
   assert.equal(mainStale.getAttribute('data-agy-ref'), null);
   assert.equal(mainStale.getAttribute('data-agy-found'), null);
+});
+
+test('dom-snapshot.js export surface excludes removed unused exports', () => {
+  const removedExports = [
+    'PAGE_TEXT_LIMIT',
+    'UNREAD_FRAME_LABEL_LIMIT',
+    'acceptedCustomRole',
+    'composeFrameTexts',
+    'customElementState',
+    'hasLongDigitRun',
+    'isDesignModeEditor',
+    'isValueControl',
+    'maskSelectOptionLabel',
+    'maskSelectValue',
+    'matchesSecretFieldIdentity',
+    'stripPrivateUse',
+  ];
+  for (const name of removedExports) {
+    assert.equal(Object.hasOwn(domSnapshot, name), false, `unexpected dom-snapshot.js export: ${name}`);
+  }
 });

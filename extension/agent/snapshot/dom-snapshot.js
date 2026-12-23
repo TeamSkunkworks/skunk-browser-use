@@ -10,17 +10,16 @@ import {
 import { composePageText, pageTextHelpersSource, zeroAreaClip } from './snapshot-page-text.js';
 
 export {
-  composeFrameTexts, formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameLabelHelpersSource, frameTextBlock, isNonEmptyFrameDoc,
-  MAX_FRAME_PROBES, MAX_FRAME_TEXTS, redactFrameLabel, SRCDOC_FRAME_LABEL, uncheckedBlankFramesNote, UNREAD_FRAME_LABEL_LIMIT, unreadFramesNote,
+  formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameLabelHelpersSource, frameTextBlock, isNonEmptyFrameDoc,
+  MAX_FRAME_PROBES, MAX_FRAME_TEXTS, redactFrameLabel, SRCDOC_FRAME_LABEL, uncheckedBlankFramesNote, unreadFramesNote,
 } from './snapshot-frames.js';
 export {
-  hasLongDigitRun, isDesignModeEditor, isValueControl, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText,
-  maskSensitiveText, matchesSecretFieldIdentity, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity,
-  sensitiveFieldFlags, sensitiveValueFlags, stripPrivateUse,
+  maskSensitivePlainText, maskSensitiveText, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity,
+  sensitiveFieldFlags, sensitiveValueFlags,
 } from './snapshot-masking.js';
 export { composePageText, pageModalHelpersSource } from './snapshot-page-text.js';
 
-export const PAGE_TEXT_LIMIT = 4000;
+const PAGE_TEXT_LIMIT = 4000;
 const LIVE_TEXT_LIMIT = 1000;
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
@@ -75,7 +74,7 @@ export const CUSTOM_INTERACTIVE_ROLES = [
 export const CUSTOM_GRID_ROLES = ['gridcell', 'row', 'columnheader'];
 const CUSTOM_GRID_ATTRIBUTES = ['aria-selected', 'aria-expanded', 'aria-sort'];
 
-export function customElementState(el) {
+function customElementState(el) {
   if (!el || el.namespaceURI !== HTML_NAMESPACE) return '';
   if (typeof el.localName !== 'string' || !el.localName.includes('-')) return '';
   if (typeof el.hasAttribute !== 'function' || el.hasAttribute('role')) return '';
@@ -91,7 +90,7 @@ function isCustomRoleCandidate(el) {
   return customElementState(el) === 'defined';
 }
 
-export function acceptedCustomRole(role, hasAttribute) {
+function acceptedCustomRole(role, hasAttribute) {
   const name = String(role || '').toLowerCase();
   if (!name) return '';
   if (CUSTOM_GRID_ROLES.includes(name)) {
