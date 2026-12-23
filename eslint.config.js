@@ -36,9 +36,14 @@ const bareNodeBuiltins = {
   regex: `^(?:${builtinModules.filter((name) => !name.startsWith('node:')).map((name) => RegExp.escape(name)).join('|')})$`,
   message: 'Node.js built-in imports must use the node: protocol.',
 };
+const IMPORT_META_URL = 'MemberExpression[object.type="MetaProperty"][object.meta.name="import"][object.property.name="meta"][property.name="url"]';
+const fileUrlToPathImportMeta = {
+  selector: `CallExpression:matches([callee.name="fileURLToPath"], [callee.type="MemberExpression"][callee.property.name="fileURLToPath"]):has(> :matches(${IMPORT_META_URL}, NewExpression[callee.name="URL"]:has(> ${IMPORT_META_URL})))`,
+  message: 'Use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url).',
+};
 
 function restrictDynamicImports(...patterns) {
-  return ['error', ...patterns.map(({ regex, message }) => {
+  return ['error', fileUrlToPathImportMeta, ...patterns.map(({ regex, message }) => {
     const match = `/${regex.replaceAll('\\/', '\\x2f').replaceAll('/', '\\x2f')}/`;
     return {
       selector: `ImportExpression:matches([source.value=${match}], [source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${match}])`,
@@ -73,6 +78,7 @@ export default [
     rules: {
       ...js.configs.recommended.rules,
       'no-empty': ['error', { allowEmptyCatch: true }],
+      'no-restricted-syntax': ['error', fileUrlToPathImportMeta],
       'no-control-regex': 'off',
       'no-extra-boolean-cast': 'off',
       'no-regex-spaces': 'off',
@@ -118,7 +124,7 @@ export default [
     rules: {
       'no-restricted-syntax': restrictDynamicImports(extensionBridge, {
         ...extensionNonRelative,
-        regex: String.raw`^(?!\.\.?/|node:(?:crypto|fs|path|url)$)`,
+        regex: String.raw`^(?!\.\.?/|node:(?:crypto|fs|path)$)`,
       }),
     },
   },
