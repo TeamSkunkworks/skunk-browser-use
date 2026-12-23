@@ -135,3 +135,19 @@ export function ensureMockAgy() {
 export function wsAuth(token) {
   return ['agy-bridge', `agy-auth.${Buffer.from(token).toString('base64url')}`];
 }
+
+export async function markShortcutExecutedForTest(scheduler, shortcutId, now = new Date()) {
+  return scheduler.withShortcutLock(async () => {
+    const list = await scheduler.readShortcutsBody(now);
+    const item = list.find((s) => s.id === shortcutId);
+    if (!item || !item.schedule) return;
+
+    item.schedule.lastRunTimestamp = now instanceof Date
+      ? now.getTime()
+      : (typeof now === 'number' ? now : Date.now());
+    if (item.schedule.type === 'once') item.schedule.enabled = false;
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ savedShortcuts: list });
+    }
+  });
+}

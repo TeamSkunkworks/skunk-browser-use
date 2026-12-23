@@ -57,7 +57,7 @@ import { createScheduledDispatcher, createScheduledRunner } from '../extension/s
 import { createStatusVerifier } from '../extension/connection/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/shared/model-options.js';
 import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/backends/agy-client.js';
-import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, markShortcutExecutedForTest, wsAuth } from './test-helpers.js';
 import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -1705,7 +1705,7 @@ async function testSchedulerAndShortcuts() {
   assert.strictEqual(dueDaily.length, 1);
   assert.strictEqual(dueDaily[0].command, '/news');
   // Mark executed
-  await scheduler.markExecuted('sc_news', dailyDate);
+  await markShortcutExecutedForTest(scheduler, 'sc_news', dailyDate);
   const dueAfterExec = await scheduler.checkDueSchedules(dailyDate);
   assert.strictEqual(dueAfterExec.length, 0, 'Should not re-trigger on same day');
 
@@ -1795,7 +1795,7 @@ async function testScheduleEditsWaitForNextOccurrence() {
     const nextAt = new Date(2026, nextMonth, ...next);
     assert.deepStrictEqual(await scheduler.checkDueSchedules(new Date(nextAt.getTime() - 60000)), []);
     assert.deepStrictEqual((await scheduler.checkDueSchedules(nextAt)).map((item) => item.id), ['sc_edit']);
-    await scheduler.markExecuted('sc_edit', nextAt);
+    await markShortcutExecutedForTest(scheduler, 'sc_edit', nextAt);
     assert.deepStrictEqual(await scheduler.checkDueSchedules(nextAt), []);
   }
   globalThis.chrome.storage.local.clear();
@@ -1896,7 +1896,7 @@ async function testMonthlyScheduleRules() {
   const dueAtTime = await scheduler.checkDueSchedules(targetDayAtTime);
   assert.strictEqual(dueAtTime.some((s) => s.id === 'sc_monthly_future'), true);
 
-  await scheduler.markExecuted('sc_monthly_future', targetDayAtTime);
+  await markShortcutExecutedForTest(scheduler, 'sc_monthly_future', targetDayAtTime);
   const dueAfterExec = await scheduler.checkDueSchedules(targetDayAtTime);
   assert.strictEqual(dueAfterExec.some((s) => s.id === 'sc_monthly_future'), false);
 
@@ -1941,7 +1941,7 @@ async function testMonthlyScheduleRules() {
   const dueFeb28 = await scheduler.checkDueSchedules(feb28);
   assert.strictEqual(dueFeb28.some((s) => s.id === 'sc_monthly_31'), true);
 
-  await scheduler.markExecuted('sc_monthly_31', feb28);
+  await markShortcutExecutedForTest(scheduler, 'sc_monthly_31', feb28);
   const dueFeb28After = await scheduler.checkDueSchedules(feb28);
   assert.strictEqual(dueFeb28After.some((s) => s.id === 'sc_monthly_31'), false);
 
@@ -1991,7 +1991,7 @@ async function testInvalidMonthlyScheduleRecovery() {
   await globalThis.chrome.storage.local.set({ savedShortcuts: shortcuts });
 
   assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 9, 30, 0))).map((s) => s.id), ['sc_invalid_monthly']);
-  await scheduler.markExecuted('sc_invalid_monthly', new Date(2026, 10, 1, 9, 30, 0));
+  await markShortcutExecutedForTest(scheduler, 'sc_invalid_monthly', new Date(2026, 10, 1, 9, 30, 0));
   assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 1, 9, 30, 0))).length, 0);
   console.log('OK Invalid monthly dates use day one and legacy NaN run keys no longer block execution.');
 }
@@ -2027,13 +2027,13 @@ async function testScheduleFiresOnceAfterEastToWestTravel() {
       assert.strictEqual(await isDue(new Date(2026, 10, 3, 8, 59, 0)), false, `${label}: not due before 09:00 KST`);
       const seoulRun = new Date(2026, 10, 3, 9, 0, 0);
       assert.strictEqual(await isDue(seoulRun), true, `${label}: due at 09:00 KST`);
-      await scheduler.markExecuted(id, seoulRun);
+      await markShortcutExecutedForTest(scheduler, id, seoulRun);
 
       process.env.TZ = 'America/New_York';
       assert.strictEqual(await isDue(new Date(2026, 10, 3, 8, 59, 0)), false, `${label}: not due before 09:00 EST`);
       const newYorkRun = new Date(2026, 10, 3, 9, 0, 0);
       assert.strictEqual(await isDue(newYorkRun), true, `${label}: 09:00 EST occurrence fires after the Seoul run`);
-      await scheduler.markExecuted(id, newYorkRun);
+      await markShortcutExecutedForTest(scheduler, id, newYorkRun);
       assert.strictEqual(await isDue(newYorkRun), false, `${label}: does not fire twice`);
       const nextRun = new Date(...next);
       assert.strictEqual(await isDue(new Date(nextRun.getTime() - 60000)), false, `${label}: not due before the next occurrence`);
@@ -2064,7 +2064,7 @@ async function testScheduleDoesNotRefireAfterWestToEastTravel() {
     const isDue = async (when) => (await scheduler.checkDueSchedules(when)).some((item) => item.id === 'sc_west');
     const newYorkRun = new Date(2026, 10, 3, 9, 0, 0);
     assert.strictEqual(await isDue(newYorkRun), true);
-    await scheduler.markExecuted('sc_west', newYorkRun);
+    await markShortcutExecutedForTest(scheduler, 'sc_west', newYorkRun);
 
     process.env.TZ = 'Asia/Seoul';
     assert.strictEqual(await isDue(new Date(2026, 10, 3, 23, 0, 0)), false, 'Same instant seen from Seoul must not fire again');
@@ -2098,7 +2098,7 @@ async function testNewScheduleWaitsForNextOccurrence() {
     assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 6, 23, 0, 0)), false);
     assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 8, 59, 0)), false);
     assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 9, 0, 0)), true);
-    await scheduler.markExecuted('sc_after_time', new Date(2026, 9, 7, 9, 0, 0));
+    await markShortcutExecutedForTest(scheduler, 'sc_after_time', new Date(2026, 9, 7, 9, 0, 0));
     assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 9, 0, 0)), false);
     assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 12, 0, 0)), false);
     await scheduler.saveShortcut({
@@ -2159,7 +2159,7 @@ async function testLegacyRunKeyMigratesToTimestamp() {
     assert.strictEqual('lastRunKey' in legacyBoth.schedule, false);
     assert.strictEqual(legacyBoth.schedule.lastRunTimestamp, new Date(2026, 9, 8, 9, 0, 5).getTime());
     assert.deepStrictEqual(await dueIds(new Date(2026, 9, 9, 9, 0, 0)), ['sc_legacy_both', 'sc_legacy_key']);
-    await scheduler.markExecuted('sc_legacy_key', new Date(2026, 9, 9, 9, 0, 0));
+    await markShortcutExecutedForTest(scheduler, 'sc_legacy_key', new Date(2026, 9, 9, 9, 0, 0));
     assert.deepStrictEqual(await dueIds(new Date(2026, 9, 9, 9, 30, 0)), ['sc_legacy_both']);
   } finally {
     restoreTimezone(previousTZ);
@@ -2311,7 +2311,7 @@ async function testShortcutOperationsDoNotNestLocks() {
     const scheduler = new SchedulerManager();
     await scheduler.getShortcuts(new Date(2026, 10, 3, 10, 0, 0));
     assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 4, 9, 0, 0))).map((item) => item.id), ['sc_locked']);
-    await scheduler.markExecuted('sc_locked', new Date(2026, 10, 4, 9, 0, 0));
+    await markShortcutExecutedForTest(scheduler, 'sc_locked', new Date(2026, 10, 4, 9, 0, 0));
     await scheduler.saveShortcut({
       id: 'sc_locked_two',
       command: '/locked_two',
@@ -2591,7 +2591,7 @@ async function testWeeklyScheduleRules() {
   const dueFridayAt = await scheduler.checkDueSchedules(fridayAtTime);
   assert.strictEqual(dueFridayAt.some((s) => s.id === 'sc_weekly_future'), true);
 
-  await scheduler.markExecuted('sc_weekly_future', fridayAtTime);
+  await markShortcutExecutedForTest(scheduler, 'sc_weekly_future', fridayAtTime);
   const dueAfterExec = await scheduler.checkDueSchedules(fridayAtTime);
   assert.strictEqual(dueAfterExec.some((s) => s.id === 'sc_weekly_future'), false);
 
@@ -2620,11 +2620,11 @@ async function testWeeklyScheduleRules() {
     prompt: '주간 보고',
     schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00' },
   }, new Date(2026, 9, 5, 10, 0, 0));
-  await scheduler.markExecuted('sc_weekly_missed', new Date(2026, 9, 5, 10, 0, 0));
+  await markShortcutExecutedForTest(scheduler, 'sc_weekly_missed', new Date(2026, 9, 5, 10, 0, 0));
   const tuesdayNextWeek = new Date(2026, 9, 13, 8, 0, 0);
   const dueMissed = await scheduler.checkDueSchedules(tuesdayNextWeek);
   assert.strictEqual(dueMissed.some((s) => s.id === 'sc_weekly_missed'), true, 'Missed weekly run must catch up later in the same week');
-  await scheduler.markExecuted('sc_weekly_missed', tuesdayNextWeek);
+  await markShortcutExecutedForTest(scheduler, 'sc_weekly_missed', tuesdayNextWeek);
   const dueAfterCatchup = await scheduler.checkDueSchedules(new Date(2026, 9, 14, 8, 0, 0));
   assert.strictEqual(dueAfterCatchup.some((s) => s.id === 'sc_weekly_missed'), false, 'Caught-up weekly run must not rerun in the same week');
   const dueNextWeek = await scheduler.checkDueSchedules(new Date(2026, 9, 19, 9, 0, 0));
@@ -2672,19 +2672,19 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/daily_repro',
       schedule: { enabled: true, type: 'daily', time: '23:00' },
     }, runOct8);
-    await scheduler.markExecuted('sc_daily_repro', runOct8);
+    await markShortcutExecutedForTest(scheduler, 'sc_daily_repro', runOct8);
 
     const openOct10Morning = new Date(2026, 9, 10, 8, 0, 0);
     const dueDailyRepro = await scheduler.checkDueSchedules(openOct10Morning);
     assert.strictEqual(dueDailyRepro.some((s) => s.id === 'sc_daily_repro'), true);
-    await scheduler.markExecuted('sc_daily_repro', openOct10Morning);
+    await markShortcutExecutedForTest(scheduler, 'sc_daily_repro', openOct10Morning);
     const dueDailyAfterMark = await scheduler.checkDueSchedules(openOct10Morning);
     assert.strictEqual(dueDailyAfterMark.some((s) => s.id === 'sc_daily_repro'), false);
     const dueDailyNoon = await scheduler.checkDueSchedules(new Date(2026, 9, 10, 12, 0, 0));
     assert.strictEqual(dueDailyNoon.some((s) => s.id === 'sc_daily_repro'), false);
     const dueDailyNight = await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 0, 0));
     assert.strictEqual(dueDailyNight.some((s) => s.id === 'sc_daily_repro'), true);
-    await scheduler.markExecuted('sc_daily_repro', new Date(2026, 9, 10, 23, 0, 0));
+    await markShortcutExecutedForTest(scheduler, 'sc_daily_repro', new Date(2026, 9, 10, 23, 0, 0));
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 5, 0))).some((s) => s.id === 'sc_daily_repro'), false);
 
     const runSatOct3 = new Date(2026, 9, 3, 22, 0, 0);
@@ -2693,12 +2693,12 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/weekly_repro',
       schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
     }, runSatOct3);
-    await scheduler.markExecuted('sc_weekly_repro', runSatOct3);
+    await markShortcutExecutedForTest(scheduler, 'sc_weekly_repro', runSatOct3);
 
     const openSunOct11 = new Date(2026, 9, 11, 9, 0, 0);
     const dueWeeklyRepro = await scheduler.checkDueSchedules(openSunOct11);
     assert.strictEqual(dueWeeklyRepro.some((s) => s.id === 'sc_weekly_repro'), true);
-    await scheduler.markExecuted('sc_weekly_repro', openSunOct11);
+    await markShortcutExecutedForTest(scheduler, 'sc_weekly_repro', openSunOct11);
     assert.strictEqual((await scheduler.checkDueSchedules(openSunOct11)).some((s) => s.id === 'sc_weekly_repro'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 17, 21, 59, 0))).some((s) => s.id === 'sc_weekly_repro'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 17, 22, 0, 0))).some((s) => s.id === 'sc_weekly_repro'), true);
@@ -2709,12 +2709,12 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/monthly_repro',
       schedule: { enabled: true, type: 'monthly', dayOfMonth: 31, time: '21:00' },
     }, runAug31);
-    await scheduler.markExecuted('sc_monthly_repro', runAug31);
+    await markShortcutExecutedForTest(scheduler, 'sc_monthly_repro', runAug31);
 
     const openOct1 = new Date(2026, 9, 1, 9, 0, 0);
     const dueMonthlyRepro = await scheduler.checkDueSchedules(openOct1);
     assert.strictEqual(dueMonthlyRepro.some((s) => s.id === 'sc_monthly_repro'), true);
-    await scheduler.markExecuted('sc_monthly_repro', openOct1);
+    await markShortcutExecutedForTest(scheduler, 'sc_monthly_repro', openOct1);
     assert.strictEqual((await scheduler.checkDueSchedules(openOct1)).some((s) => s.id === 'sc_monthly_repro'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 20, 59, 0))).some((s) => s.id === 'sc_monthly_repro'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 21, 0, 0))).some((s) => s.id === 'sc_monthly_repro'), true);
@@ -2725,12 +2725,12 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/weekly_inweek',
       schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00' },
     }, runMonOct5);
-    await scheduler.markExecuted('sc_weekly_inweek', runMonOct5);
+    await markShortcutExecutedForTest(scheduler, 'sc_weekly_inweek', runMonOct5);
 
     const openWedOct14 = new Date(2026, 9, 14, 9, 0, 0);
     const dueWeeklyInWeek = await scheduler.checkDueSchedules(openWedOct14);
     assert.strictEqual(dueWeeklyInWeek.some((s) => s.id === 'sc_weekly_inweek'), true);
-    await scheduler.markExecuted('sc_weekly_inweek', openWedOct14);
+    await markShortcutExecutedForTest(scheduler, 'sc_weekly_inweek', openWedOct14);
     assert.strictEqual((await scheduler.checkDueSchedules(openWedOct14)).some((s) => s.id === 'sc_weekly_inweek'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 19, 8, 59, 0))).some((s) => s.id === 'sc_weekly_inweek'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 19, 9, 0, 0))).some((s) => s.id === 'sc_weekly_inweek'), true);
@@ -2741,12 +2741,12 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/midnight',
       schedule: { enabled: true, type: 'daily', time: '23:30' },
     }, runOct8Midnight);
-    await scheduler.markExecuted('sc_midnight', runOct8Midnight);
+    await markShortcutExecutedForTest(scheduler, 'sc_midnight', runOct8Midnight);
 
     const openJustAfterMidnight = new Date(2026, 9, 10, 0, 5, 0);
     const dueMidnight = await scheduler.checkDueSchedules(openJustAfterMidnight);
     assert.strictEqual(dueMidnight.some((s) => s.id === 'sc_midnight'), true);
-    await scheduler.markExecuted('sc_midnight', openJustAfterMidnight);
+    await markShortcutExecutedForTest(scheduler, 'sc_midnight', openJustAfterMidnight);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 1, 0, 0))).some((s) => s.id === 'sc_midnight'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 29, 0))).some((s) => s.id === 'sc_midnight'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 30, 0))).some((s) => s.id === 'sc_midnight'), true);
@@ -2757,7 +2757,7 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/sun_boundary',
       schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
     }, runSatBoundary);
-    await scheduler.markExecuted('sc_sun_boundary', runSatBoundary);
+    await markShortcutExecutedForTest(scheduler, 'sc_sun_boundary', runSatBoundary);
 
     const openSunMidnight = new Date(2026, 9, 11, 0, 0, 0);
     const dueSunMidnight = await scheduler.checkDueSchedules(openSunMidnight);
@@ -2769,7 +2769,7 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/sun00',
       schedule: { enabled: true, type: 'weekly', dayOfWeek: 0, time: '00:00' },
     }, runSun00);
-    await scheduler.markExecuted('sc_sun00', runSun00);
+    await markShortcutExecutedForTest(scheduler, 'sc_sun00', runSun00);
 
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 59, 0))).some((s) => s.id === 'sc_sun00'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 11, 0, 0, 0))).some((s) => s.id === 'sc_sun00'), true);
@@ -2780,12 +2780,12 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/feb_catchup',
       schedule: { enabled: true, type: 'monthly', dayOfMonth: 31, time: '09:00' },
     }, runJan31);
-    await scheduler.markExecuted('sc_feb_catchup', runJan31);
+    await markShortcutExecutedForTest(scheduler, 'sc_feb_catchup', runJan31);
 
     const openMar1 = new Date(2026, 2, 1, 9, 0, 0);
     const dueMar1 = await scheduler.checkDueSchedules(openMar1);
     assert.strictEqual(dueMar1.some((s) => s.id === 'sc_feb_catchup'), true);
-    await scheduler.markExecuted('sc_feb_catchup', openMar1);
+    await markShortcutExecutedForTest(scheduler, 'sc_feb_catchup', openMar1);
     assert.strictEqual((await scheduler.checkDueSchedules(openMar1)).some((s) => s.id === 'sc_feb_catchup'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 2, 31, 9, 0, 0))).some((s) => s.id === 'sc_feb_catchup'), true);
 
@@ -2795,7 +2795,7 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/month_first',
       schedule: { enabled: true, type: 'monthly', dayOfMonth: 1, time: '09:00' },
     }, runSep1);
-    await scheduler.markExecuted('sc_month_first', runSep1);
+    await markShortcutExecutedForTest(scheduler, 'sc_month_first', runSep1);
 
     const openOct1Before = new Date(2026, 9, 1, 8, 30, 0);
     assert.strictEqual((await scheduler.checkDueSchedules(openOct1Before)).some((s) => s.id === 'sc_month_first'), false);
@@ -2808,13 +2808,13 @@ async function testMissedSchedulePeriodChangeCatchUp() {
       command: '/multi_missed',
       schedule: { enabled: true, type: 'daily', time: '23:00' },
     }, runOct5Multi);
-    await scheduler.markExecuted('sc_multi_missed', runOct5Multi);
+    await markShortcutExecutedForTest(scheduler, 'sc_multi_missed', runOct5Multi);
 
     const openOct10Multi = new Date(2026, 9, 10, 8, 0, 0);
     const dueMultiList = await scheduler.checkDueSchedules(openOct10Multi);
     const multiMatches = dueMultiList.filter((s) => s.id === 'sc_multi_missed');
     assert.strictEqual(multiMatches.length, 1);
-    await scheduler.markExecuted('sc_multi_missed', openOct10Multi);
+    await markShortcutExecutedForTest(scheduler, 'sc_multi_missed', openOct10Multi);
     assert.strictEqual((await scheduler.checkDueSchedules(openOct10Multi)).some((s) => s.id === 'sc_multi_missed'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 12, 0, 0))).some((s) => s.id === 'sc_multi_missed'), false);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 0, 0))).some((s) => s.id === 'sc_multi_missed'), true);
@@ -11389,7 +11389,7 @@ async function testShortcutWritesDoNotClobber() {
     const when = new Date(2026, 9, 6, 10, 0, 0);
     await Promise.all([
       panel.deleteShortcut('drop'),
-      background.markExecuted('keep', when),
+      markShortcutExecutedForTest(background, 'keep', when),
       panel.saveShortcut({
         id: 'added',
         command: '/added',
@@ -16626,7 +16626,7 @@ async function testScheduledRunStartsBeforeMark() {
     assert.deepStrictEqual(runnerResult, { accepted: true });
 
     if (runnerResult?.accepted) {
-      await scheduler.markExecuted(shortcut.id, runDate);
+      await markShortcutExecutedForTest(scheduler, shortcut.id, runDate);
     }
 
     const dueAfterStart = await scheduler.checkDueSchedules(runDate);
@@ -16692,7 +16692,7 @@ async function testScheduledRunRefusalKeepsOccurrenceDue() {
       assert.deepStrictEqual(runnerResult, { accepted: false, reason });
 
       if (runnerResult?.accepted) {
-        await scheduler.markExecuted(shortcut.id, runDate);
+        await markShortcutExecutedForTest(scheduler, shortcut.id, runDate);
       }
 
       const dueAfterRefusal = await scheduler.checkDueSchedules(runDate);
@@ -16720,18 +16720,18 @@ async function testFutureRunRecordIsRecalculated() {
 
     const wrongJump = new Date(2027, 0, 1, 9, 0, 0);
     assert.strictEqual((await scheduler.checkDueSchedules(wrongJump)).length, 1);
-    await scheduler.markExecuted('sc_clock', wrongJump);
+    await markShortcutExecutedForTest(scheduler, 'sc_clock', wrongJump);
 
     const corrected = new Date(2026, 0, 2, 9, 0, 0);
     const dueCorrected = await scheduler.checkDueSchedules(corrected);
     assert.deepStrictEqual(dueCorrected.map((item) => item.id), ['sc_clock']);
-    await scheduler.markExecuted('sc_clock', corrected);
+    await markShortcutExecutedForTest(scheduler, 'sc_clock', corrected);
 
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 0, 2, 9, 0, 30))).length, 0, 'Same-day duplicate after correction must be suppressed');
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 0, 2, 23, 59, 0))).length, 0);
     assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 0, 3, 9, 0, 0))).length, 1, 'The next occurrence after correction must run');
 
-    await scheduler.markExecuted('sc_clock', new Date(2026, 0, 3, 9, 0, 0));
+    await markShortcutExecutedForTest(scheduler, 'sc_clock', new Date(2026, 0, 3, 9, 0, 0));
     const sameRecordAtNow = new Date(2026, 0, 3, 9, 30, 0);
     const [record] = await scheduler.getShortcuts();
     record.schedule.lastRunTimestamp = sameRecordAtNow.getTime();
@@ -16833,7 +16833,7 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
     assert.strictEqual(p1Runs, 1);
     assert.strictEqual(p2Runs, 0);
 
-    await scheduler.markExecuted(item.id, runDate);
+    await markShortcutExecutedForTest(scheduler, item.id, runDate);
     const dueAfter = await scheduler.checkDueSchedules(runDate);
     assert.strictEqual(dueAfter.length, 0);
 
@@ -16867,7 +16867,7 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
     assert.strictEqual(p1FallbackRuns, 1);
     assert.strictEqual(p2FallbackRuns, 1);
 
-    await scheduler.markExecuted(fallbackItem.id, runDate);
+    await markShortcutExecutedForTest(scheduler, fallbackItem.id, runDate);
     const dueAfterFallback = await scheduler.checkDueSchedules(runDate);
     assert.strictEqual(dueAfterFallback.length, 0);
   } finally {

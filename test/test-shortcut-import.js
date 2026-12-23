@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/schedule/scheduler.js';
+import { markShortcutExecutedForTest } from './test-helpers.js';
 import {
   hasStaleImportedScheduleReview, saveSettingsImport, shouldEnableImportedSchedule,
   ScheduleImportReviewStaleError, SettingsImportReviewStaleError,
@@ -122,7 +123,7 @@ test('enabling an imported schedule preserves both shortcuts and skips old occur
   await s.setScheduleEnabled(morning.id, true, at(10, 14));
   assert.deepEqual(await dueIds(s, at(10, 14)), []);
   assert.deepEqual(await dueIds(s, at(11, 9)), [morning.id]);
-  await s.markExecuted(morning.id, at(11, 9));
+  await markShortcutExecutedForTest(s, morning.id, at(11, 9));
   await s.setScheduleEnabled(morning.id, false, at(11, 10));
   assert.deepEqual(await dueIds(s, at(12, 9)), []);
   await s.setScheduleEnabled(morning.id, true, at(12, 14));
