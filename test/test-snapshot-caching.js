@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import { ancestorClippingHelpersSource, clearAgyRefs, composePageText, getSnapshotScript } from '../extension/agent/snapshot/dom-snapshot.js';
+import * as domSnapshot from '../extension/agent/snapshot/dom-snapshot.js';
 import { interactionScopeSource } from '../extension/agent/snapshot/interaction-scope.js';
+
+const { ancestorClippingHelpersSource, clearAgyRefs, composePageText, getSnapshotScript } = domSnapshot;
 
 function createMockElement(tagName, { id = '', attrs = {}, text = '', rect = null, style = null, form = null, parent = null, doc = null, onRead = null, onWrite = null } = {}) {
   const attributes = new Map(Object.entries(attrs));
@@ -782,4 +784,58 @@ test('inPageSnapshot clearAgyRefs cleans stale refs across closed details iframe
   clearAgyRefs(env.doc, undefined, []);
   assert.equal(mainStale.getAttribute('data-agy-ref'), null);
   assert.equal(mainStale.getAttribute('data-agy-found'), null);
+});
+
+test('dom-snapshot.js export surface excludes removed unused exports', () => {
+  assert.deepEqual(Object.keys(domSnapshot).sort(), [
+    'CLIPPED_ELEMENTS_NOTE',
+    'COLLAPSED_ELEMENTS_NOTE',
+    'CONTEXT_ROW_TEXT_LIMIT',
+    'CUSTOM_GRID_ROLES',
+    'CUSTOM_INTERACTIVE_ROLES',
+    'FRAME_TEXT_LIMIT',
+    'INTERACTIVE_QUERY',
+    'MAX_FRAME_PROBES',
+    'MAX_FRAME_TEXTS',
+    'PDF_VIEWER_NOTE',
+    'SECRET_INPUT_ATTRIBUTE',
+    'SRCDOC_FRAME_LABEL',
+    'ancestorClippingHelpersSource',
+    'areaLayoutHelpersSource',
+    'clearAgyRefs',
+    'collectCustomElements',
+    'composePageText',
+    'composePageTextSource',
+    'controlCheckedState',
+    'controlDisabled',
+    'customRoleCountExpression',
+    'customRolePagePrelude',
+    'describedCustomRole',
+    'escapeObservationText',
+    'formatObservationEntries',
+    'formatObservationLine',
+    'formatObservationLines',
+    'formatUnreadFrameLabels',
+    'frameLabelHelpersSource',
+    'frameTextBlock',
+    'freezeSnapshotTree',
+    'getFrameContextScript',
+    'getSnapshotScript',
+    'iconAltTextOf',
+    'isNonEmptyFrameDoc',
+    'isObservationEntry',
+    'labelHelpersSource',
+    'maskSensitivePlainText',
+    'maskSensitiveText',
+    'observationEntries',
+    'pageModalHelpersSource',
+    'redactFrameLabel',
+    'redactSensitiveBodyText',
+    'secretFieldIdentity',
+    'sensitiveFieldFlags',
+    'sensitiveValueFlags',
+    'uncheckedBlankFramesNote',
+    'unreadFramesNote',
+    'viewportGapOf',
+  ]);
 });

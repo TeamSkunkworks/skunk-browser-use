@@ -198,7 +198,7 @@ function isExemptDateTimeValue(normalized) {
   return rest === '';
 }
 
-export function hasLongDigitRun(value) {
+function hasLongDigitRun(value) {
   const normalized = String(value || '')
     .normalize('NFKC')
     .replace(/[\p{Mn}\p{Me}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
@@ -565,7 +565,7 @@ export function secretFieldIdentity(el) {
   return { tag, id, name, ariaLabel, placeholder };
 }
 
-export function matchesSecretFieldIdentity(el, entry) {
+function matchesSecretFieldIdentity(el, entry) {
   if (!el || el.nodeType !== 1 || !entry) return false;
   const tag = String(el.tagName || '').toLowerCase();
   if (entry.tag && entry.tag !== tag) return false;
