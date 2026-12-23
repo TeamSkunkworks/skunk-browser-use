@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp/cdp-controller.js';
+import * as cdpController from '../extension/agent/cdp/cdp-controller.js';
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
+
+const { CdpController, MAX_FRAME_CONCURRENCY } = cdpController;
 
 test('a failed tab switch releases the new debugger and all four Chrome listeners', async (t) => {
   const previousChrome = globalThis.chrome;
@@ -2173,4 +2175,34 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
   assert.equal(peakCommands, MAX_FRAME_CONCURRENCY);
   assert.equal(peakAxCalls, MAX_FRAME_CONCURRENCY);
   assert.ok(controller.cachedFingerprint);
+});
+
+test('cdp-controller.js export surface excludes removed dead re-exports', () => {
+  assert.deepEqual(Object.keys(cdpController).sort(), [
+    'CUSTOM_ROLE_ELEMENT_LIMIT',
+    'CdpController',
+    'FRAME_READ_TIMEOUT_MS',
+    'MAX_CHILD_FRAMES',
+    'MAX_FRAME_CONCURRENCY',
+    'PAGE_FINGERPRINT_SCRIPT',
+    'dispatchKeyPress',
+    'findUploadAcceptMismatch',
+    'flattenFrameTree',
+    'formatConsoleRow',
+    'formatExtractedTable',
+    'formatNetworkRow',
+    'hiddenSettleDelayMs',
+    'isAbsolutePath',
+    'isUploadPathAllowed',
+    'keyDescriptor',
+    'modifierBits',
+    'networkIsQuiet',
+    'redactFrameLabel',
+    'redactNetUrl',
+    'requestBlocksSettle',
+    'scrubSecretText',
+    'scrubSnapshotOutput',
+    'shouldReadChildFrame',
+    'splitKeyCombo',
+  ]);
 });
