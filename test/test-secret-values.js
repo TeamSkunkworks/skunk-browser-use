@@ -1924,6 +1924,14 @@ test('buildActionQuery slices history before redaction, projects elements, and s
   assert.deepEqual(queryRedactInput.screenshot, { mimeType: 'image/jpeg', caption: `Caption ${SECRET}` });
   assert.equal('data' in queryRedactInput.screenshot, false);
 
+  const trimmedRasterQuery = loop.buildActionQuery(
+    { url: LOGIN, title: 'Title', visibleText: 'Body', interactiveElements: [] },
+    { consoleText: '', networkText: '' },
+    '',
+    { screenshot: { mimeType: ' Image/PNG ', caption: `Caption ${SECRET}`, data: `PNG_${SECRET}_BLOB` } },
+  );
+  assert.deepEqual(trimmedRasterQuery.screenshot, { mimeType: ' Image/PNG ', caption: 'Caption {{secret:pw}}', data: `PNG_${SECRET}_BLOB` });
+
   const svgImageQuery = loop.buildActionQuery(
     { url: LOGIN, title: 'Title', visibleText: 'Body', interactiveElements: [] },
     { consoleText: '', networkText: '' },

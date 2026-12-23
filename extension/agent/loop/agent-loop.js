@@ -1979,7 +1979,7 @@ export class AgentLoop {
       && typeof screenshot === 'object'
       && typeof screenshot.data === 'string'
       && typeof screenshot.mimeType === 'string'
-      && RASTER_SCREENSHOT_MIME_TYPES.has(screenshot.mimeType.toLowerCase())
+      && RASTER_SCREENSHOT_MIME_TYPES.has(screenshot.mimeType.trim().toLowerCase())
       ? screenshot.data
       : undefined;
     const screenshotMeta = screenshotData !== undefined
