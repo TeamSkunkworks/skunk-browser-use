@@ -983,7 +983,7 @@ test('validateSubmitPrerequisites renders refusal cards for bridge_offline, agy_
   }
 });
 
-test('validateSubmitPrerequisites skips refusal rendering and lazy CLI formatting when silentRefusal is set', async () => {
+test('validateSubmitPrerequisites skips refusal rendering and lazy message formatting when silentRefusal is set', async () => {
   for (const [name, setupFixture] of [
     ['bridge_offline', (fixture) => { fixture.bridgeClient.isConnected = false; }],
     ['agy_not_ready', (fixture) => { fixture.agentState.loggedIn = false; }],
@@ -992,7 +992,12 @@ test('validateSubmitPrerequisites skips refusal rendering and lazy CLI formattin
     const { fixture } = submitFixture();
     const shown = [];
     const refused = [];
+    let tLookupCount = 0;
     let cliLookupCount = 0;
+    fixture.t = (key) => {
+      tLookupCount++;
+      return key;
+    };
     fixture.agentCliName = (backend) => {
       cliLookupCount++;
       return backend;
@@ -1009,6 +1014,7 @@ test('validateSubmitPrerequisites skips refusal rendering and lazy CLI formattin
     assert.equal(valid, false, name);
     assert.deepEqual(refused, [name], name);
     assert.deepEqual(shown, [], name);
+    assert.equal(tLookupCount, 0, name);
     assert.equal(cliLookupCount, 0, name);
   }
 });
