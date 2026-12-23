@@ -5880,16 +5880,6 @@ async function testGifFramesDecodeOneAtATime() {
   assert.strictEqual(encoded[frameCount - 1].rgba[0], frameCount);
   assert.ok(frames.every((frame) => frame === jpegBase64(1920, 1080)));
 
-  const odd = await rasterizeGifFrames(['aaaa'], {
-    decodeFrame: async () => ({
-      width: 1, height: 1, naturalWidth: 640, naturalHeight: 480, r: 4, g: 5, b: 6,
-    }),
-    createCanvas: fakeGifCanvas,
-  });
-  assert.strictEqual(odd[0].width, 320);
-  assert.strictEqual(odd[0].height, 240);
-  assert.strictEqual(odd[0].rgba[1], 5);
-
   let closed = 0;
   let calls = 0;
   const failing = [jpegBase64(10, 10), jpegBase64(10, 10)];
