@@ -567,6 +567,59 @@ test('watch read reports unreadable failure and cleans up debugger when attach o
   }
 });
 
+test('watch read succeeds and cleans up even when debugger.detach rejects', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date();
+  chromeMock.tabs.records.set(42, {
+    id: 42, url: 'https://active.example/', status: 'complete', active: true, windowId: 1,
+  });
+  chromeMock.debugger.readResult = { url: 'https://example.com/news', text: 'price: 20' };
+  const detachAttempts = [];
+  chromeMock.debugger.detach = async (target) => {
+    detachAttempts.push(target.tabId);
+    throw new Error('Debugger is not attached to the tab');
+  };
+  const notified = Promise.withResolvers();
+  const createNotification = chromeMock.notifications.create.bind(chromeMock.notifications);
+  chromeMock.notifications.create = async (...args) => {
+    const id = await createNotification(...args);
+    notified.resolve();
+    return id;
+  };
+  await import(`${BACKGROUND_URL}?watch-debugger-detach-rejects`);
+  const scheduler = new SchedulerManager();
+  const saved = await scheduler.saveShortcut({
+    id: 'watch-detach-rejects',
+    command: '/watch-detach-rejects',
+    title: '가격 감시',
+    prompt: 'price',
+    schedule: {
+      enabled: true,
+      type: 'watch',
+      url: 'https://example.com/news',
+      phrase: 'price',
+      intervalMinutes: 15,
+      mode: 'notify',
+    },
+  }, now);
+  saved[0].lastDigest = watchDigest('price: 10', 'price');
+  await chromeMock.storage.local.set({ savedShortcuts: saved });
+
+  await new Promise((resolve) => {
+    void chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await notified.promise;
+  await new Promise(setImmediate);
+
+  assert.deepEqual(detachAttempts, [900]);
+  assert.deepEqual(chromeMock.notifications.created.map(({ options }) => [options.title, options.message]), [['내용이 바뀌었습니다', '가격 감시']]);
+  assert.deepEqual(chromeMock.tabs.removed, [900]);
+  assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+});
+
 test('background ignores empty messages and can check schedules without session storage', async (t) => {
   const previous = globalThis.chrome;
   const chromeMock = installChromeMock();
