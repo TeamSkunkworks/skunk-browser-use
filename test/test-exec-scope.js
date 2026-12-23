@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
@@ -622,7 +623,7 @@ async function testLocalActionExecutor() {
       await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
       `${'한'.repeat(10)}\n[truncated: 301 bytes total, next cursor 20]\n[decoded as CP949]`,
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await delay(20);
     fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from([0xff]), Buffer.from('한'.repeat(100))]));
     fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
     assert.strictEqual(
@@ -1017,7 +1018,7 @@ async function testWriteFileStopsOnAbort() {
             ctrl.abort();
           } else {
             armQueryDeadline(ctrl, Date.now() + 20);
-            await new Promise((resolve) => setTimeout(resolve, 60));
+            await delay(60);
           }
         }
         return originalStat(target, options);
@@ -1050,7 +1051,7 @@ async function testWriteFileStopsOnAbort() {
           mkdirCtrl.abort();
         } else {
           armQueryDeadline(mkdirCtrl, Date.now() + 20);
-          await new Promise((resolve) => setTimeout(resolve, 60));
+          await delay(60);
         }
         return result;
       };
@@ -1392,7 +1393,7 @@ async function testBridgeLocalActionProtocol(t) {
     assert.match(outsideRun.error, /No run in progress/);
 
     ws.send(JSON.stringify({ type: 'query_action', id: 'q0', runId, scope: 'local-read', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await delay(50);
 
     const widened = await reply({ id: 'l0b', scope: 'full', action: { action: 'shell', command: 'echo 1' } });
     assert.strictEqual(widened.success, false);
@@ -1413,7 +1414,7 @@ async function testBridgeLocalActionProtocol(t) {
     const client = new BridgeClient({ port: bridge.port, token: bridge.token, queryTimeoutMs: 20000 });
     await client.connect();
     client.ws.send(JSON.stringify({ type: 'query_action', id: 'q1', runId: 'client-run', scope: 'local-read', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await delay(50);
     const viaClient = await client.runLocalAction({ action: 'list_dir', path: dir }, 'local-read', 'client-run');
     assert.strictEqual(viaClient.success, true);
     assert.match(viaClient.detail, /note\.txt/);
@@ -1595,7 +1596,7 @@ async function testStoppedShellReportsFailure() {
     const deadline = Date.now() + 10000;
     while (!fs.existsSync(readyFile)) {
       if (Date.now() > deadline) throw new Error('shell never started');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await delay(20);
     }
     ws.send(JSON.stringify({ type: 'stop', id: 'stop-running' }));
     const stopped = await runningResult;
@@ -1637,7 +1638,7 @@ async function testRunEndAndDeadlineCancelOnlyItsLocalActions() {
     const deadline = Date.now() + 10000;
     while (!fs.existsSync(file)) {
       if (Date.now() > deadline) throw new Error('shell never started');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await delay(20);
     }
   };
   const send = (message) => ws.send(JSON.stringify(message));
@@ -1755,7 +1756,7 @@ async function testClientSignalAbortCancelsRunningLocalAction() {
     client.ws.send(JSON.stringify({
       type: 'query_action', id: 'q-signal-abort', runId: 'signal-abort-run', scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [],
     }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await delay(50);
 
     const controller = new AbortController();
     const slow = client.runLocalAction(
@@ -1772,7 +1773,7 @@ async function testClientSignalAbortCancelsRunningLocalAction() {
     const startedAt = Date.now();
     while (!fs.existsSync(readyFile)) {
       if (Date.now() - startedAt > 10000) throw new Error('shell never started');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await delay(20);
     }
     controller.abort();
     await assert.rejects(slow, (err) => err.name === 'AbortError' && err.aborted === true);
@@ -1928,7 +1929,7 @@ async function testLocalActionKeepsSessionPastIdleTimer() {
     const localReply = nextReply('local_result', 'slow');
     ws.send(JSON.stringify({ type: 'local_action', id: 'slow', runId, scope: 'full', action: { action: 'shell', command: nodeCommand('setTimeout(() => {}, 1000)') } }));
     assert.strictEqual((await localReply).success, true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await delay(100);
     assert.strictEqual(closed, 0, 'the session stays open after the local action ends');
     assert.strictEqual(sessions.get(serverWs), session);
   } finally {
@@ -2210,7 +2211,7 @@ async function testBridgeImagesAreScopedByConnection() {
     assert.strictEqual(observedAttachments.length, 2, 'A missing attachment stops before creating a session');
 
     panel.endRun(runId);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await delay(30);
     assert.deepStrictEqual(runImagesFor(panelServerWs, runId), [], 'Ending one connection run drops only its images');
     assert.deepStrictEqual(runImagesFor(otherPanelServerWs, runId), [secondImage]);
   } finally {
@@ -2234,7 +2235,7 @@ async function testRunImageIdleTimersAreConnectionScoped() {
   rememberRunImages(first, 'same-run', image);
   rememberRunImages(second, 'same-run', image);
   armRunImagesIdle(first, 'same-run', 20);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await delay(50);
   assert.deepStrictEqual(runImagesFor(first, 'same-run'), []);
   assert.deepStrictEqual(runImagesFor(second, 'same-run'), image, 'An identical run ID has an independent timer');
   forgetClientRunImages(first);

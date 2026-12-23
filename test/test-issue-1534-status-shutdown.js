@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test, { after, before, describe } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/backends/agent-backends.js';
 import { createAgentProcessScope } from '../bridge/backends/agent-process.js';
@@ -53,7 +54,7 @@ async function waitForFile(filePath, timeoutMs = 5000) {
       const content = fs.readFileSync(filePath, 'utf8').trim();
       if (content) return JSON.parse(content);
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await delay(25);
   }
   throw new Error(`Timed out waiting for ${filePath}`);
 }

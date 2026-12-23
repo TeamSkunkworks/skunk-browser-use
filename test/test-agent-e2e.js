@@ -2,6 +2,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, shouldReanchor } from '../bridge/backends/agy-session.js';
@@ -2273,7 +2274,7 @@ test('Scenarios 23-24: screenshot capture overlaps model query and skips when vi
   assert.deepStrictEqual(delayedObservations, []);
   await delayedLoop.waitPanelShot(delayedLoop.startPanelShot({}));
   releaseDelayedShot('late-frame-2');
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await delay(0);
   assert.strictEqual(delayedLoop.panelShotTimeouts, 2);
   assert.strictEqual(await delayedLoop.startPanelShot({}).promise, '');
 
@@ -5135,7 +5136,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
       confirmRiskyActions: true,
       maxDurationMs: 1000,
       onConfirmRisky: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await delay(1200);
         return 'allow';
       },
     });
@@ -5476,7 +5477,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
     targetTabId: 135,
     bridgeClient: mockBridge47,
   });
-  while (mockBridge47.queries.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  while (mockBridge47.queries.length === 0) await delay(10);
   assert.strictEqual(loop47.pause(), true);
   const res47 = await run47;
   assert.strictEqual(res47.success, false);
@@ -5492,7 +5493,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
     panelShotWaitMs: 50,
   });
   loop48.cdpController.capturePanelShot = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await delay(10);
     loop48.pause();
     return '';
   };
@@ -5531,7 +5532,7 @@ test('pause during a late panel shot after a successful response discards click 
     cdp.capturePanelShot = async () => {
       captures += 1;
       if (captures > 1) return '';
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await delay(10);
       assert.strictEqual(loop.pause(), true);
       return 'late-frame';
     };
@@ -5580,7 +5581,7 @@ test('pause during a late panel shot after a successful response discards click 
   let doneSettled = false;
   doneRun.run.then(() => { doneSettled = true; });
   await doneRun.paused;
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await delay(0);
   assert.strictEqual(doneRun.loop.isPaused, true);
   assert.strictEqual(doneSettled, false);
   assert.strictEqual(doneRun.bridge.queries.length, 1);

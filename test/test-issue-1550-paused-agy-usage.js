@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
@@ -134,7 +135,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
         rawText = fs.readFileSync(rawPath, 'utf8').trim();
         if (rawText) break;
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await delay(25);
     }
     const rawEntries = rawText.split('\n').map((line) => JSON.parse(line));
     assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
@@ -427,7 +428,7 @@ test('AgySession.ask preserves client queryId separately from server requestId f
     ac.signal,
     { revives: 1 },
   );
-  await new Promise((r) => setTimeout(r, 0));
+  await delay(0);
   ac.abort(PAUSE_ABORT_REASON);
   await assert.rejects(askPromise, { code: 'PAUSED' });
 

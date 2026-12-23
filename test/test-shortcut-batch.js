@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createSlashBatchController } from '../extension/ui/slash-batch-controller.js';
 import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
 import { interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/schedule/scheduled-notifications.js';
@@ -125,7 +126,7 @@ test('runBatchSequentially runs one row at a time and continues on failure', asy
       active += 1;
       maxActive = Math.max(maxActive, active);
       order.push(row.input);
-      await new Promise((r) => setTimeout(r, 10));
+      await delay(10);
       active -= 1;
       if (row.input === 'b') return { ok: false, outcome: 'error', text: 'failed b', threadId: 't2' };
       return { ok: true, outcome: 'done', text: `ok ${row.input}`, threadId: `t${row.index}` };

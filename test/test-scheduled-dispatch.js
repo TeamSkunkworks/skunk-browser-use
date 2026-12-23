@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SchedulerManager } from '../extension/schedule/scheduler.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { formatHistoryExport } from '../extension/history/history-export.js';
@@ -1459,7 +1460,7 @@ test('refusal storage failure on connected port retries and recovers without sta
   const tracked = tracker.announce(dispatchedItem);
   tracker.respond(dispatchedItem, { accepted: false }, tracked);
 
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await delay(60);
   await flush();
 
   assert.equal(receivedFromBg.some((m) => m.type === 'SCHEDULED_RUN_REFUSAL_FAILED'), true);
@@ -1740,7 +1741,7 @@ test('stale refusal ack during newer attempt does not clear active tracking or c
   await manager.markScheduledOccurrenceAccepted(item2);
   await manager.markScheduledOccurrenceStarted(item2);
 
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  await delay(40);
   await flush();
 
   assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);

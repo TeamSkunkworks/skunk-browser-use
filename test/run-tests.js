@@ -12,6 +12,7 @@ import { format as formatLog, parseEnv } from 'node:util';
 import WebSocket from 'ws';
 
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModelLine, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
@@ -4169,7 +4170,7 @@ async function testIdleRunImagesExpire() {
   rememberRunImages(owner, 'run-busy', image);
   armRunImagesIdle(owner, 'run-busy', 20);
   rememberRunImages(owner, 'run-busy', []);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await delay(60);
   assert.deepStrictEqual(runImagesFor(owner, 'run-busy'), image, 'A run that starts a new query keeps its images');
   forgetRunImages(owner, 'run-busy');
   forgetRunImages(owner, 'run-expiring');
@@ -8888,7 +8889,7 @@ async function testObservationGaps() {
     settled = true;
     return value;
   });
-  await new Promise((resolve) => setTimeout(resolve, 140));
+  await delay(140);
   assert.strictEqual(settled, false, 'settle waits for the click request');
   assert.strictEqual(cdp.inflight, 1);
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'req-1' });
@@ -11367,10 +11368,9 @@ async function testShortcutWritesDoNotClobber() {
       { id: 'drop', command: '/drop', title: 'drop', prompt: 'drop', schedule: { enabled: true, type: 'daily', time: '09:00' } },
     ],
   };
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   globalThis.chrome.storage.local = {
     async get(keys) {
-      await wait(25);
+      await delay(25);
       const res = {};
       for (const key of [].concat(keys)) {
         if (key in store) res[key] = structuredClone(store[key]);
@@ -11378,7 +11378,7 @@ async function testShortcutWritesDoNotClobber() {
       return res;
     },
     async set(items) {
-      await wait(25);
+      await delay(25);
       for (const [key, value] of Object.entries(items)) store[key] = structuredClone(value);
     },
   };
@@ -12020,7 +12020,7 @@ async function testOverlappingMessagesAreSerialized() {
 
   send({ type: 'query_action', id: 'a1', runId: 'run-serial', step: 1, goal: 'g', url: 'https://example.com' });
   send({ type: 'query_action', id: 'a2', runId: 'run-serial', step: 2, goal: 'g', url: 'https://example.com' });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await delay(100);
   assert.deepStrictEqual(events, ['start:a1'], 'the second query waits for the in-flight turn');
   assert.strictEqual(sessions.get(serverWs), fakeSession, 'the live session is not torn down by an overlapping query');
   releaseFirst();
@@ -12031,7 +12031,7 @@ async function testOverlappingMessagesAreSerialized() {
   assert.deepStrictEqual(events, ['start:a1', 'end:a1', 'start:a2', 'end:a2']);
 
   send({ type: 'query_action', id: 'a3', runId: 'run-serial', step: 3, goal: 'g', url: 'https://example.com' });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await delay(100);
   send({ type: 'stop', id: 's1' });
   const aborted = await waitFor('a3');
   const stopped = await waitFor('s1');
@@ -12761,7 +12761,7 @@ async function testPopupAttachTimeoutDetachesLateSuccess() {
     debugger: {
       attach: async (target) => {
         if (target.tabId === 12) {
-          await new Promise((resolve) => setTimeout(resolve, 120));
+          await delay(120);
         }
         attached.add(target.tabId);
       },
@@ -12785,7 +12785,7 @@ async function testPopupAttachTimeoutDetachesLateSuccess() {
     assert.ok(attached.has(4));
 
     tabCreatedListener({ id: 12, openerTabId: 4 });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await delay(200);
 
     assert.ok(!cdp.popupTabs.has(12), 'timed-out popup must not remain tracked');
     assert.ok(detached.includes(12), 'late attach success must be detached');
@@ -13026,7 +13026,7 @@ async function testDialogOpeningRacesEvaluateAndSnapshotCapture() {
     held.set('Runtime.evaluate', []);
     const snapshotPromise = cdp.takeSnapshot(4);
     for (let i = 0; i < 20 && !held.get('Runtime.evaluate').length; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await delay(5);
     }
     assert.ok(held.get('Runtime.evaluate').length, 'snapshot evaluate must be in flight');
     listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'mid capture' });
@@ -13392,7 +13392,7 @@ async function waitForPidFile(pidFile, timeoutMs = 5000) {
       const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
       if (Number.isInteger(pid) && pid > 0) return pid;
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await delay(50);
   }
   return null;
 }
@@ -13400,7 +13400,7 @@ async function waitForProcessExit(pid, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!isProcessAlive(pid)) return true;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await delay(50);
   }
   return !isProcessAlive(pid);
 }
@@ -13480,7 +13480,7 @@ async function testWindowsCmdShimProcessTreeTermination() {
   const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
   try {
     killProcessTree({ pid: bystander.pid, exitCode: 0, signalCode: null, kill() {} });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await delay(300);
     assert.strictEqual(isProcessAlive(bystander.pid), true, 'an already exited proc must not be taskkilled by a possibly reused pid');
     killProcessTree(bystander);
     assert.strictEqual(await waitForProcessExit(bystander.pid), true);
@@ -13562,7 +13562,7 @@ async function waitUntilTrue(predicate, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error('condition was not reached in time');
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await delay(5);
   }
 }
 
@@ -13884,13 +13884,13 @@ async function testPauseAbortKeepsRunSessionAlive() {
       model: 'flash',
     }, { signal: pauseCtrl.signal });
 
-    while (asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (asked.length === 0) await delay(10);
     rememberRunImages(serverWs, 'run-pause-keep', [{ mimeType: 'image/png', data: 'AAAA' }]);
     armIdleClose(serverWs, 20);
     armRunImagesIdle(serverWs, 'run-pause-keep', 20);
     pauseCtrl.abort('paused');
     await assert.rejects(firstQuery, (err) => Boolean(err.aborted));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await delay(60);
 
     assert.strictEqual(created.length, 1);
     assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open beyond idle limit');
@@ -13900,7 +13900,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
     client.pauseRun('run-pause-keep');
     armIdleClose(serverWs, 20);
     armRunImagesIdle(serverWs, 'run-pause-keep', 20);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await delay(60);
     assert.strictEqual(created[0].closed, false, 'pause_run blocks idle close between queries');
     assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 1, 'pause_run blocks run image idle drop');
 
@@ -13920,7 +13920,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
     assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
     armRunImagesIdle(serverWs, 'run-pause-keep', 20);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await delay(60);
     assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
   } finally {
     forgetRunImages(serverWs, 'run-pause-keep');
@@ -14003,7 +14003,7 @@ async function testIdleAgySessionCloses() {
   });
   armIdleClose(finishedWs, 20);
   await closeSession(finishedWs);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await delay(60);
   assert.strictEqual(finishedClosed, 1, 'closing the session clears its idle timer');
   console.log('OK Idle agy sessions close on their own, and closing one cancels its idle timer.');
 }
@@ -14188,7 +14188,7 @@ async function testStopAbortsInFlightWait() {
   loop.abortController = new AbortController();
   const started = Date.now();
   const pending = loop.executeAction({ action: 'wait', text: 'never', timeoutMs: 15000 }, null);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await delay(30);
   loop.stop();
   const result = await pending;
   assert.deepStrictEqual({ ok: result.ok, reason: result.reason }, { ok: false, reason: 'aborted' });
@@ -14215,7 +14215,7 @@ async function testStopAbortsInFlightWait() {
   const controller = new AbortController();
   const realStarted = Date.now();
   const realPending = real.waitFor(1, { text: 'never', timeoutMs: 15000, signal: controller.signal });
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await delay(30);
   controller.abort();
   const realResult = await realPending;
   assert.deepStrictEqual(realResult, { ok: false, reason: 'aborted' });
@@ -16187,7 +16187,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
 
   const abortCaptured = await captureConsoleLog(async () => {
     const queryPromise = query('q-abort-1', 2);
-    await new Promise((r) => setTimeout(r, 50));
+    await delay(50);
     const stopPromise = stop('s-abort-1');
     const [qRes] = await Promise.all([queryPromise, stopPromise]);
     return qRes;
@@ -16951,7 +16951,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
         }
       }
       while (heldLocks.has(name)) {
-        await new Promise((r) => setTimeout(r, 5));
+        await delay(5);
       }
       heldLocks.add(name);
       try {
@@ -16994,14 +16994,14 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   runner1.run(item, (res) => { r1Result = res; });
   runner2.run(item, (res) => { r2Result = res; });
 
-  await new Promise((r) => setTimeout(r, 20));
+  await delay(20);
 
   assert.deepStrictEqual(r1Result, { accepted: true });
   assert.deepStrictEqual(r2Result, { accepted: false, reason: 'locked_by_another_panel' });
   assert.strictEqual(runCount, 1);
 
   release();
-  await new Promise((r) => setTimeout(r, 20));
+  await delay(20);
   assert.strictEqual(runCount, 1);
   console.log('OK Concurrent broadcast runs are rejected by the lock so only one panel executes.');
 }
@@ -17536,7 +17536,7 @@ async function testBridgeHostAndStatusGuard() {
 
   const waitForSpawns = async (expected) => {
     const deadline = Date.now() + 5000;
-    while (spawnCount() < expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    while (spawnCount() < expected && Date.now() < deadline) await delay(25);
     return spawnCount();
   };
 
@@ -19406,18 +19406,17 @@ async function testAgentLoopCollectsStepMetrics() {
   try {
     const tab = { id: 101, url: 'https://example.com/page' };
     globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const cdp = {
-      async takeSnapshot() { await sleep(20); return { url: tab.url, interactiveElements: [{ ref: 1, tag: 'button' }] }; },
-      async click() { await sleep(20); return { ok: true }; },
-      async waitForSettle() { await sleep(30); },
+      async takeSnapshot() { await delay(20); return { url: tab.url, interactiveElements: [{ ref: 1, tag: 'button' }] }; },
+      async click() { await delay(20); return { ok: true }; },
+      async waitForSettle() { await delay(30); },
       hasBlockingDialog() { return false; },
     };
     let turns = 0;
     const bridge = {
       async queryAction() {
         turns += 1;
-        await sleep(25);
+        await delay(25);
         const usage = { inputTokens: 1000 * turns, outputTokens: 10, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 1000 * turns + 10 };
         const timings = { queueMs: 1, sessionMs: turns === 1 ? 400 : 0, modelMs: 20 };
         return turns === 1
@@ -21426,7 +21425,7 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   cdp.noteRequestStart('sse', 'EventSource');
   cdp.noteRequestStart('beacon', 'Ping');
   cdp.noteRequestStart('poll', 'Fetch');
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await delay(5);
   let started = Date.now();
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
   assert.ok(Date.now() - started < 400, 'requests opened before the action do not block settle');
@@ -21981,7 +21980,7 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
       if (options.contextId) {
         frameReads += 1;
         if (failFrameRead) throw new Error('frame read error');
-        if (delayFrameReadMs > 0) await new Promise((resolve) => setTimeout(resolve, delayFrameReadMs));
+        if (delayFrameReadMs > 0) await delay(delayFrameReadMs);
         const result = {
           url: `https://frame-${options.contextId - 10}.example/`,
           interactiveElements: [{ ref: options.contextId * 100, text: `frame-btn-${options.contextId - 10}`, tag: 'button' }],
@@ -22514,7 +22513,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       timeoutMs: 80,
     }, async (scope, meta) => {
       const frameId = meta.sessionId.replace('session-', 'frame-');
-      await new Promise((resolve) => setTimeout(resolve, delays[frameId] || 0));
+      await delay(delays[frameId] || 0);
       return { read: true, id: frameId };
     });
     const hangDuration = Date.now() - hangStart;
@@ -22559,7 +22558,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       const basesMatch = String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/);
       const bases = basesMatch ? JSON.parse(basesMatch[1]) : [0];
       const isFirst = evalTarget.sessionId === 'session-1';
-      await new Promise((resolve) => setTimeout(resolve, isFirst ? 40 : 5));
+      await delay(isFirst ? 40 : 5);
       if (bases.length < 2) {
         return { refBlocksRequired: 2 };
       }
@@ -22638,7 +22637,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
         if (hang.has(params.frameId)) return new Promise(() => {});
         stats.active += 1;
         stats.peak = Math.max(stats.peak, stats.active);
-        await new Promise((resolve) => setTimeout(resolve, worldDelay(params.frameId)));
+        await delay(worldDelay(params.frameId));
         stats.active -= 1;
         return { executionContextId: ids.indexOf(params.frameId) + 1 };
       }
@@ -22708,7 +22707,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
 
   const slowFind = makeCtl({ ids: ['frame-1', 'frame-2'] });
   slowFind.ctl.evaluate = async (evalTarget, script, { contextId } = {}) => {
-    if (contextId === 1) await new Promise((resolve) => setTimeout(resolve, 1600));
+    if (contextId === 1) await delay(1600);
     return { ok: true, listed: true, blocked: false, text: `found in ${contextId}` };
   };
   const slowMatch = await slowFind.ctl.findInChildFrames({ tabId: 12 }, 'mock-find-script');
@@ -23023,7 +23022,7 @@ async function testQueryDistinctCrossOriginFrames() {
     lookupCount += 1;
     activeLookups += 1;
     peakLookups = Math.max(peakLookups, activeLookups);
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await delay(1);
     activeLookups -= 1;
     return lookupFrame(target);
   };
