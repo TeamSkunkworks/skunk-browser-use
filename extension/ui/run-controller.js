@@ -22,6 +22,19 @@ export function createRunController({ state, dom, services, api }) {
   }
 
   async function validateSubmitPrerequisites(goal, options, request) {
+    function refuseSubmit(reason, getMessage) {
+      if (!options?.silentRefusal) {
+        api.showSubmitRefusal(goal, getMessage(), {
+          badge: t('refuse.badge'),
+          title: t('refuse.title'),
+          note: options?.note || '',
+          forceScroll: !options?.isScheduled && !options?.mcp,
+        });
+      }
+      options?.onRefused?.(reason);
+      return false;
+    }
+
     const batchBusy = Boolean(state.activeBatch && !options?.batchMeta);
     const evaluation = evaluateSubmitPrerequisites({
       runActive: state.runActive || batchBusy,
@@ -38,23 +51,9 @@ export function createRunController({ state, dom, services, api }) {
           api.showBusySubmitRefusal(goal, options?.note, !options?.isScheduled && !options?.mcp);
         }
       } else if (evaluation.reason === 'bridge_offline') {
-        if (!options?.silentRefusal) {
-          api.showSubmitRefusal(goal, t('refuse.bridgeOffline'), {
-            badge: t('refuse.badge'),
-            title: t('refuse.title'),
-            note: options?.note || '',
-            forceScroll: !options?.isScheduled && !options?.mcp,
-          });
-        }
+        return refuseSubmit(evaluation.reason, () => t('refuse.bridgeOffline'));
       } else if (evaluation.reason === 'agy_not_ready') {
-        if (!options?.silentRefusal) {
-          api.showSubmitRefusal(goal, t('refuse.agyNotReady', { cli: agentCliName(options.agent.backend) }), {
-            badge: t('refuse.badge'),
-            title: t('refuse.title'),
-            note: options?.note || '',
-            forceScroll: !options?.isScheduled && !options?.mcp,
-          });
-        }
+        return refuseSubmit(evaluation.reason, () => t('refuse.agyNotReady', { cli: agentCliName(options.agent.backend) }));
       }
       options?.onRefused?.(evaluation.reason);
       return false;
@@ -89,16 +88,7 @@ export function createRunController({ state, dom, services, api }) {
     }
     if (request.cancelled || options.mcpRun?.cancelled) return false;
     if (!options.targetTabId) {
-      if (!options?.silentRefusal) {
-        api.showSubmitRefusal(goal, t('refuse.noTab'), {
-          badge: t('refuse.badge'),
-          title: t('refuse.title'),
-          note: options?.note || '',
-          forceScroll: !options?.isScheduled && !options?.mcp,
-        });
-      }
-      options?.onRefused?.('no_tab');
-      return false;
+      return refuseSubmit('no_tab', () => t('refuse.noTab'));
     }
     options.onTargetTabResolved?.(options.targetTabId);
 
