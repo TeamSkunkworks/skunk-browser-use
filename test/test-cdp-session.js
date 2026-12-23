@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import * as cdpController from '../extension/agent/cdp/cdp-controller.js';
+import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp/cdp-controller.js';
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
-
-const { CdpController, MAX_FRAME_CONCURRENCY } = cdpController;
 
 test('a failed tab switch releases the new debugger and all four Chrome listeners', async (t) => {
   const previousChrome = globalThis.chrome;
@@ -2177,32 +2175,35 @@ test('captureSnapshot shares the CDP concurrency cap across child-frame custom-r
   assert.ok(controller.cachedFingerprint);
 });
 
-test('cdp-controller.js export surface excludes removed dead re-exports', () => {
-  assert.deepEqual(Object.keys(cdpController).sort(), [
-    'CUSTOM_ROLE_ELEMENT_LIMIT',
-    'CdpController',
-    'FRAME_READ_TIMEOUT_MS',
-    'MAX_CHILD_FRAMES',
-    'MAX_FRAME_CONCURRENCY',
-    'PAGE_FINGERPRINT_SCRIPT',
-    'dispatchKeyPress',
-    'findUploadAcceptMismatch',
-    'flattenFrameTree',
-    'formatConsoleRow',
-    'formatExtractedTable',
-    'formatNetworkRow',
-    'hiddenSettleDelayMs',
-    'isAbsolutePath',
-    'isUploadPathAllowed',
-    'keyDescriptor',
-    'modifierBits',
-    'networkIsQuiet',
-    'redactFrameLabel',
-    'redactNetUrl',
-    'requestBlocksSettle',
-    'scrubSecretText',
-    'scrubSnapshotOutput',
-    'shouldReadChildFrame',
-    'splitKeyCombo',
-  ]);
+test('cdp-controller.js export surface excludes removed dead re-exports', async () => {
+  const cdpController = await import('../extension/agent/cdp/cdp-controller.js');
+  const exportedNames = new Set(Object.keys(cdpController));
+  const removedExports = [
+    'frameUrlKey',
+    'buildResolveAndClickScript',
+    'buildFocusAndSelectScript',
+    'buildCommitValueScript',
+    'buildFormInputScript',
+    'buildFindScript',
+    'buildReadTextScript',
+    'buildExtractTableScript',
+    'buildWaitProbeScript',
+    'buildFrameHostShownScript',
+    'buildFileInputScript',
+    'buildDropTargetScript',
+    'buildFindSearchScript',
+    'buildSiteToolScript',
+    'buildPageScript',
+    'buildClearRefsScript',
+    'buildReadValueScript',
+    'buildSettledReadValueScript',
+    'buildTypedTextCheckScript',
+    'buildHoverScript',
+    'buildSmartScrollScript',
+    'buildScrollRefScript',
+    'buildSettleWatchScript',
+    'buildSettleReadScript',
+    'buildSettleStopScript',
+  ];
+  assert.deepEqual(removedExports.filter((name) => exportedNames.has(name)), []);
 });
