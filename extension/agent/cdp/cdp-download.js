@@ -6,6 +6,19 @@ function addDownload(downloads, entry) {
   if (downloads.length > 20) downloads.shift();
 }
 
+function recordUnconfirmedDownload(controller, { guidPrefix, filename, url, byteLength }) {
+  const downloadEntry = {
+    guid: `${guidPrefix}-${Date.now()}`,
+    filename,
+    url: url ? redactNetUrl(url, (text) => controller.secretVault.redact(text)) : '',
+    state: 'unconfirmed',
+    received: 0,
+    total: byteLength,
+  };
+  addDownload(controller.downloads, downloadEntry);
+  return { ok: true, downloadState: downloadEntry.state, detail: formatDownloadRow(downloadEntry) };
+}
+
 function formatDownloadRow(row) {
   return [row.state, row.filename, row.url].filter(Boolean).join(' ');
 }
@@ -117,19 +130,13 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       const blob = new Blob(chunks, { type: 'application/pdf' });
       if (!saveBlobToFile(blob, safeName)) return failedPdf('download_failed');
 
-      const redactedUrl = targetUrl ? redactNetUrl(targetUrl, (text) => controller.secretVault.redact(text)) : '';
       const pageText = pages === 1 ? '1 page' : `${pages} pages`;
-      const downloadEntry = {
-        guid: `pdf-${Date.now()}`,
+      return recordUnconfirmedDownload(controller, {
+        guidPrefix: 'pdf',
         filename: `${safeName} (${pageText})`,
-        url: redactedUrl,
-        state: 'unconfirmed',
-        received: 0,
-        total: byteLength,
-      };
-      addDownload(controller.downloads, downloadEntry);
-
-      return { ok: true, downloadState: downloadEntry.state, detail: formatDownloadRow(downloadEntry) };
+        url: targetUrl,
+        byteLength,
+      });
     } catch (err) {
       if (err?.isDialogOpened) throw err;
       return failedPdf(err?.message || 'pdf_failed');
@@ -161,14 +168,10 @@ export async function saveDownload(controller, tabId, { content, format, filenam
   const safeName = sanitizeDownloadFilename(filename, fmt, tab?.title);
   const blob = new Blob([payload], { type: mimeType });
   if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
-  const downloadEntry = {
-    guid: `download-${Date.now()}`,
+  return recordUnconfirmedDownload(controller, {
+    guidPrefix: 'download',
     filename: safeName,
-    url: tab?.url ? redactNetUrl(tab.url, (text) => controller.secretVault.redact(text)) : '',
-    state: 'unconfirmed',
-    received: 0,
-    total: byteLength,
-  };
-  addDownload(controller.downloads, downloadEntry);
-  return { ok: true, downloadState: downloadEntry.state, detail: formatDownloadRow(downloadEntry) };
+    url: tab?.url,
+    byteLength,
+  });
 }
