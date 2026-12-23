@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { DuplicateShortcutError, SchedulerManager } from '../extension/schedule/scheduler.js';
+import { markShortcutExecutedForTest } from './test-helpers.js';
 
 function createMemoryStorage(initial = {}) {
   const store = { ...initial };
@@ -205,7 +206,7 @@ test('changing daily schedule from 09:00 to 10:00 does not backfill occurrence b
     const at0900 = new Date(2026, 4, 10, 9, 0, 0, 0);
     const dueAt0900 = await scheduler.checkDueSchedules(at0900);
     assert.equal(dueAt0900.length, 1);
-    await scheduler.markExecuted(item.id, dueAt0900[0].occurrenceTimestamp);
+    await markShortcutExecutedForTest(scheduler, item.id, dueAt0900[0].occurrenceTimestamp);
 
     const editAt1030 = new Date(2026, 4, 10, 10, 30, 0, 0);
     await scheduler.saveShortcut({

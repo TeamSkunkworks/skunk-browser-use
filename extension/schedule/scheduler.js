@@ -85,7 +85,7 @@ function assignResultSchema(record, shortcut) {
   else delete record.resultSchema;
 }
 
-function toMillis(d) {
+export function toMillis(d) {
   return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
 }
 
@@ -694,22 +694,6 @@ export class SchedulerManager {
 
     if (recoveredWatch) await persistShortcuts(list);
     return due;
-  }
-
-  async markExecuted(shortcutId, now = new Date()) {
-    return this.withShortcutLock(() => this.markExecutedBody(shortcutId, now));
-  }
-
-  async markExecutedBody(shortcutId, now = new Date()) {
-    const list = await this.readShortcutsBody(now);
-    const item = list.find((s) => s.id === shortcutId);
-    if (!item || !item.schedule) return;
-
-    item.schedule.lastRunTimestamp = toMillis(now);
-    if (item.schedule.type === 'once') item.schedule.enabled = false;
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ savedShortcuts: list });
-    }
   }
 
   async markWatchExecuted({ id, schedule: watch, occurrenceTimestamp }, now = new Date()) {

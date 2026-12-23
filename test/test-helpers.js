@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { toMillis } from '../extension/schedule/scheduler.js';
 
 const SYSTEM_TMPDIR = os.tmpdir();
 const WORKTREE_ROOT = path.resolve(import.meta.dirname, '..');
@@ -134,4 +135,20 @@ export function ensureMockAgy() {
 
 export function wsAuth(token) {
   return ['agy-bridge', `agy-auth.${Buffer.from(token).toString('base64url')}`];
+}
+
+export async function markShortcutExecutedForTest(scheduler, shortcutId, now = new Date()) {
+  return scheduler.withShortcutLock(async () => {
+    const list = await scheduler.readShortcutsBody(now);
+    const item = list.find((s) => s.id === shortcutId);
+    if (!item || !item.schedule) {
+      throw new Error(`Scheduled shortcut not found: ${shortcutId}`);
+    }
+
+    item.schedule.lastRunTimestamp = toMillis(now);
+    if (item.schedule.type === 'once') item.schedule.enabled = false;
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ savedShortcuts: list });
+    }
+  });
 }

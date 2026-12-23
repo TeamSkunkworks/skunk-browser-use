@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, watchStateChanged } from '../extension/schedule/scheduler.js';
 import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
+import { markShortcutExecutedForTest } from './test-helpers.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -61,7 +62,7 @@ for (const [scenario, change] of [
   ['the user edits the schedule time', (s, item) => s.saveShortcut(
     shortcutFor(item.id, { ...item.schedule, time: '10:00' }), at(10, 9, 1),
   )],
-  ['a later run advances the cursor', (s, item) => s.markExecuted(item.id, at(10, 9, 1))],
+  ['a later run advances the cursor', (s, item) => markShortcutExecutedForTest(s, item.id, at(10, 9, 1))],
 ]) {
   test(`a late refusal preserves the recurring schedule when ${scenario}`, () => withScheduler(async (s) => {
     await s.saveShortcut(shortcutFor('daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));
@@ -125,8 +126,8 @@ test('daily, weekly and monthly schedules fire once per occurrence and catch up 
 
   assert.deepEqual(await dueIds(s, at(10, 8, 30)), []);
   assert.deepEqual(await dueIds(s, at(10, 9, 0)), ['sc_daily', 'sc_weekly']);
-  await s.markExecuted('sc_daily', at(10, 9, 0));
-  await s.markExecuted('sc_weekly', at(10, 9, 0));
+  await markShortcutExecutedForTest(s, 'sc_daily', at(10, 9, 0));
+  await markShortcutExecutedForTest(s, 'sc_weekly', at(10, 9, 0));
   assert.deepEqual(await dueIds(s, at(10, 10, 0)), []);
   assert.ok((await dueIds(s, at(15, 14, 30))).includes('sc_monthly'));
   assert.ok((await dueIds(s, at(11, 9, 15))).includes('sc_daily'));
@@ -155,9 +156,12 @@ test('once schedule saved with a past local date and time is rejected', () => wi
   assert.deepEqual(await s.getShortcuts(), []);
 }));
 
-test('markExecuted disables a once schedule while keeping the shortcut and its command usable', () => withScheduler(async (s) => {
+test('markScheduledOccurrenceAccepted disables a once schedule while keeping the shortcut and its command usable', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_once', once('2026-11-12', '09:30')), at(10, 8));
-  await s.markExecuted('sc_once', at(12, 15, 0));
+  const [due] = await s.checkDueSchedules(at(12, 15, 0));
+  assert.equal(due?.id, 'sc_once');
+  assert.equal(await s.beginScheduledOccurrence(due), true);
+  assert.equal((await s.markScheduledOccurrenceAccepted(due, at(12, 15, 0)))?.status, 'accepted');
   assert.deepEqual(await dueIds(s, at(12, 15, 30)), []);
   assert.deepEqual(await dueIds(s, at(13, 10, 0)), []);
 
@@ -175,7 +179,7 @@ test('markExecuted disables a once schedule while keeping the shortcut and its c
 
 test('editing a completed once schedule to a future date executes it again', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_once', once('2026-11-12', '09:30')), at(10, 8));
-  await s.markExecuted('sc_once', at(12, 9, 30));
+  await markShortcutExecutedForTest(s, 'sc_once', at(12, 9, 30));
 
   await s.saveShortcut(shortcutFor('sc_once', once('2026-11-12', '09:30'), { prompt: 'same date' }), at(13, 10));
   assert.deepEqual(await dueIds(s, at(13, 10, 0)), []);
@@ -193,12 +197,12 @@ test('interval schedule fires on anchored occurrences and includes the window en
   assert.deepEqual(await dueIds(s, at(10, 14, 59)), []);
   assert.deepEqual(await dueIds(s, at(10, 15, 0)), ['sc_every']);
 
-  await s.markExecuted('sc_every', at(10, 15, 0));
+  await markShortcutExecutedForTest(s, 'sc_every', at(10, 15, 0));
   assert.deepEqual(await dueIds(s, at(10, 17, 59)), []);
   assert.deepEqual(await dueIds(s, at(10, 18, 0)), ['sc_every']);
   assert.deepEqual(await dueIds(s, new Date(2026, 10, 10, 18, 0, 59, 0)), ['sc_every']);
 
-  await s.markExecuted('sc_every', at(10, 18, 0));
+  await markShortcutExecutedForTest(s, 'sc_every', at(10, 18, 0));
   assert.deepEqual(await dueIds(s, at(10, 18, 30)), []);
   assert.deepEqual(await dueIds(s, at(11, 8, 59)), []);
   assert.deepEqual(await dueIds(s, at(11, 9, 0)), ['sc_every']);
@@ -206,10 +210,10 @@ test('interval schedule fires on anchored occurrences and includes the window en
 
 test('interval schedule catches up only the latest missed occurrence once', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));
-  await s.markExecuted('sc_every', at(11, 9, 0));
+  await markShortcutExecutedForTest(s, 'sc_every', at(11, 9, 0));
 
   assert.deepEqual(await dueIds(s, at(11, 13, 30)), ['sc_every']);
-  await s.markExecuted('sc_every', at(11, 13, 30));
+  await markShortcutExecutedForTest(s, 'sc_every', at(11, 13, 30));
   assert.deepEqual(await dueIds(s, at(11, 14, 0)), []);
   assert.deepEqual(await dueIds(s, at(11, 14, 59)), []);
   assert.deepEqual(await dueIds(s, at(11, 15, 0)), ['sc_every']);
@@ -225,7 +229,7 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
         await s.saveShortcut(shortcutFor('sc_dst', interval({
           intervalHours: 1, startTime: '00:30', endTime: '06:00',
         })), new Date(2026, 2, day - 1, 12));
-        await s.markExecuted('sc_dst', local(1, 30));
+        await markShortcutExecutedForTest(s, 'sc_dst', local(1, 30));
         const fires = [];
         for (let tick = local(1, 30).getTime() + 60000; tick < local(4, 0).getTime(); tick += 60000) {
           const now = new Date(tick);
@@ -234,7 +238,7 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
           for (const item of due) {
             assert.ok(item.occurrenceTimestamp <= tick);
             fires.push(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
-            await s.markExecuted(item.id, now);
+            await markShortcutExecutedForTest(s, item.id, now);
             assert.deepEqual(await dueIds(s, now), []);
           }
         }
@@ -249,14 +253,14 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
       assert.deepEqual(await dueIds(s, local(3, 10)), []);
       assert.deepEqual(await dueIds(s, local(3, 29)), []);
       assert.deepEqual(await dueIds(s, local(3, 30)), ['sc_gap_save']);
-      await s.markExecuted('sc_gap_save', local(3, 30));
+      await markShortcutExecutedForTest(s, 'sc_gap_save', local(3, 30));
       assert.deepEqual(await dueIds(s, local(3, 31)), []);
     });
     await withScheduler(async (s) => {
       await s.saveShortcut(shortcutFor('sc_fall', interval({
         intervalHours: 1, startTime: '00:30', endTime: '06:00',
       })), new Date('2026-10-31T12:00:00-04:00'));
-      await s.markExecuted('sc_fall', new Date('2026-11-01T00:30:00-04:00'));
+      await markShortcutExecutedForTest(s, 'sc_fall', new Date('2026-11-01T00:30:00-04:00'));
       const fires = [];
       const stop = new Date('2026-11-01T03:00:00-05:00').getTime();
       for (let tick = new Date('2026-11-01T01:00:00-04:00').getTime(); tick <= stop; tick += 60000) {
@@ -265,7 +269,7 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
         for (const item of due) {
           assert.ok(item.occurrenceTimestamp <= tick);
           fires.push(now.toISOString());
-          await s.markExecuted(item.id, now);
+          await markShortcutExecutedForTest(s, item.id, now);
         }
       }
       assert.deepEqual(fires, ['2026-11-01T05:30:00.000Z', '2026-11-01T07:30:00.000Z']);
@@ -278,12 +282,12 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
       const dueAt310 = await s.checkDueSchedules(local(3, 10));
       assert.equal(dueAt310.length, 1);
       assert.equal(dueAt310[0].occurrenceTimestamp, local(1, 30).getTime());
-      await s.markExecuted('sc_gap_catchup', local(3, 10));
+      await markShortcutExecutedForTest(s, 'sc_gap_catchup', local(3, 10));
       assert.deepEqual(await dueIds(s, local(3, 15)), []);
       const dueAt330 = await s.checkDueSchedules(local(3, 30));
       assert.equal(dueAt330.length, 1);
       assert.equal(dueAt330[0].occurrenceTimestamp, local(3, 30).getTime());
-      await s.markExecuted('sc_gap_catchup', local(3, 30));
+      await markShortcutExecutedForTest(s, 'sc_gap_catchup', local(3, 30));
       assert.deepEqual(await dueIds(s, local(3, 35)), []);
     });
     await withScheduler(async (s) => {
@@ -309,7 +313,7 @@ test('interval schedule runs a DST-shifted last occurrence once inside the shift
       await s.saveShortcut(shortcutFor('sc_dst_end', interval({
         intervalHours: 1, startTime: '01:30', endTime: '02:30',
       })), local(7, 12, 0));
-      await s.markExecuted('sc_dst_end', local(8, 1, 30));
+      await markShortcutExecutedForTest(s, 'sc_dst_end', local(8, 1, 30));
       const fires = [];
       for (let tick = local(8, 1, 30).getTime() + 60000; tick <= local(8, 4, 0).getTime(); tick += 60000) {
         const now = new Date(tick);
@@ -321,12 +325,12 @@ test('interval schedule runs a DST-shifted last occurrence once inside the shift
           const validatedEndOfMinute = await s.validateScheduledOccurrence(item, local(8, 3, 30, 59));
           assert.equal(validatedEndOfMinute?.occurrenceTimestamp, item.occurrenceTimestamp);
           fires.push(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
-          await s.markExecuted(item.id, now);
+          await markShortcutExecutedForTest(s, item.id, now);
         }
       }
       assert.deepEqual(fires, ['03:30']);
 
-      await s.markExecuted('sc_dst_end', local(9, 1, 30));
+      await markShortcutExecutedForTest(s, 'sc_dst_end', local(9, 1, 30));
       assert.deepEqual(await dueIds(s, local(9, 2, 30)), ['sc_dst_end']);
       assert.deepEqual(await dueIds(s, local(9, 2, 31)), []);
       assert.deepEqual(await dueIds(s, local(9, 3, 30)), []);
@@ -337,7 +341,7 @@ test('interval schedule runs a DST-shifted last occurrence once inside the shift
       await s.saveShortcut(shortcutFor('sc_dst_end_miss', interval({
         intervalHours: 1, startTime: '01:30', endTime: '02:30',
       })), new Date(2026, 2, 7, 12, 0));
-      await s.markExecuted('sc_dst_end_miss', local(1, 30));
+      await markShortcutExecutedForTest(s, 'sc_dst_end_miss', local(1, 30));
       const [due] = await s.checkDueSchedules(local(3, 30));
       assert.equal(due.occurrenceTimestamp, local(3, 30).getTime());
       assert.deepEqual(await dueIds(s, local(3, 31)), []);
@@ -349,7 +353,7 @@ test('interval schedule runs a DST-shifted last occurrence once inside the shift
       await s.saveShortcut(shortcutFor('sc_dst_last_after_end', interval({
         intervalHours: 1, startTime: '01:30', endTime: '03:00',
       })), new Date(2026, 2, 7, 12, 0));
-      await s.markExecuted('sc_dst_last_after_end', local(1, 30));
+      await markShortcutExecutedForTest(s, 'sc_dst_last_after_end', local(1, 30));
       const [due] = await s.checkDueSchedules(local(3, 30));
       assert.equal(due.occurrenceTimestamp, local(3, 30).getTime());
       assert.equal((await s.validateScheduledOccurrence(due, local(3, 30)))?.occurrenceTimestamp, local(3, 30).getTime());
@@ -363,7 +367,7 @@ test('interval schedule runs a DST-shifted last occurrence once inside the shift
 
 test('interval schedule is suppressed outside the window and resumes at the next window start', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));
-  await s.markExecuted('sc_every', at(11, 15, 0));
+  await markShortcutExecutedForTest(s, 'sc_every', at(11, 15, 0));
 
   assert.deepEqual(await dueIds(s, at(11, 18, 1)), []);
   assert.deepEqual(await dueIds(s, at(11, 20, 0)), []);
@@ -416,7 +420,7 @@ test('invalid once dates are rejected on save', () => withScheduler(async (s) =>
 
 test('duplicate command still rejects while a completed once shortcut holds it', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_once', once('2026-11-12', '09:30')), at(10, 8));
-  await s.markExecuted('sc_once', at(12, 9, 30));
+  await markShortcutExecutedForTest(s, 'sc_once', at(12, 9, 30));
   await assert.rejects(
     s.saveShortcut({ id: 'sc_other', command: '/sc_once', prompt: 'x', schedule: { enabled: false, type: 'daily', time: '09:00' } }, at(13, 10)),
     DuplicateShortcutError,
@@ -427,7 +431,7 @@ test('unchanged past once schedule resaved while enabled keeps its missed catch-
   await s.saveShortcut(shortcutFor('sc_once', once('2026-11-12', '09:30')), at(10, 8));
   await s.saveShortcut(shortcutFor('sc_once', once('2026-11-12', '09:30'), { prompt: 'resaved' }), at(13, 10));
   assert.deepEqual(await dueIds(s, at(13, 10, 0)), ['sc_once']);
-  await s.markExecuted('sc_once', at(13, 10, 0));
+  await markShortcutExecutedForTest(s, 'sc_once', at(13, 10, 0));
   assert.deepEqual(await dueIds(s, at(13, 11, 0)), []);
 }));
 
@@ -449,7 +453,7 @@ test('watch schedules reject non-https urls and intervals under 15 minutes', () 
 test('watch checks are due at creation, then once per interval after the last check', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
   assert.deepEqual(await dueIds(s, at(10, 9, 0)), ['w']);
-  await s.markExecuted('w', at(10, 9, 0));
+  await markShortcutExecutedForTest(s, 'w', at(10, 9, 0));
   assert.deepEqual(await dueIds(s, at(10, 9, 29)), []);
   assert.deepEqual(await dueIds(s, at(10, 9, 30)), ['w']);
 }));
@@ -458,23 +462,23 @@ test('a watch resumes on its normal interval after the clock moves back', () => 
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9));
   const jumped = at(12, 9);
   assert.deepEqual(await dueIds(s, jumped), ['w']);
-  await s.markExecuted('w', jumped);
+  await markShortcutExecutedForTest(s, 'w', jumped);
 
   assert.deepEqual(await dueIds(s, at(10, 10)), []);
   const restarted = new SchedulerManager();
   assert.deepEqual(await dueIds(restarted, at(10, 10, 15)), []);
   assert.deepEqual(await dueIds(restarted, at(10, 10, 29)), []);
   assert.deepEqual(await dueIds(restarted, at(10, 10, 30)), ['w']);
-  await restarted.markExecuted('w', at(10, 10, 30));
+  await markShortcutExecutedForTest(restarted, 'w', at(10, 10, 30));
   assert.deepEqual(await dueIds(restarted, at(10, 10, 31)), []);
   assert.deepEqual(await dueIds(restarted, at(10, 11)), ['w']);
 }));
 
 test('a watch check missed for hours runs once and does not queue the missed slots', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
-  await s.markExecuted('w', at(10, 9, 0));
+  await markShortcutExecutedForTest(s, 'w', at(10, 9, 0));
   assert.deepEqual(await dueIds(s, at(10, 15, 0)), ['w']);
-  await s.markExecuted('w', at(10, 15, 0));
+  await markShortcutExecutedForTest(s, 'w', at(10, 15, 0));
   assert.deepEqual(await dueIds(s, at(10, 15, 29)), []);
 }));
 
@@ -507,7 +511,7 @@ test('a legacy started marker without execution confirmation restores its digest
   await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
   await s.saveWatchDigest('w', 'before', schedule);
   const [due] = await s.checkDueSchedules(at(10, 8, 30));
-  await s.markExecuted('w', at(10, 8, 30));
+  await markShortcutExecutedForTest(s, 'w', at(10, 8, 30));
   assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
 
   const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
@@ -526,7 +530,7 @@ test('an unstarted watch run restores its digest after the scheduler restarts', 
   await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
   await s.saveWatchDigest('w', 'before', schedule);
   const [due] = await s.checkDueSchedules(at(10, 8, 30));
-  await s.markExecuted('w', at(10, 8, 30));
+  await markShortcutExecutedForTest(s, 'w', at(10, 8, 30));
   assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
 
   const restarted = new SchedulerManager();
@@ -541,7 +545,7 @@ test('an execution-started watch run keeps its consumed digest after the schedul
   await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
   await s.saveWatchDigest('w', 'before', schedule);
   const [due] = await s.checkDueSchedules(at(10, 8, 30));
-  await s.markExecuted('w', at(10, 8, 30));
+  await markShortcutExecutedForTest(s, 'w', at(10, 8, 30));
   assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
   assert.equal(await s.markWatchRunExecutionStarted('w', schedule, due.occurrenceTimestamp), true);
   assert.equal(await s.finishWatchRun('w', schedule, due.occurrenceTimestamp), true);
@@ -557,7 +561,7 @@ test('a watch run cancelled after its start marker restores its digest', () => w
   await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
   await s.saveWatchDigest('w', 'before', schedule);
   const [due] = await s.checkDueSchedules(at(10, 8, 30));
-  await s.markExecuted('w', at(10, 8, 30));
+  await markShortcutExecutedForTest(s, 'w', at(10, 8, 30));
   assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
   assert.equal(await s.markWatchRunExecutionStarted('w', schedule, due.occurrenceTimestamp), true);
   assert.equal(await s.finishWatchRun('w', schedule, due.occurrenceTimestamp, false), true);
@@ -573,7 +577,7 @@ test('watch settings changes discard an unfinished run record', () => withSchedu
   await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
   await s.saveWatchDigest('w', 'before', schedule);
   const [due] = await s.checkDueSchedules(at(10, 8, 30));
-  await s.markExecuted('w', at(10, 8, 30));
+  await markShortcutExecutedForTest(s, 'w', at(10, 8, 30));
   assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
 
   await s.saveShortcut(shortcutFor('w', watchSchedule({ mode: 'notify' })), at(10, 8, 35));
@@ -750,4 +754,19 @@ test('a slow watch check that crosses into the next interval still completes its
   assert.equal(await s.markWatchExecuted(due, completedAt), true);
   const [saved] = await s.getShortcuts(completedAt);
   assert.equal(saved.schedule.lastRunTimestamp, completedAt.getTime());
+}));
+
+test('markShortcutExecutedForTest rejects unknown shortcut IDs and shortcuts without a schedule', () => withScheduler(async (s) => {
+  await assert.rejects(
+    markShortcutExecutedForTest(s, 'missing_id', at(10, 9, 0)),
+    { message: 'Scheduled shortcut not found: missing_id' },
+  );
+
+  await globalThis.chrome.storage.local.set({
+    savedShortcuts: [{ id: 'plain', command: '/plain', title: 'plain', prompt: 'run plain' }],
+  });
+  await assert.rejects(
+    markShortcutExecutedForTest(s, 'plain', at(10, 9, 0)),
+    { message: 'Scheduled shortcut not found: plain' },
+  );
 }));
