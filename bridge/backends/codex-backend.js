@@ -7,6 +7,7 @@ import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './
 import { CLI_GROUP_STOP_TIMEOUT_MS } from './cli-process-group.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
+import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
 
 const CODEX_AUTH_FAILURE = /\b(?:incorrect|missing) api key\b/i;
 const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
@@ -278,13 +279,10 @@ function invalidateStatus() {
 
 async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS_TIMEOUT_MS }) {
   if (!cli) {
-    return {
-      installed: false,
-      loggedIn: false,
-      reason: 'notInstalled',
+    return cliNotInstalledStatus({
       error: 'Install Codex CLI or set CODEX_PATH.',
       errorKey: 'bridge.status.codex.notInstalled',
-    };
+    });
   }
   if (force) rejectedApiKeys.delete(cli.path);
   const apiKey = envValue(cli.env ?? {}, 'CODEX_API_KEY')?.trim();
@@ -345,14 +343,10 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       errorKey: 'bridge.status.codex.unknownStatus',
     };
   } catch (err) {
-    const missing = err.code === 'ENOENT';
-    return {
-      installed: !missing,
-      loggedIn: false,
-      reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
-      error: missing ? 'Codex CLI could not be launched.' : err.message,
-      ...(missing ? { errorKey: 'bridge.status.codex.launchFailed' } : {}),
-    };
+    return classifyCliStatusError(err, {
+      error: 'Codex CLI could not be launched.',
+      errorKey: 'bridge.status.codex.launchFailed',
+    });
   }
 }
 
