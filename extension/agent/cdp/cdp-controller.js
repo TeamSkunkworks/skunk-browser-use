@@ -94,14 +94,31 @@ function settleBeforeDeadline(task, deadline) {
 
 async function runLimited(items, limit, fn) {
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
-      const item = items[next];
+    while (!failed && next < items.length) {
+      const index = next;
+      const item = items[index];
       next += 1;
-      await fn(item);
+      try {
+        await fn(item, index);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+function compareKeyTuples(a, b) {
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const left = a[index] ?? '';
+    const right = b[index] ?? '';
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return 0;
 }
 
 function createCommandLimiter(limit) {
@@ -435,22 +452,45 @@ export class CdpController extends CdpSessionManager {
     const readingFrames = new Set();
     const sessionFrames = new Set();
     const outcomes = new Map();
+    const filterSkipped = [];
+    let pendingIndices = null;
+    let pendingCursor = 0;
     let nextIndex = 0;
     let realSuccessCount = 0;
     let blankSuccessCount = 0;
     let blankEvaluatedCount = 0;
     let stopped = false;
 
+    const nextCandidateIndex = () => {
+      if (pendingIndices) {
+        if (pendingCursor < pendingIndices.length) {
+          const index = pendingIndices[pendingCursor];
+          pendingCursor += 1;
+          return index;
+        }
+        return -1;
+      }
+      if (nextIndex < rawCandidates.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        return index;
+      }
+      return -1;
+    };
+
     const pickNext = () => {
       if (stopped || commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
         stopped = true;
         return null;
       }
-      while (nextIndex < rawCandidates.length) {
-        const index = nextIndex;
-        nextIndex += 1;
+      while (true) {
+        const index = nextCandidateIndex();
+        if (index < 0) return null;
         const cand = rawCandidates[index];
-        if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
+        if (!unknownChildUrl(cand) && !matchesCandidate(cand)) {
+          if (!pendingIndices) filterSkipped.push(index);
+          continue;
+        }
         if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           if (blankEvaluatedCount >= MAX_FRAME_PROBES) continue;
@@ -462,7 +502,6 @@ export class CdpController extends CdpSessionManager {
         }
         return { index, probeOnly: false };
       }
-      return null;
     };
 
     const worker = async () => {
@@ -478,8 +517,10 @@ export class CdpController extends CdpSessionManager {
       }
     };
     const runWorkers = async () => {
+      const remaining = pendingIndices ? pendingIndices.length - pendingCursor : rawCandidates.length - nextIndex;
+      if (remaining <= 0) return;
       const result = await settleBeforeDeadline(Promise.all(Array.from({
-        length: Math.min(concurrency, rawCandidates.length - nextIndex),
+        length: Math.min(concurrency, remaining),
       }, worker)), operationDeadline);
       if (!result.completed) {
         commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
@@ -509,6 +550,23 @@ export class CdpController extends CdpSessionManager {
       }
     }
     if (!stopped && nextIndex < rawCandidates.length) await runWorkers();
+    while (!stopped && filterSkipped.length) {
+      const retry = [];
+      const stillSkipped = [];
+      for (const index of filterSkipped) {
+        const cand = rawCandidates[index];
+        if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
+        if (matchesCandidate(cand)) retry.push(index);
+        else stillSkipped.push(index);
+      }
+      filterSkipped.length = 0;
+      filterSkipped.push(...stillSkipped);
+      if (!retry.length) break;
+      pendingIndices = retry;
+      pendingCursor = 0;
+      await runWorkers();
+      pendingIndices = null;
+    }
 
     const unread = [...treeFailures];
     const capSkipped = [];
@@ -769,10 +827,9 @@ export class CdpController extends CdpSessionManager {
     }
     const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
     try {
-      const nodes = [];
-      const roles = [];
+      const resolvedEntries = new Array(active.length);
       let incomplete = false;
-      for (const item of active) {
+      await runLimited(active, MAX_FRAME_CONCURRENCY, async (item, index) => {
         try {
           const resolved = await this.frameCommand(scope, 'DOM.resolveNode', {
             backendNodeId: item.backendDOMNodeId,
@@ -781,14 +838,23 @@ export class CdpController extends CdpSessionManager {
           });
           if (!resolved?.object?.objectId) {
             incomplete = true;
-            continue;
+            return;
           }
-          nodes.push({ objectId: resolved.object.objectId });
-          roles.push(item.role);
+          resolvedEntries[index] = {
+            node: { objectId: resolved.object.objectId },
+            role: item.role,
+          };
         } catch (err) {
           if (err?.isDialogOpened || isContextLostError(err)) throw err;
           incomplete = true;
         }
+      });
+      const nodes = [];
+      const roles = [];
+      for (const entry of resolvedEntries) {
+        if (!entry) continue;
+        nodes.push(entry.node);
+        roles.push(entry.role);
       }
       if (!nodes.length) {
         const value = await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
@@ -1200,9 +1266,12 @@ export class CdpController extends CdpSessionManager {
       if (complete && page.needsExternalFrames) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
         const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
-          concurrency: 1,
+          concurrency: MAX_FRAME_CONCURRENCY,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
-          deadline: Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS),
+          commandOptions: {
+            deadline: Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS),
+            commandLimiter: createCommandLimiter(MAX_FRAME_CONCURRENCY),
+          },
           filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
             || shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
@@ -1216,7 +1285,13 @@ export class CdpController extends CdpSessionManager {
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
-          keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint, childSignature]);
+          keys.push([
+            meta.frameId,
+            meta.sessionId,
+            meta.url,
+            inner?.fingerprint,
+            childSignature,
+          ].map((value) => String(value ?? '')));
         });
         const capCounts = new Map();
         for (const item of capSkipped) capCounts.set(item, (capCounts.get(item) || 0) + 1);
@@ -1234,6 +1309,7 @@ export class CdpController extends CdpSessionManager {
         discovery = await this.discoverCustomRoles(scoped);
         if (discovery.signature == null) complete = false;
       }
+      keys.sort(compareKeyTuples);
       fingerprint = complete && !this.temporaryFrameSessions.has(target)
         ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
     } catch (err) {

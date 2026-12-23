@@ -1648,3 +1648,529 @@ test('findSearch and find merge child-frame failure metadata and apply default f
   }
 });
 
+test('snapshotWithMatches resolves custom-role nodes with bounded concurrency, preserves order, and marks partial failures', async () => {
+  const controller = new CdpController();
+  const matches = Array.from({ length: 10 }, (_, index) => ({
+    backendDOMNodeId: index + 1,
+    role: index % 2 === 0 ? 'button' : 'tab',
+  }));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let started = 0;
+  const pending = new Map();
+  let callFunctionArgs = null;
+  const releasedGroups = [];
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'DOM.resolveNode') {
+      inFlight += 1;
+      started += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => {
+        pending.set(params.backendNodeId, resolve);
+        if (pending.size === MAX_FRAME_CONCURRENCY || started === matches.length) {
+          const batch = [...pending.entries()].reverse();
+          pending.clear();
+          queueMicrotask(() => {
+            for (const [, release] of batch) release();
+          });
+        }
+      });
+      inFlight -= 1;
+      if (params.backendNodeId === 3) return { object: {} };
+      if (params.backendNodeId === 7) throw new Error('No node with given id found');
+      return { object: { objectId: `obj-${params.backendNodeId}` } };
+    }
+    if (method === 'Runtime.evaluate') {
+      return { result: { objectId: 'holder-1' } };
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      callFunctionArgs = params.arguments;
+      return { result: { value: { url: 'https://example.com/', interactiveElements: [] } } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  const result = await controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, matches);
+  assert.equal(maxInFlight, MAX_FRAME_CONCURRENCY);
+  assert.equal(result.customRoleIncomplete, true);
+  assert.equal(releasedGroups.length, 1);
+
+  const expectedIds = [1, 2, 4, 5, 6, 8, 9, 10];
+  assert.deepEqual(
+    callFunctionArgs.slice(1).map((arg) => arg.objectId),
+    expectedIds.map((id) => `obj-${id}`),
+  );
+  assert.deepEqual(
+    callFunctionArgs[0].value,
+    expectedIds.map((id) => ((id - 1) % 2 === 0 ? 'button' : 'tab')),
+  );
+});
+
+test('snapshotWithMatches propagates dialog and context-lost errors while releasing the object group', async () => {
+  for (const makeError of [
+    () => Object.assign(new Error('dialog opened'), { isDialogOpened: true }),
+    () => new Error('Execution context was destroyed'),
+  ]) {
+    const controller = new CdpController();
+    const matches = Array.from({ length: 8 }, (_, index) => ({
+      backendDOMNodeId: index + 1,
+      role: 'button',
+    }));
+    const releasedGroups = [];
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'DOM.resolveNode') {
+        await Promise.resolve();
+        if (params.backendNodeId === 2) throw makeError();
+        return { object: { objectId: `obj-${params.backendNodeId}` } };
+      }
+      if (method === 'Runtime.releaseObjectGroup') {
+        releasedGroups.push(params.objectGroup);
+        return {};
+      }
+      return {};
+    };
+
+    await assert.rejects(
+      () => controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, matches),
+      (err) => Boolean(err?.isDialogOpened || /Execution context was destroyed/.test(err?.message || '')),
+    );
+    assert.equal(releasedGroups.length, 1);
+  }
+});
+
+test('captureSnapshot fingerprints external child frames concurrently and produces deterministic cache fingerprints regardless of completion order', async () => {
+  const childCount = MAX_FRAME_CONCURRENCY + 2;
+  const runWithOrder = async (reverse) => {
+    const controller = new CdpController();
+    controller.childSessions = new Map(Array.from({ length: childCount }, (_, index) => [
+      `child-${index}`,
+      { type: 'iframe', sessionId: `child-${index}`, url: `https://child-${index}.example/` },
+    ]));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let started = 0;
+    let readDomCalls = 0;
+    let reverseOrder = reverse;
+    const pending = new Map();
+
+    controller.sendCommand = async (target, method) => {
+      const sessionId = target.sessionId || '';
+      if (method === 'Page.getFrameTree') {
+        if (sessionId) {
+          return { frameTree: { frame: { id: `${sessionId}-root`, url: `https://${sessionId}.example/` } } };
+        }
+        return { frameTree: { frame: { id: 'root', url: 'https://example.com/' } } };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 1 };
+      }
+      if (method === 'Runtime.evaluate') {
+        if (sessionId) {
+          const index = Number(sessionId.replace('child-', ''));
+          inFlight += 1;
+          started += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => {
+            pending.set(index, resolve);
+            if (pending.size === MAX_FRAME_CONCURRENCY || started % childCount === 0) {
+              const batch = [...pending.entries()].sort((a, b) => (reverseOrder ? b[0] - a[0] : a[0] - b[0]));
+              pending.clear();
+              queueMicrotask(() => {
+                for (const [, release] of batch) release();
+              });
+            }
+          });
+          inFlight -= 1;
+          return {
+            result: {
+              value: {
+                url: `https://${sessionId}.example/`,
+                fingerprint: `fp-${sessionId}`,
+                roleCandidateCount: 0,
+                externalFrameUrls: [],
+              },
+            },
+          };
+        }
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/',
+              fingerprint: 'fp-main',
+              needsExternalFrames: true,
+              externalFrameUrls: [],
+              roleCandidateCount: 0,
+            },
+          },
+        };
+      }
+      return {};
+    };
+    controller.readDomSnapshot = async () => {
+      readDomCalls += 1;
+      return {
+        url: 'https://example.com/',
+        viewport: { width: 1280, height: 800 },
+        crossOriginFrames: [],
+        interactiveElements: [],
+        visibleText: 'cached-body',
+      };
+    };
+    controller.collectChildFrames = async () => {};
+
+    await controller.captureSnapshot(7, { tabId: 7 }, false);
+    return {
+      controller,
+      fingerprint: controller.cachedFingerprint,
+      maxInFlight,
+      getReadDomCalls: () => readDomCalls,
+      setReverseOrder: (value) => { reverseOrder = value; },
+    };
+  };
+
+  const forward = await runWithOrder(false);
+  const reverse = await runWithOrder(true);
+
+  assert.equal(forward.maxInFlight, MAX_FRAME_CONCURRENCY);
+  assert.equal(reverse.maxInFlight, MAX_FRAME_CONCURRENCY);
+  assert.ok(forward.fingerprint);
+  assert.equal(forward.fingerprint, reverse.fingerprint);
+
+  forward.setReverseOrder(true);
+  const cached = await forward.controller.captureSnapshot(7, { tabId: 7 }, false);
+  assert.equal(cached.visibleText, 'cached-body');
+  assert.equal(forward.getReadDomCalls(), 1);
+});
+
+test('captureSnapshot reads nested frames without sessionId unlocked by inner externalFrameUrls under parallel fingerprinting', async () => {
+  const controller = new CdpController();
+  const contextByFrame = new Map([
+    ['root', 1],
+    ['frame-child', 2],
+    ['frame-grandchild', 3],
+    ['frame-great-grandchild', 4],
+    ['frame-same-ignored', 5],
+  ]);
+  const frameByContext = new Map([...contextByFrame.entries()].map(([frameId, contextId]) => [contextId, frameId]));
+  const evaluatedFrames = [];
+  let grandchildFp = 'fp-grandchild-v1';
+  let readDomCalls = 0;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'root', url: 'https://example.com/' },
+          childFrames: [
+            {
+              frame: { id: 'frame-child', parentId: 'root', url: 'https://partner.example/embed' },
+              childFrames: [
+                {
+                  frame: { id: 'frame-grandchild', parentId: 'frame-child', url: 'https://example.com/nested-grandchild' },
+                  childFrames: [
+                    {
+                      frame: { id: 'frame-great-grandchild', parentId: 'frame-grandchild', url: 'https://example.com/great-grandchild' },
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              frame: { id: 'frame-same-ignored', parentId: 'root', url: 'https://example.com/normal-same-origin' },
+            },
+          ],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      return { executionContextId: contextByFrame.get(params.frameId) };
+    }
+    if (method === 'Runtime.evaluate') {
+      const frameId = frameByContext.get(params.contextId) || 'root';
+      if (frameId === 'root') {
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/',
+              fingerprint: 'fp-main',
+              needsExternalFrames: true,
+              externalFrameUrls: [],
+              roleCandidateCount: 0,
+            },
+          },
+        };
+      }
+      evaluatedFrames.push(frameId);
+      if (frameId === 'frame-child') {
+        await Promise.resolve();
+        return {
+          result: {
+            value: {
+              url: 'https://partner.example/embed',
+              fingerprint: 'fp-child',
+              roleCandidateCount: 0,
+              externalFrameUrls: ['https://example.com/nested-grandchild'],
+            },
+          },
+        };
+      }
+      if (frameId === 'frame-grandchild') {
+        await Promise.resolve();
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/nested-grandchild',
+              fingerprint: grandchildFp,
+              roleCandidateCount: 0,
+              externalFrameUrls: ['https://example.com/great-grandchild'],
+            },
+          },
+        };
+      }
+      if (frameId === 'frame-great-grandchild') {
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/great-grandchild',
+              fingerprint: 'fp-great-grandchild',
+              roleCandidateCount: 0,
+              externalFrameUrls: [],
+            },
+          },
+        };
+      }
+      return {
+        result: {
+          value: {
+            url: 'https://example.com/normal-same-origin',
+            fingerprint: 'fp-ignored',
+            roleCandidateCount: 0,
+            externalFrameUrls: [],
+          },
+        },
+      };
+    }
+    return {};
+  };
+
+  controller.readDomSnapshot = async () => {
+    readDomCalls += 1;
+    return {
+      url: 'https://example.com/',
+      viewport: { width: 1280, height: 800 },
+      crossOriginFrames: [],
+      interactiveElements: [],
+      visibleText: `body-v${readDomCalls}`,
+    };
+  };
+  controller.collectChildFrames = async () => {};
+
+  const first = await controller.captureSnapshot(8, { tabId: 8 }, false);
+  assert.equal(first.visibleText, 'body-v1');
+  assert.equal(readDomCalls, 1);
+  assert.deepEqual(evaluatedFrames, ['frame-child', 'frame-grandchild', 'frame-great-grandchild']);
+  const firstFingerprint = controller.cachedFingerprint;
+  assert.ok(firstFingerprint.includes('fp-grandchild-v1'));
+  assert.ok(firstFingerprint.includes('fp-great-grandchild'));
+
+  const second = await controller.captureSnapshot(8, { tabId: 8 }, false);
+  assert.equal(second.visibleText, 'body-v1');
+  assert.equal(readDomCalls, 1);
+
+  grandchildFp = 'fp-grandchild-v2';
+  const third = await controller.captureSnapshot(8, { tabId: 8 }, false);
+  assert.equal(third.visibleText, 'body-v2');
+  assert.equal(readDomCalls, 2);
+  assert.notEqual(controller.cachedFingerprint, firstFingerprint);
+  assert.ok(controller.cachedFingerprint.includes('fp-grandchild-v2'));
+});
+
+test('snapshotWithMatches stops scheduling remaining DOM.resolveNode calls after a fatal error', async () => {
+  for (const makeError of [
+    () => Object.assign(new Error('dialog opened'), { isDialogOpened: true }),
+    () => new Error('Execution context was destroyed'),
+  ]) {
+    const controller = new CdpController();
+    const matches = Array.from({ length: 8 }, (_, index) => ({
+      backendDOMNodeId: index + 1,
+      role: 'button',
+    }));
+    const startedIds = [];
+    const deferredById = new Map();
+    const releasedGroups = [];
+    let notifyFourStarted;
+    const fourStarted = new Promise((resolve) => { notifyFourStarted = resolve; });
+
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'DOM.resolveNode') {
+        startedIds.push(params.backendNodeId);
+        let resolve;
+        let reject;
+        const promise = new Promise((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        deferredById.set(params.backendNodeId, { resolve, reject });
+        if (startedIds.length === MAX_FRAME_CONCURRENCY) notifyFourStarted();
+        return promise;
+      }
+      if (method === 'Runtime.releaseObjectGroup') {
+        releasedGroups.push(params.objectGroup);
+        return {};
+      }
+      return {};
+    };
+
+    const runPromise = controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, matches);
+    const rejection = assert.rejects(
+      () => runPromise,
+      (err) => Boolean(err?.isDialogOpened || /Execution context was destroyed/.test(err?.message || '')),
+    );
+    await fourStarted;
+    assert.deepEqual(startedIds, [1, 2, 3, 4]);
+
+    deferredById.get(2).reject(makeError());
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const id of [1, 3, 4]) {
+      deferredById.get(id).resolve({ object: { objectId: `obj-${id}` } });
+    }
+
+    await rejection;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(startedIds, [1, 2, 3, 4]);
+    assert.equal(releasedGroups.length, 1);
+  }
+});
+
+test('captureSnapshot shares the CDP concurrency cap across child-frame custom-role discovery', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const frameCount = MAX_FRAME_CONCURRENCY;
+  const expectedAxCalls = frameCount * frameCount;
+  const evaluationCounts = new Map();
+  const pendingAx = [];
+  let activeCommands = 0;
+  let peakCommands = 0;
+  let activeAxCalls = 0;
+  let peakAxCalls = 0;
+  let totalAxCalls = 0;
+
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (target, method, _params, callback) => {
+        activeCommands += 1;
+        peakCommands = Math.max(peakCommands, activeCommands);
+        const sessionId = target.sessionId || '';
+        const isAx = method === 'Accessibility.getPartialAXTree';
+        if (isAx) {
+          activeAxCalls += 1;
+          totalAxCalls += 1;
+          peakAxCalls = Math.max(peakAxCalls, activeAxCalls);
+          const axId = totalAxCalls;
+          pendingAx.push(() => {
+            activeCommands -= 1;
+            activeAxCalls -= 1;
+            callback({ nodes: [{ ignored: false, role: { value: 'button' }, backendDOMNodeId: axId }] });
+          });
+          if (pendingAx.length === MAX_FRAME_CONCURRENCY || totalAxCalls === expectedAxCalls) {
+            const batch = pendingAx.splice(0, pendingAx.length);
+            queueMicrotask(() => {
+              for (const finish of batch) finish();
+            });
+          }
+          return;
+        }
+        queueMicrotask(() => {
+          activeCommands -= 1;
+          if (method === 'Page.getFrameTree') {
+            const frame = sessionId
+              ? { id: `${sessionId}-root`, url: `https://${sessionId}.example/` }
+              : { id: 'root', url: 'https://example.com/' };
+            callback({ frameTree: { frame } });
+            return;
+          }
+          if (method === 'Page.createIsolatedWorld') {
+            callback({ executionContextId: 1 });
+            return;
+          }
+          if (method === 'Runtime.evaluate') {
+            if (!sessionId) {
+              callback({
+                result: {
+                  value: {
+                    url: 'https://example.com/',
+                    fingerprint: 'fp-main',
+                    needsExternalFrames: true,
+                    externalFrameUrls: [],
+                    roleCandidateCount: 0,
+                  },
+                },
+              });
+              return;
+            }
+            const count = evaluationCounts.get(sessionId) || 0;
+            evaluationCounts.set(sessionId, count + 1);
+            if (count === 0) {
+              callback({
+                result: {
+                  value: {
+                    url: `https://${sessionId}.example/`,
+                    fingerprint: `fp-${sessionId}`,
+                    roleCandidateCount: frameCount,
+                    externalFrameUrls: [],
+                  },
+                },
+              });
+            } else if (count === 1) {
+              callback({ result: { value: frameCount } });
+            } else {
+              callback({ result: { objectId: `${sessionId}-elements` } });
+            }
+            return;
+          }
+          if (method === 'Runtime.getProperties') {
+            callback({
+              result: Array.from({ length: frameCount }, (_, index) => ({
+                name: String(index),
+                value: { objectId: `${sessionId}-element-${index}` },
+              })),
+            });
+            return;
+          }
+          if (method === 'Runtime.callFunctionOn') {
+            callback({ result: { value: Array.from({ length: frameCount }, () => 'button') } });
+            return;
+          }
+          callback({});
+        });
+      },
+    },
+  };
+
+  const controller = new CdpController();
+  controller.childSessions = new Map(Array.from({ length: frameCount }, (_, index) => {
+    const sessionId = `session-${index}`;
+    return [sessionId, { type: 'iframe', sessionId, url: `https://${sessionId}.example/` }];
+  }));
+  controller.readDomSnapshot = async () => ({
+    url: 'https://example.com/',
+    viewport: { width: 1280, height: 800 },
+    crossOriginFrames: [],
+    interactiveElements: [],
+    visibleText: 'body',
+  });
+  controller.collectChildFrames = async () => {};
+
+  await controller.captureSnapshot(9, { tabId: 9 }, false);
+
+  assert.equal(totalAxCalls, expectedAxCalls);
+  assert.equal(peakCommands, MAX_FRAME_CONCURRENCY);
+  assert.equal(peakAxCalls, MAX_FRAME_CONCURRENCY);
+  assert.ok(controller.cachedFingerprint);
+});
