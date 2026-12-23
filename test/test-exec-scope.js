@@ -1,8 +1,8 @@
 import { after, before, describe, test } from 'node:test';
-import assert from 'assert';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import WebSocket from 'ws';
 
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';

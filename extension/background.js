@@ -428,29 +428,16 @@ function registerContextMenus() {
     .then(async () => {
       await localeReady;
       if (!chrome.contextMenus) return;
-      await new Promise((resolve, reject) => {
-        chrome.contextMenus.removeAll(() => {
-          try {
-            if (chrome.runtime?.lastError) {
-              console.warn('[ContextMenus] Registration failed:', chrome.runtime.lastError.message);
-              resolve();
-              return;
-            }
-            chrome.contextMenus.create({
-              id: SELECTION_MENU_ID,
-              title: t('contextMenu.askSelection'),
-              contexts: ['selection'],
-            });
-            chrome.contextMenus.create({
-              id: SUMMARY_MENU_ID,
-              title: t('contextMenu.summarizePage'),
-              contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
-            });
-            resolve();
-          } catch (err) {
-            reject(err);
-          }
-        });
+      await chrome.contextMenus.removeAll();
+      chrome.contextMenus.create({
+        id: SELECTION_MENU_ID,
+        title: t('contextMenu.askSelection'),
+        contexts: ['selection'],
+      });
+      chrome.contextMenus.create({
+        id: SUMMARY_MENU_ID,
+        title: t('contextMenu.summarizePage'),
+        contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
       });
     })
     .catch((err) => {

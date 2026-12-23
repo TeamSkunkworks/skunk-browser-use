@@ -5,6 +5,7 @@ import { modelScreenAllowed } from '../agent/media/screen-capture.js';
 import { positiveTokenBudget } from '../schedule/scheduler.js';
 import { agentCliName, agentCliPathEnv, normalizeAgentBackend } from '../shared/agent-backend.js';
 import { t } from '../shared/i18n.js';
+import { createInlineCopyButton } from '../ui/copy-feedback.js';
 import { icon } from '../ui/ui-icons.js';
 
 const AGY_BADGE_KEYS = [
@@ -133,27 +134,6 @@ export function createConnectionController({
     };
   }
 
-  function createInlineCopyButton(value, doc = document) {
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-secondary btn-sm inline-copy-btn';
-    button.textContent = t('diag.copy');
-    button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
-    button.onclick = async () => {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
-        await navigator.clipboard.writeText(value);
-        button.textContent = t('diag.copied');
-      } catch {
-        button.textContent = t('diag.copyFailed');
-      }
-      setTimeout(() => {
-        button.textContent = t('diag.copy');
-      }, 1500);
-    };
-    return button;
-  }
-
   function renderBannerText(target, parts) {
     const nodes = [];
     for (const part of parts) {
@@ -166,7 +146,12 @@ export function createConnectionController({
       nodes.push(code);
       if (part.copy && part.code) {
         nodes.push(document.createTextNode(' '));
-        nodes.push(createInlineCopyButton(part.code));
+        nodes.push(createInlineCopyButton(part.code, {
+          label: () => t('diag.copy'),
+          ariaLabel: () => t('diag.copyValueAria', { value: part.code }),
+          copiedLabel: () => t('diag.copied'),
+          failedLabel: () => t('diag.copyFailed'),
+        }));
       }
     }
     target.replaceChildren(...nodes);

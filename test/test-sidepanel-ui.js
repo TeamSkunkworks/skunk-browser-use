@@ -1,11 +1,11 @@
 import { after, before, describe, test } from 'node:test';
-import assert from 'assert';
+import assert from 'node:assert';
 import { EventEmitter, once } from 'node:events';
-import fs from 'fs';
-import http from 'http';
-import net from 'net';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { chromium } from 'playwright';
 import { USER_IMAGE_MAX_BYTES } from '../extension/settings/user-images.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';

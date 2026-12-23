@@ -114,12 +114,7 @@ function boundedScheduledRunRecords(records) {
 }
 
 function cloneSavedShortcuts(savedShortcuts) {
-  const list = savedShortcuts || [];
-  if (typeof structuredClone === 'function') return structuredClone(list);
-  return list.map((shortcut) => ({
-    ...shortcut,
-    ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
-  }));
+  return structuredClone(savedShortcuts || []);
 }
 
 function advanceScheduledCursor(shortcuts, record, timestamp) {

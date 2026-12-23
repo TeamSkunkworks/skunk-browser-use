@@ -3,6 +3,7 @@ import { extensionRevision, MESSAGE_CONTRACT_ID } from '../build-identity.js';
 import { formatTokenCount } from '../agent/run-metrics.js';
 import { outcomeLabel } from '../history/run-history.js';
 import { agentCliName, agentCliPathEnv } from '../shared/agent-backend.js';
+import { createInlineCopyButton } from '../ui/copy-feedback.js';
 
 const STATE_DOT_CLASS = Object.freeze({ ok: 'online', warn: 'warning', fail: 'offline', skip: '' });
 const BUDGET_WARN_RATIO = 0.8;
@@ -286,24 +287,13 @@ function appendGuidanceWithCopy(container, text, doc) {
   const actions = doc.createElement('div');
   actions.className = 'diag-copy-actions';
   for (const value of matches) {
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-secondary btn-sm inline-copy-btn';
-    button.textContent = t('diag.copyValue', { value });
-    button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
-    button.onclick = async () => {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
-        await navigator.clipboard.writeText(value);
-        button.textContent = t('diag.copied');
-      } catch {
-        button.textContent = t('diag.copyFailed');
-      }
-      setTimeout(() => {
-        button.textContent = t('diag.copyValue', { value });
-      }, 1500);
-    };
-    actions.append(button);
+    actions.append(createInlineCopyButton(value, {
+      label: () => t('diag.copyValue', { value }),
+      ariaLabel: () => t('diag.copyValueAria', { value }),
+      copiedLabel: () => t('diag.copied'),
+      failedLabel: () => t('diag.copyFailed'),
+      doc,
+    }));
   }
   container.append(actions);
 }

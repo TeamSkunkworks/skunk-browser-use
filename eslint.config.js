@@ -117,6 +117,7 @@ export default [
     files: ['test/**/*.js'],
     languageOptions: { globals: { ...globals.browser, ...globals.node, chrome: 'readonly' } },
     rules: {
+      ...restrictImports(bareNodeBuiltins),
       'security/detect-eval-with-expression': 'off',
     },
   },

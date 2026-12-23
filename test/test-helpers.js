@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const SYSTEM_TMPDIR = os.tmpdir();
 const WORKTREE_ROOT = path.resolve(import.meta.dirname, '..');
