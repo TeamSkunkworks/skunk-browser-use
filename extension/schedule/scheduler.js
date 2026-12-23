@@ -517,7 +517,7 @@ export class SchedulerManager {
     }
     const data = await chrome.storage.local.get(['savedShortcuts']);
     const list = data.savedShortcuts || [];
-    const shortcuts = typeof structuredClone === 'function' ? structuredClone(list) : list.map((item) => ({ ...item }));
+    const shortcuts = structuredClone(list);
     let migrated = false;
     for (const item of shortcuts) {
       if (item.schedule && migrateRunRecord(item.schedule, now)) migrated = true;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decodeGifFrame, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
+import { decodeGifFrame, rasterizeGifFrames, releaseBitmap } from '../extension/agent/media/gif-frames.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
 import { countPdfPages } from '../extension/agent/page-tools.js';
 import { agentSettingKey } from '../extension/shared/agent-backend.js';
@@ -69,6 +69,17 @@ test('GIF keeps valid frames in order without mutating the input', async () => {
   assert.deepEqual(await rasterizeGifFrames(Object.freeze(['bad']), {
     async decodeFrame() { throw new Error('bad JPEG'); },
   }), []);
+});
+
+test('releaseBitmap closes bitmaps and ignores nullish or close-less inputs', () => {
+  let closed = 0;
+  releaseBitmap({ close() { closed++; } });
+  assert.equal(closed, 1);
+  assert.doesNotThrow(() => {
+    releaseBitmap(null);
+    releaseBitmap(undefined);
+    releaseBitmap({ width: 320, height: 240 });
+  });
 });
 
 test('PDF counts the full tree when intermediate nodes precede the root', () => {
