@@ -85,7 +85,7 @@ function assignResultSchema(record, shortcut) {
   else delete record.resultSchema;
 }
 
-function toMillis(d) {
+export function toMillis(d) {
   return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
 }
 

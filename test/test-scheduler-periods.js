@@ -755,3 +755,18 @@ test('a slow watch check that crosses into the next interval still completes its
   const [saved] = await s.getShortcuts(completedAt);
   assert.equal(saved.schedule.lastRunTimestamp, completedAt.getTime());
 }));
+
+test('markShortcutExecutedForTest rejects unknown shortcut IDs and shortcuts without a schedule', () => withScheduler(async (s) => {
+  await assert.rejects(
+    markShortcutExecutedForTest(s, 'missing_id', at(10, 9, 0)),
+    { message: 'Scheduled shortcut not found: missing_id' },
+  );
+
+  await globalThis.chrome.storage.local.set({
+    savedShortcuts: [{ id: 'plain', command: '/plain', title: 'plain', prompt: 'run plain' }],
+  });
+  await assert.rejects(
+    markShortcutExecutedForTest(s, 'plain', at(10, 9, 0)),
+    { message: 'Scheduled shortcut not found: plain' },
+  );
+}));
