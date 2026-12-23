@@ -6,7 +6,7 @@ import * as readWait from './cdp-read-wait.js';
 import { PAGE_FINGERPRINT_SCRIPT, getPageFingerprintScript } from '../snapshot/page-fingerprint.js';
 import { CdpSessionManager, FRAME_READ_TIMEOUT_MS, childTarget, frameUrlKey, isFrameTargetType, logIgnored, webOriginOf } from './cdp-session-manager.js';
 import { ignoreError, ignoreErrorAsync } from '../../shared/ignore-error.js';
-import { CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, FRAME_TEXT_LIMIT, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, SRCDOC_FRAME_LABEL, collectCustomElements, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, frameTextBlock, getSnapshotScript, isNonEmptyFrameDoc, labelHelpersSource, redactFrameLabel } from '../snapshot/dom-snapshot.js';
+import { CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, FRAME_TEXT_LIMIT, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, SRCDOC_FRAME_LABEL, collectCustomElements, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, frameTextBlock, freezeSnapshotTree, getSnapshotScript, isNonEmptyFrameDoc, labelHelpersSource, redactFrameLabel } from '../snapshot/dom-snapshot.js';
 import { buildClearRefsScript, buildPageScript, buildSiteToolScript } from '../page-scripts/control.js';
 import { MAX_CHILD_FRAMES, flattenFrameTree } from './cdp-frame-geometry.js';
 import { capTextOnce, clampInt, javascriptResultCap, redactNetUrl } from '../page-tools.js';
@@ -34,6 +34,10 @@ function customRoleSignature(matches) {
     .map((item) => `${item.backendDOMNodeId}:${item.role}`)
     .sort()
     .join('\n');
+}
+
+function snapshotRecentLogs(rows) {
+  return rows.slice(-20).map((row) => (row && typeof row === 'object' ? { ...row } : row));
 }
 
 const UPLOAD_DIRECTORY_WAIT_MS = 30000;
@@ -1136,7 +1140,7 @@ export class CdpController extends CdpSessionManager {
     url = url || this.cachedSnapshot?.url || '';
     title = title || this.cachedSnapshot?.title || '';
     const dialogFields = this.blockingDialogFields(target);
-    return {
+    return freezeSnapshotTree({
       url,
       title,
       visibleText: dialogFields.blockingDialog?.reason
@@ -1151,10 +1155,10 @@ export class CdpController extends CdpSessionManager {
       timestamp: Date.now(),
       screenshot: '',
       ...dialogFields,
-      consoleLogs: this.consoleLogs.slice(-20),
-      networkLogs: this.networkLogs.slice(-20),
+      consoleLogs: snapshotRecentLogs(this.consoleLogs),
+      networkLogs: snapshotRecentLogs(this.networkLogs),
       downloadText: this.downloadDetail(),
-    };
+    });
   }
 
   async readMainDocument(tabId) {
@@ -1286,16 +1290,16 @@ export class CdpController extends CdpSessionManager {
       discovery = null;
     }
     if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
-      return {
+      return freezeSnapshotTree({
         ...this.cachedSnapshot,
         siteTools: siteToolNames,
-        consoleLogs: this.consoleLogs.slice(-20),
-        networkLogs: this.networkLogs.slice(-20),
+        consoleLogs: snapshotRecentLogs(this.consoleLogs),
+        networkLogs: snapshotRecentLogs(this.networkLogs),
         downloadText: this.downloadDetail(),
         ...this.blockingDialogFields(target),
         screenshot: '',
         snapshotMs: Date.now() - started,
-      };
+      });
     }
 
     let snapshot;
@@ -1332,21 +1336,21 @@ export class CdpController extends CdpSessionManager {
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
-    snapshot.consoleLogs = this.consoleLogs.slice(-20);
-    snapshot.networkLogs = this.networkLogs.slice(-20);
+    snapshot.consoleLogs = snapshotRecentLogs(this.consoleLogs);
+    snapshot.networkLogs = snapshotRecentLogs(this.networkLogs);
     snapshot.downloadText = this.downloadDetail();
     snapshot.screenshot = '';
     snapshot.snapshotMs = Date.now() - started;
-    if (this.temporaryFrameSessions.has(target)) return snapshot;
+    if (this.temporaryFrameSessions.has(target)) return freezeSnapshotTree(snapshot);
     if (fingerprint && !this.dialogBlocksTarget(target)) {
       this.cachedFingerprint = fingerprint;
-      this.cachedSnapshot = snapshot;
+      this.cachedSnapshot = freezeSnapshotTree(snapshot);
     } else {
       this.cachedFingerprint = '';
       this.cachedSnapshot = null;
     }
 
-    return snapshot;
+    return freezeSnapshotTree(snapshot);
   }
 
   enableMcpNavigation(policy, options) {

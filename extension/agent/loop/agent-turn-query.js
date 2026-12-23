@@ -78,10 +78,6 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
     seenActionKeys: repeat.seenActionKeys,
     unchangedStreak: repeat.unchangedStreak,
   };
-  if (snapshot.blockingDialog && !snapshot.blockingDialog.reason) {
-    snapshot.dialogMessage = snapshot.dialogMessage || snapshot.blockingDialog.message || '';
-    snapshot.dialogType = snapshot.dialogType || snapshot.blockingDialog.type || 'alert';
-  }
 
   const logs = pageLogs(snapshot);
   loop.onObservation({

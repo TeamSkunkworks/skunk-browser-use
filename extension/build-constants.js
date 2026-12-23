@@ -1,4 +1,4 @@
-export const MESSAGE_CONTRACT_ID = 'bridge-messages-2';
+export const MESSAGE_CONTRACT_ID = 'bridge-messages-3';
 
 export const EXTENSION_SOURCES = Object.freeze([
   '_locales/en/messages.json',
@@ -106,6 +106,7 @@ export const EXTENSION_SOURCES = Object.freeze([
   'shared/limit-outcomes.js',
   'shared/model-options.js',
   'shared/pre-query-failure.js',
+  'shared/query-action-limits.js',
   'shared/read-result-limits.js',
   'shared/result-schema.js',
   'shared/storage-hub.js',
@@ -165,6 +166,7 @@ export const BRIDGE_SHARED_SOURCES = Object.freeze([
   'shared/limit-outcomes.js',
   'shared/model-options.js',
   'shared/pre-query-failure.js',
+  'shared/query-action-limits.js',
   'shared/read-result-limits.js',
   'shared/result-schema.js',
 ]);
