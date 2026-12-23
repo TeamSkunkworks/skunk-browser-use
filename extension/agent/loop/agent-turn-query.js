@@ -1,6 +1,6 @@
 import { formatConsoleRow, formatNetworkRow } from '../cdp/cdp-controller.js';
 import { pageSignature, stallSignature } from '../snapshot/page-fingerprint.js';
-import { DOCUMENT_CHANGE_LIMIT_REASON, READ_CHUNK_ACTIONS, READ_ONLY_ACTIONS, TURN_STOPPED } from './agent-turn-utils.js';
+import { DOCUMENT_CHANGE_LIMIT_REASON, READ_CHUNK_ACTIONS, READ_ONLY_ACTIONS, TURN_STOPPED, discardStaleDocument, guardUnmeteredContinuation, handleQueryError, pauseAndRestoreTurn } from './agent-turn-utils.js';
 import { RunTimeLimitError, applyUnchangedStallStep, nextRepeatState } from './agent-loop-utils.js';
 import { LIMIT_OUTCOME } from '../../shared/limit-outcomes.js';
 import { replayGuard, resolveReplayAction, sameReplayGuard } from '../replay.js';
@@ -176,6 +176,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
   loop.lastResults = [];
   const stepAttachments = replayAction ? undefined : loop.takePendingAttachments();
   const currentUserNote = replayAction ? '' : normalizeUserNote(loop.secretVault.redact(loop.takePendingUserNote()));
+  const restoreOptions = { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote };
   const stepQueryOptions = {
     attachments: stepAttachments,
     lastResults: currentLastResults,
@@ -214,11 +215,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
     }
     await loop.waitPanelShot(shotPromise);
     if (loop.isStopped) return TURN_STOPPED;
-    if (e?.outcome === 'stopped') {
-      loop.stop(e.message);
-      return TURN_STOPPED;
-    }
-    throw new Error(t('run.queryFailed', { cli: agentCliName(loop.backend), error: e.message }));
+    return handleQueryError(loop, e);
   }
   const bridgeResponse = loop.secretVault.redact(rawBridgeResponse);
   loop.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
@@ -267,8 +264,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
   };
 
   if (loop.pauseRequested) {
-    skip('paused');
-    loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+    pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
     await loop.enterPause();
     if (loop.isStopped) return TURN_STOPPED;
     if (unavailable && !await loop.confirmUnmeteredContinuation(unavailable)) {
@@ -279,30 +275,22 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
   }
 
   if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
-    if (!await loop.confirmUnmeteredContinuation(unavailable)) {
-      skip('needs_confirm');
-      if (loop.isStopped) return TURN_STOPPED;
-      return { result: loop.failStepQuery(snapshot, unavailable) };
-    }
-    if (loop.pendingUserNote) {
-      skip('paused');
-      loop.restoreStepState(stepBackup, { lastResults: currentLastResults });
-      return null;
-    }
+    const unmeteredResult = await guardUnmeteredContinuation(loop, snapshot, unavailable, { skip, stepBackup, lastResults: currentLastResults, skipOnDecline: 'needs_confirm' });
+    if (unmeteredResult !== undefined) return unmeteredResult;
   }
 
-  if (document && !await loop.observationDocumentMatches(document)) {
-    skip('stale_document');
-    if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() === 'done' &&
-        !await loop.confirmUnmeteredContinuation(unavailable)) {
-      if (loop.isStopped) return TURN_STOPPED;
-      return { result: loop.failStepQuery(snapshot, unavailable) };
-    }
-    if (await discardObservation()) return { result: loop.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON) };
-    if (loop.isStopped) return TURN_STOPPED;
-    loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-    return null;
-  }
+  const staleQuery = await discardStaleDocument(loop, document, snapshot, {
+    skip, discardObservation, stepBackup, restoreOptions,
+    beforeDiscard: unavailable && rawBridgeResponse.action?.action?.toLowerCase() === 'done'
+      ? async () => {
+        if (!await loop.confirmUnmeteredContinuation(unavailable)) {
+          return loop.isStopped ? TURN_STOPPED : { result: loop.failStepQuery(snapshot, unavailable) };
+        }
+        return undefined;
+      }
+      : undefined,
+  });
+  if (staleQuery !== undefined) return staleQuery;
   if (loop.isStopped) return TURN_STOPPED;
   loop.assertRunTimeRemaining();
   const action = rawBridgeResponse.action;

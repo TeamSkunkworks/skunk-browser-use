@@ -338,18 +338,7 @@ export class AgentLoop {
     this.history = [];
     this.actionStartedAt = 0;
     this.threadContext = [];
-    this.repeatState = null;
-    this.observeFailures = { key: '', count: 0 };
-    this.observeFailureReason = '';
-    this.consecutiveFailures = { key: '', count: 0 };
-    this.consecutiveUnchangedSignatures = 0;
-    this.consecutiveReadChunks = 0;
-    this.lastReadChunkPartial = false;
-    this.lastSignature = '';
-    this.lastExactSignature = '';
-    this.stallActionKeys = [];
-    this.lastResults = [];
-    this.lastResultByAction = {};
+    this.resetRunTrackingState();
     this.retainedReadResults = [];
     this.retainedReadResultChars = 0;
     this.unretainedReadResultCount = 0;
@@ -974,6 +963,21 @@ export class AgentLoop {
     this.clearRetainedReadResults();
   }
 
+  resetRunTrackingState() {
+    this.repeatState = null;
+    this.observeFailures = { key: '', count: 0 };
+    this.observeFailureReason = '';
+    this.consecutiveFailures = { key: '', count: 0 };
+    this.consecutiveUnchangedSignatures = 0;
+    this.consecutiveReadChunks = 0;
+    this.lastReadChunkPartial = false;
+    this.lastSignature = '';
+    this.lastExactSignature = '';
+    this.stallActionKeys = [];
+    this.lastResults = [];
+    this.lastResultByAction = {};
+  }
+
   clearRetainedReadResults(notice = false) {
     this.retainedReadResults = [];
     this.retainedReadResultChars = 0;
@@ -1247,18 +1251,7 @@ export class AgentLoop {
     this.stepMetrics = [];
     this.stepMetric = null;
     this.restoredStepMetric = null;
-    this.repeatState = null;
-    this.observeFailures = { key: '', count: 0 };
-    this.observeFailureReason = '';
-    this.consecutiveFailures = { key: '', count: 0 };
-    this.consecutiveUnchangedSignatures = 0;
-    this.consecutiveReadChunks = 0;
-    this.lastReadChunkPartial = false;
-    this.lastSignature = '';
-    this.lastExactSignature = '';
-    this.stallActionKeys = [];
-    this.lastResults = [];
-    this.lastResultByAction = {};
+    this.resetRunTrackingState();
     this.clearRetainedReadResults();
     this.nextReadResultId = 1;
     this.#readContinuationIdentity = JSON.stringify([
