@@ -287,7 +287,7 @@ export function frameRefBase(controller, tabId, meta, blockIndex = 0) {
   return (controller.frameRefSlots.get(key) * 2 - 1) * FRAME_REF_BLOCK;
 }
 
-export function absorbFrameElements(controller, snapshot, inner, offset, meta) {
+export function absorbFrameElements(snapshot, inner, offset, meta) {
   const offsetX = offset?.x || 0;
   const offsetY = offset?.y || 0;
   const scaleX = offset?.scaleX ?? 1;
@@ -549,7 +549,7 @@ export function frameOwnerTargets(controller, target, cand) {
   return targets;
 }
 
-export function frameHostChain(controller, frameId, frameParents) {
+export function frameHostChain(frameId, frameParents) {
   const ids = [];
   const seen = new Set();
   let current = frameId;
