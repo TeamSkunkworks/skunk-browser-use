@@ -18363,11 +18363,13 @@ async function testExecuteTurnActionFailureBranches() {
     const failures = [];
     const statuses = [];
     let stopped = 0;
+    const { recordFailure: recordFailureOverride, ...loopOverrides } = overrides;
     const loop = {
       currentStep: 4,
       isStopped: false,
       pauseRequested: false,
       observeFailureReason: null,
+      replayRecordingInvalid: true,
       actionScopeError: () => null,
       tokenBudgetReason: () => null,
       readChunkLimitReached: () => false,
@@ -18375,10 +18377,8 @@ async function testExecuteTurnActionFailureBranches() {
       observationDocumentMatches: async () => true,
       assertRunTimeRemaining: () => {},
       executeStepAction: async () => ({ ok: true }),
-      recordFailure(snapshot, action, reason, detail) {
-        failures.push({ snapshot, action, reason, detail });
-        return { aborted: false };
-      },
+      recordSuccess: () => {},
+      afterAction: async () => {},
       stop() {
         stopped += 1;
         this.isStopped = true;
@@ -18386,7 +18386,11 @@ async function testExecuteTurnActionFailureBranches() {
       onStatusChange(status) {
         statuses.push(status);
       },
-      ...overrides,
+      ...loopOverrides,
+      recordFailure(snapshot, action, reason, detail) {
+        failures.push({ snapshot, action, reason, detail });
+        return recordFailureOverride ? recordFailureOverride(snapshot, action, reason, detail) : { aborted: false };
+      },
     };
     const run = (action = { action: 'click', ref: 1 }, snapshot = { url: 'https://example.com' }) => executeTurnAction(
       loop,
@@ -18466,6 +18470,8 @@ async function testExecuteTurnActionFailureBranches() {
       { url: 'https://example.com', blockingDialog: { type: 'alert', reason: 'out_of_scope' } },
     );
     assert.deepStrictEqual(res, { result: { success: false, reason: 'dialog_aborted' } });
+    assert.strictEqual(h.failures.length, 1);
+    assert.strictEqual(h.failures[0].reason, 'A dialog is open outside the MCP target scope. Ask the user to handle it.');
     assert.strictEqual(h.stopCount(), 1);
     assert.deepStrictEqual(h.statuses, []);
   }
@@ -18478,6 +18484,19 @@ async function testExecuteTurnActionFailureBranches() {
     assert.strictEqual(h.failures[0].reason, 'value_rejected');
     assert.strictEqual(h.failures[0].detail, 'value_rejected: the field holds "actual"');
     assert.deepStrictEqual(h.statuses, [{ status: 'running', text: 'Step 4 대상을 다시 찾는 중' }]);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async () => ({ ok: false, reason: 'value_rejected', value: 'actual' }),
+      recordFailure: () => ({ aborted: true, reason: 'outcome_aborted' }),
+    });
+    assert.deepStrictEqual(await h.run(), { result: { success: false, reason: 'outcome_aborted' } });
+    assert.strictEqual(h.failures.length, 1);
+    assert.strictEqual(h.failures[0].reason, 'value_rejected');
+    assert.strictEqual(h.failures[0].detail, 'value_rejected: the field holds "actual"');
+    assert.strictEqual(h.stopCount(), 1);
+    assert.deepStrictEqual(h.statuses, []);
   }
 
   {
