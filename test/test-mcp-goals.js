@@ -1183,3 +1183,68 @@ test('MCP actions reject popup targets (_blank / formtarget) in links, buttons, 
     assert.deepEqual(h.calls.clicks, []);
   }
 });
+
+test('MCP drag inspects both origin and destination coordinates when toRef is omitted', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  h.loop.tabs.reset(1);
+  const inspected = [];
+  h.cdp.inspectPoint = async (_id, point) => {
+    inspected.push(point);
+    return h.pointTargets.get(`${point.x},${point.y}`) || null;
+  };
+  h.pointTargets.set('50,60', { tag: 'div', sourceOrigin: 'https://example.com' });
+  h.pointTargets.set('70,80', { tag: 'div', sourceOrigin: 'https://example.com' });
+
+  assert.equal(await h.loop.actionGuard.guardGoalAction({ action: 'drag', x: 50, y: 60, toX: 70, toY: 80 }, null), '');
+  assert.deepEqual(inspected, [{ x: 50, y: 60 }, { x: 70, y: 80 }]);
+
+  inspected.length = 0;
+  h.pointTargets.set('70,80', { tag: 'div', sourceOrigin: 'https://outside.test' });
+  assert.equal(
+    await h.loop.actionGuard.guardGoalAction({ action: 'drag', x: 50, y: 60, toX: 70, toY: 80 }, null),
+    'mcp_host_not_allowed',
+  );
+  assert.deepEqual(inspected, [{ x: 50, y: 60 }, { x: 70, y: 80 }]);
+
+  inspected.length = 0;
+  h.pointTargets.delete('70,80');
+  assert.equal(
+    await h.loop.actionGuard.guardGoalAction({ action: 'drag', x: 50, y: 60, toX: 70, toY: 80 }, null),
+    'mcp_host_not_allowed',
+  );
+  assert.deepEqual(inspected, [{ x: 50, y: 60 }, { x: 70, y: 80 }]);
+});
+
+test('MCP non-click_at point actions with ref use the ref guard instead of coordinate inspection', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  h.loop.tabs.reset(1);
+  let pointReads = 0;
+  let refReads = 0;
+  h.cdp.inspectPoint = async () => {
+    pointReads += 1;
+    return { tag: 'div', sourceOrigin: 'https://outside.test' };
+  };
+  h.cdp.inspectRefDestination = async (_id, { ref }) => {
+    refReads += 1;
+    return h.currentTargets.get(String(ref)) || null;
+  };
+  const element = { ref: 1, tag: 'button', sourceOrigin: 'https://example.com' };
+
+  h.currentTargets.set('1', { ref: 1, sourceOrigin: 'https://example.com' });
+  assert.equal(
+    await h.loop.actionGuard.guardGoalAction({ action: 'hover', ref: 1, x: 50, y: 60 }, element),
+    '',
+  );
+  assert.equal(pointReads, 0);
+  assert.equal(refReads, 1);
+
+  h.currentTargets.set('1', { ref: 1, sourceOrigin: 'https://outside.test' });
+  assert.equal(
+    await h.loop.actionGuard.guardGoalAction({ action: 'hover', ref: 1, x: 50, y: 60 }, element),
+    'mcp_host_not_allowed',
+  );
+  assert.equal(pointReads, 0);
+  assert.equal(refReads, 2);
+});
