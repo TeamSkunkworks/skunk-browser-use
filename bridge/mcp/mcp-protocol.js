@@ -4,8 +4,8 @@ import { validateResultSchema } from '../../extension/shared/result-schema.js';
 import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_MIN, HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, rpcError } from '../../extension/mcp/mcp-shared.js';
 
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
-export const MCP_SERVER_NAME = 'agy-browser-use';
-export const MCP_SERVER_VERSION = packageInfo.version;
+const MCP_SERVER_NAME = 'agy-browser-use';
+const MCP_SERVER_VERSION = packageInfo.version;
 export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const DENIED_MCP_TOOLS = Object.freeze([
   'shell',

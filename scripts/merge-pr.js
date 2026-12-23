@@ -39,13 +39,13 @@ function scalar(value) {
   return comment === -1 ? trimmed : trimmed.slice(0, comment).trim();
 }
 
-export function assertRepo(repo) {
+function assertRepo(repo) {
   if (typeof repo !== 'string' || !REPO_NAME.test(repo)) throw new Error('저장소 이름이 올바르지 않습니다.');
   if (repo.split('/').some((part) => part === '.' || part === '..')) throw new Error('저장소 이름이 올바르지 않습니다.');
   return repo;
 }
 
-export function assertSha(sha, label = 'HEAD SHA') {
+function assertSha(sha, label = 'HEAD SHA') {
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`${label}가 올바르지 않습니다.`);
   return sha;
 }
@@ -100,7 +100,7 @@ export function parseArgs(argv) {
   return { number: pull.number, dryRun, repo: repo || pull.repo, bootstrap };
 }
 
-export function parseBootstrapToken(value) {
+function parseBootstrapToken(value) {
   const match = /^([0-9a-f]{40}):([0-9a-f]{40})$/.exec(String(value || '').toLowerCase());
   if (!match) throw usageError('bootstrap 확인 값은 baseSHA:headSHA 형식이어야 합니다.');
   return { baseSha: match[1], headSha: match[2] };
@@ -268,7 +268,7 @@ export function matchesFilter(filePath, patterns) {
   return matched;
 }
 
-export function isClassifiable(file) {
+function isClassifiable(file) {
   if (typeof file !== 'string' || file.length === 0 || file.length > 4096) return false;
   if (file.includes('\\') || file.includes('\0') || file.startsWith('/') || file.includes('//')) return false;
   return file.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..');
@@ -457,7 +457,7 @@ export function workflowContract(ciYaml) {
   };
 }
 
-export function changedPaths(files) {
+function changedPaths(files) {
   const paths = [];
   for (const file of files) {
     if (typeof file === 'string') {

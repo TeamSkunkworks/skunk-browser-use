@@ -68,7 +68,7 @@ async function versionFromBrowser(executable) {
   }
 }
 
-export async function verifyChromium125Executable(env = process.env) {
+async function verifyChromium125Executable(env = process.env) {
   const executable = resolveChromium125Executable(env);
   if (!executable) return null;
   if (!fs.existsSync(executable)) throw new Error(`Chromium 125 실행 파일이 없습니다: ${executable}`);

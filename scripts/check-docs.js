@@ -155,7 +155,7 @@ function walkMarkdown(dir, found) {
   return found;
 }
 
-export function existsInRepo(root, target) {
+function existsInRepo(root, target) {
   if (!isInside(root, target)) return false;
   const rel = path.relative(root, target);
   if (rel === '') return true;

@@ -63,7 +63,7 @@ const TARGET_ORDER = 'A-101';
 const OTHER_ORDER = 'B-202';
 const isRecoveryTask = (id) => id === BLOCKED_TASK || id === MUTATION_TASK;
 
-export const MOCK_VARIANTS = ['correct', 'partial', 'false-done'];
+const MOCK_VARIANTS = ['correct', 'partial', 'false-done'];
 
 const MOCK_RUN_META = {
   correct: { retries: 1, durationMs: 1000, totalTokens: 900 },
@@ -590,7 +590,7 @@ function validateEvidenceRun(run) {
   }
 }
 
-export function loadEvidence(filePath) {
+function loadEvidence(filePath) {
   let text;
   try {
     text = fs.readFileSync(filePath, 'utf8');

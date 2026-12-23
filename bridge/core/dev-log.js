@@ -55,7 +55,7 @@ export function devLogRawFilePath(env = process.env) {
   return sibling;
 }
 
-export function devLogMaxBytes(env = process.env) {
+function devLogMaxBytes(env = process.env) {
   const configured = Number.parseInt(env.AGY_BRIDGE_DEV_LOG_MAX_BYTES || '', 10);
   return Number.isSafeInteger(configured) && configured > 0 ? configured : DEV_LOG_MAX_BYTES_DEFAULT;
 }

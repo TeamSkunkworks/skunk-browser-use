@@ -1,6 +1,6 @@
 export const MCP_RUN_TIMEOUT_MS = 16 * 60 * 1000;
 export const MCP_READ_TIMEOUT_MS = 30 * 1000;
-export const MCP_RUN_STOP_TIMEOUT_MS = 30 * 1000;
+const MCP_RUN_STOP_TIMEOUT_MS = 30 * 1000;
 export const MCP_NO_PANEL_ERROR = '사이드 패널이 열려 있지 않습니다. 확장 프로그램 사이드 패널을 연 뒤 다시 요청하세요.';
 const MCP_NO_FOCUSED_PANEL_ERROR = '현재 포커스된 Chrome 창의 사이드 패널을 확인할 수 없습니다. 해당 창에서 패널을 열고 다시 요청하세요.';
 export const MCP_PANEL_CLOSED_ERROR = '사이드 패널 연결이 끊어졌습니다.';
