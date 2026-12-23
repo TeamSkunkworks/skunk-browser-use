@@ -1,5 +1,5 @@
 import { after, before, describe, test } from 'node:test';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { customRolePagePrelude, formatObservationLine, formatObservationLines, getFrameContextScript, getSnapshotScript } from '../extension/agent/snapshot/dom-snapshot.js';
