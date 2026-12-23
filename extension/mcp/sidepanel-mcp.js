@@ -209,9 +209,6 @@ export function createSidepanelMcp({
 
   return {
     appendMcpNotice,
-    tryMcpLock,
-    submitMcpExecution,
-    submitMcpShortcut,
     handleIncomingMcp,
   };
 }

@@ -762,7 +762,6 @@ export function createSlashBatchController({ state, dom, services, api }) {
     insertSlashPrompt,
     openSlashFill,
     refreshSlashSearch,
-    removePendingImage,
     renderAttachmentStrip,
     renderSlashPopup,
     resetSlashPopup,
