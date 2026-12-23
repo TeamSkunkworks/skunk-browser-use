@@ -63,33 +63,19 @@ export function releaseBitmap(bitmap) {
   if (!bitmap) return;
   if (typeof bitmap.close === 'function') {
     bitmap.close();
-    return;
   }
-  if (typeof bitmap.src === 'string') bitmap.src = '';
-}
-
-function loadDataImage(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('frame'));
-    img.src = src;
-  });
 }
 
 export async function decodeGifFrame(b64, maxWidth = GIF_MAX_WIDTH) {
-  if (typeof createImageBitmap === 'function') {
-    const bytes = bytesFromBase64(b64);
-    const blob = new Blob([bytes], { type: 'image/jpeg' });
-    const natural = jpegPixelSize(bytes);
-    if (!natural || natural.width <= maxWidth) return createImageBitmap(blob);
-    try {
-      return await createImageBitmap(blob, gifBitmapOptions(gifFrameSize(natural.width, natural.height, maxWidth)));
-    } catch {
-      return createImageBitmap(blob);
-    }
+  const bytes = bytesFromBase64(b64);
+  const blob = new Blob([bytes], { type: 'image/jpeg' });
+  const natural = jpegPixelSize(bytes);
+  if (!natural || natural.width <= maxWidth) return createImageBitmap(blob);
+  try {
+    return await createImageBitmap(blob, gifBitmapOptions(gifFrameSize(natural.width, natural.height, maxWidth)));
+  } catch {
+    return createImageBitmap(blob);
   }
-  return loadDataImage(`data:image/jpeg;base64,${b64}`);
 }
 
 function createGifCanvas(width, height) {
