@@ -3,7 +3,6 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
@@ -1965,7 +1964,7 @@ async function testBridgeRejectsForeignOrigin() {
 
 async function testSecretTokenFileIsProtected() {
   console.log('\n[TEST] local reads and writes cannot reach the bridge token file...');
-  const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
+  const bridgeDir = path.resolve(import.meta.dirname, '..', 'bridge');
   const tokenFile = path.join(bridgeDir, 'secret.token');
   await withSecretTokenLock(tokenFile, async () => {
     const existed = fs.existsSync(tokenFile);

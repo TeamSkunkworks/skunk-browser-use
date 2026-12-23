@@ -3,12 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
 import { processTree } from '../scripts/measure-agy-session.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 
-const script = fileURLToPath(new URL('../scripts/measure-agy-session.js', import.meta.url));
+const script = path.resolve(import.meta.dirname, '..', 'scripts', 'measure-agy-session.js');
 
 function runNode(args, options = {}) {
   return new Promise((resolve) => {

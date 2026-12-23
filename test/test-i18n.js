@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { resetAgyStatusCache } from '../bridge/backends/agy-client.js';
 import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
@@ -28,7 +27,7 @@ import { parseResultJson, validateResultAgainstSchema, validateResultSchema } fr
 import { formatHistoryExport } from '../extension/history/history-export.js';
 import { STEP_STATUS_KEYS } from '../extension/history/step-presentation.js';
 
-const EXTENSION_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
+const EXTENSION_DIR = path.join(import.meta.dirname, '..', 'extension');
 const ko = { ...panelMessages.ko, ...moduleMessages.ko };
 const en = { ...panelMessages.en, ...moduleMessages.en };
 

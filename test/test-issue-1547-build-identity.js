@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { buildIdentityRow, renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
 import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
 import { extensionSourceRevision } from '../bridge/build-identity.js';
@@ -158,7 +158,7 @@ test('bridge and extension calculate the extension source revision identically',
 });
 
 test('EXTENSION_SOURCES lists every extension file except fonts and icons', () => {
-  const extensionDir = fileURLToPath(new URL('../extension/', import.meta.url));
+  const extensionDir = path.resolve(import.meta.dirname, '..', 'extension');
   const found = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -176,7 +176,7 @@ test('EXTENSION_SOURCES lists every extension file except fonts and icons', () =
 });
 
 test('BRIDGE_SHARED_SOURCES lists every extension file the bridge loads', () => {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+  const root = path.resolve(import.meta.dirname, '..');
   const readImports = (rel) => [...fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8')
     .matchAll(/(?:from|import|import\()\s*['"](\.[^'"]+)['"]/g)]
     .map(([, spec]) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
@@ -201,7 +201,7 @@ test('BRIDGE_SHARED_SOURCES lists every extension file the bridge loads', () => 
 });
 
 async function copyBuildSources(t) {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+  const root = path.resolve(import.meta.dirname, '..');
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'build-identity-'));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
   fs.writeFileSync(path.join(fixture, 'package.json'), '{"type":"module"}');

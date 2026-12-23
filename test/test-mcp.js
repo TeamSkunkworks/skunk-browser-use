@@ -8,7 +8,7 @@ import os from 'node:os';
 import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { wsAuth } from './test-helpers.js';
@@ -69,7 +69,7 @@ import { createSecretVault } from '../extension/settings/secret-values.js';
 import { createSidepanelMcp, getFocusedMcpTabId } from '../extension/mcp/sidepanel-mcp.js';
 import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.js';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.join(import.meta.dirname, '..');
 
 function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody, protocolVersion, sessionId, signal } = {}) {
   const payload = rawBody ?? (body == null ? '' : JSON.stringify(body));

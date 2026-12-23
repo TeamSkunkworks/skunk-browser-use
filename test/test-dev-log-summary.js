@@ -1,5 +1,4 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +8,7 @@ import { summarize, statistics, formatSummary, summarizeRunUsage, formatRunUsage
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
 
-const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
+const script = path.resolve(import.meta.dirname, '..', 'scripts', 'summarize-dev-log.js');
 
 const event = (step, kind, seconds, extra = {}) => JSON.stringify({ runId: 'run', step, kind, attempt: 1, ts: new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString(), text: 'PRIVATE_CONTENT', ...extra });
 const action = (step, seconds, name = 'click', extra = {}) => event(step, 'action', seconds, { data: { action: name, text: 'PRIVATE_CONTENT' }, ...extra });
@@ -376,7 +375,7 @@ test('dev log moves the file to one previous generation once it passes its byte 
 test('support log computes and caches versions only when preparing its first entry', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-versions-'));
   const file = path.join(dir, 'dev.jsonl');
-  const manifest = fileURLToPath(new URL('../extension/manifest.json', import.meta.url));
+  const manifest = path.resolve(import.meta.dirname, '..', 'extension', 'manifest.json');
   const statSync = fs.statSync;
   let manifestStats = 0;
   t.mock.method(Date, 'now', () => 0);

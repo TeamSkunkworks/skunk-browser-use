@@ -5,10 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { withSecretTokenLock } from './test-helpers.js';
 
-const RUNNER = fileURLToPath(new URL('../scripts/run-tests.js', import.meta.url));
+const RUNNER = path.resolve(import.meta.dirname, '..', 'scripts', 'run-tests.js');
 
 test('token lock bounds waits on a live owner and recovers a dead owner without overlap', { timeout: 10000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-lock-'));

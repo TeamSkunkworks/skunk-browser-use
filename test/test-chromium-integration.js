@@ -6,7 +6,7 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { pageIdentities } from '../bridge/backends/agy-client.js';
@@ -1132,7 +1132,7 @@ function run(name, scenario, { serial = false, chromium125Scenario = false } = {
 }
 
 async function assertDebuggerAccess(httpUrl) {
-  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  const extensionPath = path.resolve(import.meta.dirname, '../extension');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-debugger-'));
   const extensionArg = extensionPath.replaceAll('\\', '/');
   let context;
@@ -1256,7 +1256,7 @@ function onePagePdf() {
 }
 
 async function assertPdfViewerObservation(pdfUrl) {
-  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  const extensionPath = path.resolve(import.meta.dirname, '../extension');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-pdf-'));
   const extensionArg = extensionPath.replaceAll('\\', '/');
   let context;
@@ -7292,7 +7292,7 @@ run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로�
 );
 
 run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
-  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
+  const extensionPath = path.resolve(import.meta.dirname, '../extension').replaceAll('\\', '/');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
   let context;
   try {
@@ -7426,7 +7426,7 @@ run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 �
 );
 
 async function withExtensionController(initialPath, scenario, options = {}) {
-  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  const extensionPath = path.resolve(import.meta.dirname, '../extension');
   let userDataDir;
   let context;
   try {

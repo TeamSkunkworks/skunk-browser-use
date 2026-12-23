@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +15,7 @@ import { wsAuth } from './test-helpers.js';
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { closeAllSessions, startBridge } = await import('../bridge/server.js');
 
-const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
+const script = path.resolve(import.meta.dirname, '..', 'scripts', 'summarize-dev-log.js');
 const SECRET = 'SECRET_VALUE_1632';
 const ts = (seconds) => new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString();
 const line = (event) => JSON.stringify({ text: SECRET, ...event });

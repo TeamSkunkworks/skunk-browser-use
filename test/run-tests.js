@@ -8,7 +8,6 @@ import { runInNewContext } from 'node:vm';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
@@ -62,8 +61,7 @@ const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, 
 
 isolateTempDir();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = import.meta.dirname;
 
 // Mock Chrome Storage for testing
 class MockChromeStorage {

@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import {
   assertChromiumVersion,
   minimumChromiumMajor,
@@ -12,7 +11,7 @@ import {
   resolveChromium125Executable,
 } from '../scripts/check-chromium-125.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'check-chromium-125.js');
 const INTEGRATION = path.join(ROOT, 'test', 'test-chromium-integration.js');
 

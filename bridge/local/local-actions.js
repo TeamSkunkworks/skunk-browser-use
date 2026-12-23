@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { getSharedTokenFile } from '../core/auth.js';
 import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/process-tree.js';
@@ -11,7 +10,7 @@ import { clampInt, clipText } from '../../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, driveLetterAccess, linkPointsToRemoteShare, posixPathAccess, windowsPowerShellPath } from './remote-share.js';
 
-const SECRET_TOKEN_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'secret.token');
+const SECRET_TOKEN_FILE = path.resolve(import.meta.dirname, '..', 'secret.token');
 const SECRET_FILE_ERROR = 'path is a protected bridge file';
 const LIST_ENTRY_LIMIT = 200;
 const LIST_CLASSIFY_CONCURRENCY = 8;
