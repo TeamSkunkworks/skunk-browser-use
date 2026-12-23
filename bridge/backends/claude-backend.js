@@ -2,6 +2,7 @@ import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
 import { actionSchemaFor, strictPlanSchema } from './action-schema.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
+import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
 
 const CLAUDE_AUTH_FAILURE = /\b(?:please (?:run )?\/?login|failed to authenticate|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
@@ -10,13 +11,10 @@ const CLAUDE_DEFAULT_MODELS = ['sonnet', 'opus', 'haiku'];
 
 async function checkStatus({ cli, signal, run }) {
   if (!cli) {
-    return {
-      installed: false,
-      loggedIn: false,
-      reason: 'notInstalled',
+    return cliNotInstalledStatus({
       error: 'Install Claude Code CLI or set CLAUDE_PATH.',
       errorKey: 'bridge.status.claude.notInstalled',
-    };
+    });
   }
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'claude' }));
   try {
@@ -76,14 +74,10 @@ async function checkStatus({ cli, signal, run }) {
       errorKey: 'bridge.status.claude.unknownStatus',
     };
   } catch (err) {
-    const missing = err.code === 'ENOENT';
-    return {
-      installed: !missing,
-      loggedIn: false,
-      reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
-      error: missing ? 'Claude Code CLI could not be launched.' : err.message,
-      ...(missing ? { errorKey: 'bridge.status.claude.launchFailed' } : {}),
-    };
+    return classifyCliStatusError(err, {
+      error: 'Claude Code CLI could not be launched.',
+      errorKey: 'bridge.status.claude.launchFailed',
+    });
   }
 }
 

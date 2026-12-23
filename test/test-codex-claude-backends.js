@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
+import { classifyCliStatusError, cliNotInstalledStatus } from '../bridge/backends/cli-status-error.js';
 import { cleanupError, CLI_PROCESS_ENV, cliGroupCleanup, isCliProcessEnv, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
 import { CliSession, getAgentStatus, invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
@@ -1473,10 +1474,105 @@ test('Claude recognizes plain-text authentication errors on stdout', async () =>
 });
 
 test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
-  assert.equal((await codexBackend.checkStatus({ cli: null })).reason, 'notInstalled');
-  assert.equal((await claudeBackend.checkStatus({ cli: null })).reason, 'notInstalled');
-  const missing = fakeCli([{ error: Object.assign(new Error('spawn failed'), { code: 'ENOENT' }) }]);
-  assert.equal((await claudeBackend.checkStatus({ cli: missing })).installed, false);
+  assert.deepEqual(await codexBackend.checkStatus({ cli: null }), {
+    installed: false,
+    loggedIn: false,
+    reason: 'notInstalled',
+    error: 'Install Codex CLI or set CODEX_PATH.',
+    errorKey: 'bridge.status.codex.notInstalled',
+  });
+  assert.deepEqual(await claudeBackend.checkStatus({ cli: null }), {
+    installed: false,
+    loggedIn: false,
+    reason: 'notInstalled',
+    error: 'Install Claude Code CLI or set CLAUDE_PATH.',
+    errorKey: 'bridge.status.claude.notInstalled',
+  });
+  const missingClaude = fakeCli([{ error: Object.assign(new Error('spawn failed'), { code: 'ENOENT' }) }]);
+  assert.deepEqual(await claudeBackend.checkStatus({ cli: missingClaude }), {
+    installed: false,
+    loggedIn: false,
+    reason: 'notInstalled',
+    error: 'Claude Code CLI could not be launched.',
+    errorKey: 'bridge.status.claude.launchFailed',
+  });
+  const missingCodex = fakeCli([{ error: Object.assign(new Error('spawn failed'), { code: 'ENOENT' }) }]);
+  assert.deepEqual(await codexBackend.checkStatus({ cli: missingCodex }), {
+    installed: false,
+    loggedIn: false,
+    reason: 'notInstalled',
+    error: 'Codex CLI could not be launched.',
+    errorKey: 'bridge.status.codex.launchFailed',
+  });
+
+  const claudeTimeout = await claudeBackend.checkStatus({
+    cli: fakeCli([]),
+    run: async () => { throw Object.assign(new Error('CLI response timed out'), { code: 'timeout' }); },
+  });
+  assert.deepEqual(claudeTimeout, {
+    installed: true,
+    loggedIn: false,
+    reason: 'timeout',
+    error: 'CLI response timed out',
+  });
+  assert.equal(Object.hasOwn(claudeTimeout, 'errorKey'), false);
+
+  const codexTimeout = await codexBackend.checkStatus({
+    cli: fakeCli([]),
+    run: async () => { throw Object.assign(new Error('CLI response timed out'), { code: 'timeout' }); },
+  });
+  assert.deepEqual(codexTimeout, {
+    installed: true,
+    loggedIn: false,
+    reason: 'timeout',
+    error: 'CLI response timed out',
+  });
+  assert.equal(Object.hasOwn(codexTimeout, 'errorKey'), false);
+
+  const claudeExited = await claudeBackend.checkStatus({
+    cli: fakeCli([]),
+    run: async () => { throw new Error('unexpected probe failure'); },
+  });
+  assert.deepEqual(claudeExited, {
+    installed: true,
+    loggedIn: false,
+    reason: 'exited',
+    error: 'unexpected probe failure',
+  });
+  assert.equal(Object.hasOwn(claudeExited, 'errorKey'), false);
+
+  const codexExited = await codexBackend.checkStatus({
+    cli: fakeCli([]),
+    run: async () => { throw new Error('unexpected probe failure'); },
+  });
+  assert.deepEqual(codexExited, {
+    installed: true,
+    loggedIn: false,
+    reason: 'exited',
+    error: 'unexpected probe failure',
+  });
+  assert.equal(Object.hasOwn(codexExited, 'errorKey'), false);
+
+  const notInstalledWithoutKey = cliNotInstalledStatus({ error: 'CLI missing' });
+  assert.deepEqual(notInstalledWithoutKey, {
+    installed: false,
+    loggedIn: false,
+    reason: 'notInstalled',
+    error: 'CLI missing',
+  });
+  assert.equal(Object.hasOwn(notInstalledWithoutKey, 'errorKey'), false);
+
+  const nullishErrorStatus = classifyCliStatusError(null, {
+    error: 'CLI could not be launched.',
+    errorKey: 'bridge.status.claude.launchFailed',
+  });
+  assert.deepEqual(nullishErrorStatus, {
+    installed: true,
+    loggedIn: false,
+    reason: 'exited',
+    error: undefined,
+  });
+  assert.equal(Object.hasOwn(nullishErrorStatus, 'errorKey'), false);
 
   const codex = fakeCli([
     { code: 1, stderr: 'Not logged in\n' },
