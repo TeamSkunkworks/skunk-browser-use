@@ -347,8 +347,8 @@ function makeNestedInteractiveRowHarness({
       ownerDocument: doc,
       getBoundingClientRect: () => rect,
       contains: (other) => chainIncludes(node, other),
-      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
-      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+      hasAttribute: (name) => Object.hasOwn(attrs, name),
+      getAttribute: (name) => (Object.hasOwn(attrs, name) ? attrs[name] : null),
       matches: (selector) => {
         if (typeof selector !== 'string') return false;
         const lower = tag.toLowerCase();

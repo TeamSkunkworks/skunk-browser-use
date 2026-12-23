@@ -144,9 +144,21 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['test/module.js', "import 'node:fs';"],
     ['test/module.js', "await import('node:path');"],
     ['test/module.js', "import 'ws';"],
+    ['test/module.js', "import 'node:assert';", 'no-restricted-imports'],
+    ['test/module.js', "import { strict as assert } from 'node:assert'; void assert;", 'no-restricted-imports'],
+    ['test/module.js', "export * from 'node:assert';", 'no-restricted-imports'],
+    ['test/module.js', "await import('node:assert');", 'no-restricted-syntax'],
+    ['test/module.js', 'await import(`node:assert`);', 'no-restricted-syntax'],
+    ['test/module.js', "import 'node:assert/strict';"],
+    ['test/module.js', "await import('node:assert/strict');"],
     ['test/nested/module.js', "import 'fs';", 'no-restricted-imports'],
     ['test/nested/module.js', "await import('path');", 'no-restricted-syntax'],
     ['test/nested/module.js', "import 'node:fs';"],
+    ['test/nested/module.js', "import 'node:assert';", 'no-restricted-imports'],
+    ['test/nested/module.js', "export * from 'node:assert';", 'no-restricted-imports'],
+    ['test/nested/module.js', "await import('node:assert');", 'no-restricted-syntax'],
+    ['test/nested/module.js', 'await import(`node:assert`);', 'no-restricted-syntax'],
+    ['test/nested/module.js', "import 'node:assert/strict';"],
     ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
     ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('../secret.token', import.meta.url));", 'no-restricted-syntax'],
     ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('.', import.meta.url).href);", 'no-restricted-syntax'],
@@ -158,6 +170,26 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['bridge/core/main-module.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
     ['scripts/merge-pr.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
     ['test/module.js', "export const u = new URL('./fixture.js', import.meta.url);"],
+  ];
+
+  for (const [filePath, source, rule] of cases) {
+    const [result] = await eslint.lintText(source, { filePath });
+    assert.deepEqual(result.messages.map(({ ruleId }) => ruleId), rule ? [rule] : [], `${filePath}: ${source}`);
+  }
+});
+
+test('lint prefers Object.hasOwn over hasOwnProperty calls', async () => {
+  const eslint = new ESLint({ cwd: root });
+  const cases = [
+    ['bridge/module.js', "export const hasKey = (obj) => Object.prototype.hasOwnProperty.call(obj, 'key');", 'prefer-object-has-own'],
+    ['extension/module.js', "export const hasKey = (obj) => Object.prototype.hasOwnProperty.call(obj, 'key');", 'prefer-object-has-own'],
+    ['test/module.js', "export const hasKey = (obj) => Object.prototype.hasOwnProperty.call(obj, 'key');", 'prefer-object-has-own'],
+    ['bridge/module.js', "export const hasKey = (obj) => obj.hasOwnProperty('key');", 'no-prototype-builtins'],
+    ['extension/module.js', "export const hasKey = (obj) => obj.hasOwnProperty('key');", 'no-prototype-builtins'],
+    ['test/module.js', "export const hasKey = (obj) => obj.hasOwnProperty('key');", 'no-prototype-builtins'],
+    ['bridge/module.js', "export const hasKey = (obj) => Object.hasOwn(obj, 'key');"],
+    ['extension/module.js', "export const hasKey = (obj) => Object.hasOwn(obj, 'key');"],
+    ['test/module.js', "export const hasKey = (obj) => Object.hasOwn(obj, 'key');"],
   ];
 
   for (const [filePath, source, rule] of cases) {

@@ -1,5 +1,5 @@
 import { after, before, describe, test } from 'node:test';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';

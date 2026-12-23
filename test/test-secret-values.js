@@ -1649,10 +1649,10 @@ function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', t
     },
     isContentEditable: contenteditable === '' || contenteditable === 'true' || contenteditable === 'plaintext-only',
     getAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
     },
     hasAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(this.attrs, name);
+      return Object.hasOwn(this.attrs, name);
     },
     setAttribute(name, next) {
       this.attrs[name] = String(next);

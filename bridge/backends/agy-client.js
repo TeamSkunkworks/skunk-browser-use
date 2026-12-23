@@ -7,7 +7,7 @@ import { clipText } from '../../extension/agent/page-tools.js';
 import { EFFORT_LEVELS, pickDefaultModel } from '../../extension/shared/model-options.js';
 import { stripAnsi } from './action-parser.js';
 import { isAgyLoginFailure } from './agy-login.js';
-import { cliGroupCleanup, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree, waitForCliClose } from './cli-process-group.js';
+import { cliGroupCleanup, isCliProcessEnv, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree, waitForCliClose } from './cli-process-group.js';
 import {
   appendBoundedText,
   STATUS_DIAGNOSTIC_LIMIT,
@@ -33,21 +33,16 @@ export {
 } from './action-schema.js';
 export { isAgyLoginFailure } from './agy-login.js';
 export {
-  PAGE_LOG_LIMIT,
   buildObservation,
-  elementDeltaBlock,
   formatLastActionResult,
-  formatReadResultArchive,
   isShorterElementDelta,
   logFailureLines,
-  observationElementsBlock,
   pageIdentities,
 } from './observation-builder.js';
 export {
   THREAD_GOAL_LENGTH,
   THREAD_RESULT_LENGTH,
   buildRetryPrompt,
-  buildRunGoalPrompt,
   buildSessionPreamble,
 } from './session-prompts.js';
 export { hasUntrustedFenceMarker } from './untrusted-fence.js';
@@ -150,18 +145,11 @@ export function agyLaunch(agyPath, args, platform = process.platform) {
   };
 }
 
-const AGY_PROCESS_ENV = new Set([
-  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
-  'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
-  'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
-]);
-
 export function agyProcessEnvironment() {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
     const name = process.platform === 'win32' ? key.toUpperCase() : key;
-    if (AGY_PROCESS_ENV.has(name)) env[name] = value;
+    if (isCliProcessEnv(name)) env[name] = value;
   }
   return env;
 }

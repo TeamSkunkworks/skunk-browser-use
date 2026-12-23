@@ -8,7 +8,7 @@ export const MAX_FRAME_TEXTS = 8;
 export const MAX_FRAME_PROBES = MAX_FRAME_TEXTS * 4;
 const MAX_FRAME_VISITS = MAX_FRAME_TEXTS + MAX_FRAME_PROBES;
 const MAX_SHADOW_VISITS = 256;
-export const UNREAD_FRAME_LABEL_LIMIT = 5;
+const UNREAD_FRAME_LABEL_LIMIT = 5;
 export const SRCDOC_FRAME_LABEL = 'about:srcdoc';
 
 export function redactFrameLabel(label) {

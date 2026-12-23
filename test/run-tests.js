@@ -2,7 +2,7 @@ import { after, before, describe, mock, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import fs from 'node:fs';
@@ -32,6 +32,9 @@ import { createSecretVault } from '../extension/settings/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/schedule/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/loop/agent-loop.js';
+import { RunTimeLimitError } from '../extension/agent/loop/agent-loop-utils.js';
+import { executeTurnAction } from '../extension/agent/loop/agent-turn-action.js';
+import { TURN_STOPPED } from '../extension/agent/loop/agent-turn-utils.js';
 import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/shared/result-schema.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/snapshot/page-fingerprint.js';
@@ -4913,7 +4916,7 @@ async function testConsoleNewlinesStaySingleLine() {
   assert.ok(!normalObservation.includes('Recent console:'));
   assert.strictEqual(formatConsoleRow({ level: 'log', text: 'line1\nerror: forged line' }), 'log: line1 error: forged line');
 
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -4956,7 +4959,7 @@ async function testConsoleNewlinesStaySingleLine() {
 
 async function testConsoleFormattingPreviewPrimitivesAndTrace() {
   console.log('\n[TEST] Console formats %s/%d/%i/%f/%o/%O/%c, object previews, primitives, and trace stacks...');
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -8357,8 +8360,8 @@ async function testObservationGaps() {
     value: '',
     textContent: text,
     title: '',
-    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
-    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+    hasAttribute: (name) => Object.hasOwn(attrs, name),
+    getAttribute: (name) => (Object.hasOwn(attrs, name) ? attrs[name] : null),
     getBoundingClientRect: () => ({ x: 4, y: 6, width: 30, height: 16, top: 6, left: 4, bottom: 22, right: 34 }),
     checkVisibility: () => true,
     setAttribute: () => {},
@@ -9081,10 +9084,10 @@ function findElement(tag, attrs = {}, extra = {}) {
     parentElement: null,
     scrolled: false,
     getAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
     },
     hasAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(this.attrs, name);
+      return Object.hasOwn(this.attrs, name);
     },
     setAttribute(name, value) {
       this.attrs[name] = String(value);
@@ -9890,8 +9893,8 @@ function testHiddenToggleWithVisibleLabel() {
       shadowRoot: null,
       childNodes: [],
       children: [],
-      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null),
-      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(store, name),
+      getAttribute: (name) => (Object.hasOwn(store, name) ? store[name] : null),
+      hasAttribute: (name) => Object.hasOwn(store, name),
       setAttribute: (name, value) => { store[name] = String(value); },
       removeAttribute: (name) => { delete store[name]; },
       getBoundingClientRect: () => rect,
@@ -10438,7 +10441,7 @@ function testFoundMarkIsListedPastTheCap() {
     textContent: text,
     title: '',
     hasAttribute: () => false,
-    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(marks, name) ? marks[name] : null),
+    getAttribute: (name) => (Object.hasOwn(marks, name) ? marks[name] : null),
     getBoundingClientRect: () => ({ x: 10, y, width: 40, height: 16, top: y, left: 10, bottom: y + 16, right: 50 }),
     checkVisibility: () => true,
     setAttribute: () => {},
@@ -10484,8 +10487,8 @@ async function testNestedRefCleanup() {
       textContent: tag === 'BUTTON' ? 'Go' : '',
       title: '',
       shadowRoot: null,
-      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(store, name),
-      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null),
+      hasAttribute: (name) => Object.hasOwn(store, name),
+      getAttribute: (name) => (Object.hasOwn(store, name) ? store[name] : null),
       setAttribute: (name, value) => { store[name] = String(value); },
       removeAttribute: (name) => { delete store[name]; },
       getBoundingClientRect: () => ({ x: 2, y: 2, width: 20, height: 12, top: 2, left: 2, bottom: 14, right: 22 }),
@@ -18353,6 +18356,208 @@ async function testLoopFailureCapAndScheduledCaps() {
   console.log('OK Consecutive failure abortion and scheduled limits verified.');
 }
 
+async function testExecuteTurnActionFailureBranches() {
+  console.log('\n[TEST] executeTurnAction failure branches...');
+  const createHarness = (overrides = {}) => {
+    const skipped = [];
+    const failures = [];
+    const statuses = [];
+    let stopped = 0;
+    const { recordFailure: recordFailureOverride, ...loopOverrides } = overrides;
+    const loop = {
+      currentStep: 4,
+      isStopped: false,
+      pauseRequested: false,
+      observeFailureReason: null,
+      replayRecordingInvalid: true,
+      actionScopeError: () => null,
+      tokenBudgetReason: () => null,
+      readChunkLimitReached: () => false,
+      actionGuard: { enforceRiskyAction: async () => ({ status: 'allow' }) },
+      observationDocumentMatches: async () => true,
+      assertRunTimeRemaining: () => {},
+      executeStepAction: async () => ({ ok: true }),
+      recordSuccess: () => {},
+      afterAction: async () => {},
+      stop() {
+        stopped += 1;
+        this.isStopped = true;
+      },
+      onStatusChange(status) {
+        statuses.push(status);
+      },
+      ...loopOverrides,
+      recordFailure(snapshot, action, reason, detail) {
+        failures.push({ snapshot, action, reason, detail });
+        return recordFailureOverride ? recordFailureOverride(snapshot, action, reason, detail) : { aborted: false };
+      },
+    };
+    const run = (action = { action: 'click', ref: 1 }, snapshot = { url: 'https://example.com' }) => executeTurnAction(
+      loop,
+      {},
+      { snapshot, document: null, stepBackup: {} },
+      { guard: null, replayAction: false },
+      {
+        action,
+        actionType: action.action,
+        modelReason: '',
+        rawBridgeResponse: { connectionGeneration: 1 },
+        bridgeResponse: { action },
+        unavailable: null,
+        currentLastResults: [],
+        stepAttachments: [],
+        currentUserNote: '',
+        skip: (reason) => skipped.push(reason),
+        reportResult: () => {},
+      },
+      async () => false,
+    );
+    return { loop, run, skipped, failures, statuses, stopCount: () => stopped };
+  };
+
+  {
+    const h = createHarness({ actionScopeError: () => 'outside_scope' });
+    assert.strictEqual(await h.run(), null);
+    assert.deepStrictEqual(h.skipped, ['scope_blocked']);
+    assert.strictEqual(h.failures.length, 1);
+    assert.strictEqual(h.failures[0].reason, 'outside_scope');
+    assert.strictEqual(h.failures[0].detail, undefined);
+    assert.deepStrictEqual(h.statuses, []);
+    assert.strictEqual(h.stopCount(), 0);
+  }
+
+  {
+    const h = createHarness({
+      actionScopeError: () => 'outside_scope',
+      recordFailure: () => ({ aborted: true, reason: 'scope_aborted' }),
+    });
+    assert.deepStrictEqual(await h.run(), { result: { success: false, reason: 'scope_aborted' } });
+    assert.strictEqual(h.stopCount(), 1);
+    assert.deepStrictEqual(h.statuses, []);
+  }
+
+  {
+    const h = createHarness({ observeFailureReason: PAGE_UNCONTROLLABLE });
+    assert.strictEqual(await h.run(), null);
+    assert.deepStrictEqual(h.skipped, ['observation_failed']);
+    assert.strictEqual(h.failures[0].reason, PAGE_UNCONTROLLABLE);
+    assert.deepStrictEqual(h.statuses, [{ status: 'running', text: 'Step 4 페이지를 벗어나는 중' }]);
+    assert.strictEqual(h.stopCount(), 0);
+  }
+
+  {
+    const h = createHarness({
+      observeFailureReason: PAGE_UNCONTROLLABLE,
+      recordFailure: () => ({ aborted: true, reason: 'observe_aborted' }),
+    });
+    assert.deepStrictEqual(await h.run(), { result: { success: false, reason: 'observe_aborted' } });
+    assert.strictEqual(h.stopCount(), 1);
+    assert.deepStrictEqual(h.statuses, []);
+  }
+
+  {
+    const h = createHarness();
+    assert.strictEqual(await h.run({ action: 'click', ref: 1 }, { url: 'https://example.com', blockingDialog: { type: 'alert' } }), null);
+    assert.deepStrictEqual(h.skipped, ['dialog_open']);
+    assert.strictEqual(h.failures[0].reason, 'A dialog is open. Reply with a dialog action before any other action.');
+    assert.deepStrictEqual(h.statuses, [{ status: 'running', text: 'Step 4 대화상자를 기다리는 중' }]);
+  }
+
+  {
+    const h = createHarness({ recordFailure: () => ({ aborted: true, reason: 'dialog_aborted' }) });
+    const res = await h.run(
+      { action: 'click', ref: 1 },
+      { url: 'https://example.com', blockingDialog: { type: 'alert', reason: 'out_of_scope' } },
+    );
+    assert.deepStrictEqual(res, { result: { success: false, reason: 'dialog_aborted' } });
+    assert.strictEqual(h.failures.length, 1);
+    assert.strictEqual(h.failures[0].reason, 'A dialog is open outside the MCP target scope. Ask the user to handle it.');
+    assert.strictEqual(h.stopCount(), 1);
+    assert.deepStrictEqual(h.statuses, []);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async () => ({ ok: false, reason: 'value_rejected', value: 'actual' }),
+    });
+    assert.strictEqual(await h.run(), null);
+    assert.strictEqual(h.failures[0].reason, 'value_rejected');
+    assert.strictEqual(h.failures[0].detail, 'value_rejected: the field holds "actual"');
+    assert.deepStrictEqual(h.statuses, [{ status: 'running', text: 'Step 4 대상을 다시 찾는 중' }]);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async () => ({ ok: false, reason: 'value_rejected', value: 'actual' }),
+      recordFailure: () => ({ aborted: true, reason: 'outcome_aborted' }),
+    });
+    assert.deepStrictEqual(await h.run(), { result: { success: false, reason: 'outcome_aborted' } });
+    assert.strictEqual(h.failures.length, 1);
+    assert.strictEqual(h.failures[0].reason, 'value_rejected');
+    assert.strictEqual(h.failures[0].detail, 'value_rejected: the field holds "actual"');
+    assert.strictEqual(h.stopCount(), 1);
+    assert.deepStrictEqual(h.statuses, []);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async function () {
+        this.isStopped = true;
+        return { ok: false, reason: 'not_found' };
+      },
+    });
+    assert.strictEqual(await h.run(), TURN_STOPPED);
+    assert.strictEqual(h.failures.length, 0);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async () => {
+        throw new Error('');
+      },
+    });
+    assert.strictEqual(await h.run(), null);
+    assert.strictEqual(h.failures[0].reason, 'action_failed');
+    assert.strictEqual(h.failures[0].detail, undefined);
+    assert.deepStrictEqual(h.statuses, [{ status: 'running', text: 'Step 4 실패, 다시 시도' }]);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async () => {
+        throw new Error('boom');
+      },
+      recordFailure: () => ({ aborted: true, reason: 'throw_aborted' }),
+    });
+    assert.deepStrictEqual(await h.run(), { result: { success: false, reason: 'throw_aborted' } });
+    assert.strictEqual(h.stopCount(), 1);
+    assert.deepStrictEqual(h.statuses, []);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async () => {
+        throw new RunTimeLimitError('time limit');
+      },
+    });
+    await assert.rejects(() => h.run(), RunTimeLimitError);
+    assert.strictEqual(h.failures.length, 0);
+  }
+
+  {
+    const h = createHarness({
+      executeStepAction: async function () {
+        this.isStopped = true;
+        throw new Error('stopped_err');
+      },
+    });
+    assert.strictEqual(await h.run(), TURN_STOPPED);
+    assert.strictEqual(h.failures.length, 0);
+  }
+
+  console.log('OK executeTurnAction failure branches verified.');
+}
+
 async function testRunTimeoutBlocksLateBrowserRequests() {
   const previousChrome = globalThis.chrome;
   const tab = { id: 1, windowId: 1, url: 'https://example.com/' };
@@ -25967,7 +26172,7 @@ async function testIframeAncestorCoverageCheck() {
 }
 
 async function testWebSocketNetworkLogs() {
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -26031,7 +26236,7 @@ async function testWebSocketNetworkLogs() {
 }
 
 async function testWorkerSessionDetachClearsFetch() {
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -27243,6 +27448,7 @@ const TEST_SUITES = [
     testModelAndEffortAreIndependent,
     testDefaultModelFollowsNewerListing,
     testLoopFailureCapAndScheduledCaps,
+    testExecuteTurnActionFailureBranches,
     testRunTimeoutBlocksLateBrowserRequests,
     testLongCallToolFailureStaysBounded,
     testUnchangingRepetitionAndInteractiveCaps,
