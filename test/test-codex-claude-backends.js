@@ -877,8 +877,7 @@ test('successful close reaps the CLI group and still returns the result', async 
   const calls = [];
   const original = cliGroupCleanup.stop;
   t.after(() => { cliGroupCleanup.stop = original; });
-  let release;
-  const cleanup = new Promise((resolve) => { release = resolve; });
+  const { promise: cleanup, resolve: release } = Promise.withResolvers();
   cliGroupCleanup.stop = (proc) => {
     calls.push(proc);
     return cleanup;
@@ -930,8 +929,7 @@ test('abort still stops the CLI group once', async (t) => {
   const calls = [];
   const original = cliGroupCleanup.stop;
   t.after(() => { cliGroupCleanup.stop = original; });
-  let release;
-  const cleanup = new Promise((resolve) => { release = resolve; });
+  const { promise: cleanup, resolve: release } = Promise.withResolvers();
   cliGroupCleanup.stop = (proc) => {
     calls.push(proc);
     return cleanup;
@@ -1036,8 +1034,7 @@ test('Codex and Claude resume the same session after a delayed process exit', { 
 test('Claude can resume its confirmed session after pausing an image request', { timeout: 5_000 }, async (t) => {
   const dir = await mkdtemp(path.join(cwd, 'test-claude-pause-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  let markStarted;
-  const started = new Promise((resolve) => { markStarted = resolve; });
+  const { promise: started, resolve: markStarted } = Promise.withResolvers();
   const cli = fakeCli([
     claudeTurn({ result: 'First' }), { onStarted: markStarted }, claudeTurn({ result: 'Continued' }),
   ]);

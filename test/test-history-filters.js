@@ -970,11 +970,11 @@ test('history view ignores a stale index load after another panel updates storag
   await withStorage(async (store, data) => {
     const notify = watchHistoryChanges();
     const prune = store.prune.bind(store);
-    let releaseOldIndex;
+    const { promise: oldIndexGate, resolve: releaseOldIndex } = Promise.withResolvers();
     context.mock.method(store, 'prune', async (...args) => {
       const index = await prune(...args);
       if (index[0]?.id === old.id) {
-        await new Promise((resolve) => { releaseOldIndex = resolve; });
+        await oldIndexGate;
       }
       return index;
     });
@@ -1123,7 +1123,7 @@ test('createHistoryView export keeps approved search query, outcome, and period 
         let gate = null;
         if (!blocked) {
           blocked = true;
-          gate = new Promise((resolve) => { releaseLookup = resolve; });
+          ({ promise: gate, resolve: releaseLookup } = Promise.withResolvers());
         }
         const result = await baseGet(keys);
         if (gate) await gate;

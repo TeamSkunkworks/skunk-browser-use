@@ -551,8 +551,7 @@ async function checkPausedQueryUsage(abortedResult, unavailableDetail) {
     },
   };
   let loop;
-  let firstQueryStarted;
-  const firstStarted = new Promise((resolve) => { firstQueryStarted = resolve; });
+  const { promise: firstStarted, resolve: firstQueryStarted } = Promise.withResolvers();
   let reportAbortedUsage;
   let queryCount = 0;
   const metricsEvents = [];
@@ -861,8 +860,7 @@ test('late aborted structured retry without usage updates finalMetrics and onMet
 
   let callCount = 0;
   let reportAbortedRetry;
-  let retryStarted;
-  const retryReady = new Promise((resolve) => { retryStarted = resolve; });
+  const { promise: retryReady, resolve: retryStarted } = Promise.withResolvers();
   const emittedTotals = [];
   const loop = new AgentLoop({
     cdpController: {
@@ -926,8 +924,7 @@ test('late aborted structured retry with usage updates partial MCP result to com
 
   let callCount = 0;
   let reportAbortedRetry;
-  let retryStarted;
-  const retryReady = new Promise((resolve) => { retryStarted = resolve; });
+  const { promise: retryReady, resolve: retryStarted } = Promise.withResolvers();
   const emittedTotals = [];
   const loop = new AgentLoop({
     cdpController: {

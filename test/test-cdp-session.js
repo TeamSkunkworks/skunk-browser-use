@@ -1168,10 +1168,8 @@ test('child-frame search does not send a command after late frame preparation', 
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });
   const calls = [];
-  let startPreparation;
-  let finishPreparation;
-  const preparationStarted = new Promise((resolve) => { startPreparation = resolve; });
-  const preparation = new Promise((resolve) => { finishPreparation = resolve; });
+  const { promise: preparationStarted, resolve: startPreparation } = Promise.withResolvers();
+  const { promise: preparation, resolve: finishPreparation } = Promise.withResolvers();
   globalThis.chrome = {
     runtime: {},
     debugger: {
@@ -2005,18 +2003,12 @@ test('snapshotWithMatches stops scheduling remaining DOM.resolveNode calls after
     const startedIds = [];
     const deferredById = new Map();
     const releasedGroups = [];
-    let notifyFourStarted;
-    const fourStarted = new Promise((resolve) => { notifyFourStarted = resolve; });
+    const { promise: fourStarted, resolve: notifyFourStarted } = Promise.withResolvers();
 
     controller.sendCommand = async (_target, method, params) => {
       if (method === 'DOM.resolveNode') {
         startedIds.push(params.backendNodeId);
-        let resolve;
-        let reject;
-        const promise = new Promise((res, rej) => {
-          resolve = res;
-          reject = rej;
-        });
+        const { promise, resolve, reject } = Promise.withResolvers();
         deferredById.set(params.backendNodeId, { resolve, reject });
         if (startedIds.length === MAX_FRAME_CONCURRENCY) notifyFourStarted();
         return promise;
@@ -2205,12 +2197,12 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
   t.after(() => { globalThis.chrome = previousChrome; });
 
   await t.test('beginSession detaches after attach timeout', async () => {
-    let resolveAttach;
+    const { promise: attachPromise, resolve: resolveAttach } = Promise.withResolvers();
     const detached = [];
     globalThis.chrome = {
       runtime: {},
       debugger: {
-        attach: ({ tabId }) => (tabId === 11 ? new Promise((resolve) => { resolveAttach = resolve; }) : Promise.resolve()),
+        attach: ({ tabId }) => (tabId === 11 ? attachPromise : Promise.resolve()),
         detach: async (target) => { detached.push(target.tabId); },
         sendCommand: (_target, _method, _params, callback) => { callback({}); },
       },
@@ -2239,12 +2231,12 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
   });
 
   await t.test('withDebugger detaches after attach abort', async () => {
-    let resolveAttach;
+    const { promise: attachPromise, resolve: resolveAttach } = Promise.withResolvers();
     const detached = [];
     globalThis.chrome = {
       runtime: {},
       debugger: {
-        attach: () => new Promise((resolve) => { resolveAttach = resolve; }),
+        attach: () => attachPromise,
         detach: async (target) => { detached.push(target.tabId); },
       },
     };
@@ -2272,13 +2264,13 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
   });
 
   await t.test('attachPopupTab detaches on abandoned attach and preserves attachedByUs on already-attached errors', async () => {
-    let resolvePopupAttach;
+    const { promise: popupAttachPromise, resolve: resolvePopupAttach } = Promise.withResolvers();
     const detached = [];
     globalThis.chrome = {
       runtime: {},
       debugger: {
         attach: async ({ tabId }) => {
-          if (tabId === 21) return new Promise((resolve) => { resolvePopupAttach = resolve; });
+          if (tabId === 21) return popupAttachPromise;
           if (tabId === 22) throw new Error('Another debugger is already attached');
         },
         detach: async (target) => { detached.push(target.tabId); },

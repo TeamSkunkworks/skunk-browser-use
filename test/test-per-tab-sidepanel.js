@@ -334,11 +334,11 @@ async function testBackgroundServiceWorker() {
   assert.deepStrictEqual(lastOptions(), { tabId: 1501, path: 'sidepanel.html?tabId=1501', enabled: true }, '이미 열린 패널도 닫지 않고 초안 전달');
 
   const originalOpen = sidePanel.open;
-  let finishOpen;
-  sidePanel.open = (options) => new Promise((resolve) => {
+  const { promise: openPromise, resolve: finishOpen } = Promise.withResolvers();
+  sidePanel.open = (options) => {
     sidePanel.opens.push(options);
-    finishOpen = resolve;
-  });
+    return openPromise;
+  };
   const opening = contextClick(selection, 1601);
   const earlyPanel = createPort('agy-sidepanel-1601');
   await chromeMock.runtime.onConnect.dispatch(earlyPanel);

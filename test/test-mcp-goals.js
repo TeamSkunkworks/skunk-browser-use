@@ -7,12 +7,6 @@ import { actionSchemaFor, buildObservation, buildSessionPreamble, extractAndVali
 import { mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 function harness(t, { getStorage = async () => ({}) } = {}) {
   const previous = globalThis.chrome;
   const tabs = new Map([
@@ -477,7 +471,7 @@ test('protected observation stops before querying the model when the document ID
 });
 
 test('stop during initial vault refresh cannot reset the reserved run into executing', async (t) => {
-  const gate = deferred();
+  const gate = Promise.withResolvers();
   const h = harness(t, { getStorage: () => gate.promise });
   const pending = h.run();
   assert.equal(h.loop.runId, 'reserved-goal');

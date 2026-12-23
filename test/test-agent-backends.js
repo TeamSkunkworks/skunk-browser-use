@@ -617,8 +617,7 @@ test('the bridge reports grok transport.start abort and failure delays in sessio
 
 test('stopping an alternative CLI cancels its request and cleans the session workspace', { timeout: 5000 }, async () => {
   const caller = new AbortController();
-  let onRequest;
-  const requested = new Promise((resolve) => { onRequest = resolve; });
+  const { promise: requested, resolve: onRequest } = Promise.withResolvers();
   const session = new CliSession({ backend: 'claude' }, {
     createTransport: () => ({
       request(_prompt, { signal }) {

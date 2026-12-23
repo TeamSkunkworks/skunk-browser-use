@@ -594,8 +594,7 @@ function run(name, scenario) {
 run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행 중인 실행은 백엔드를 유지한다', () => {
   const messages = [];
   let socket;
-  let releaseFirst;
-  const firstQuery = new Promise((resolve) => { releaseFirst = resolve; });
+  const { promise: firstQuery, resolve: releaseFirst } = Promise.withResolvers();
   const bridge = (ws) => {
     socket = ws;
     ws.onMessage((raw) => {
@@ -882,9 +881,8 @@ run('MCP 목표: 탭 전환 없이 창 포커스만 바뀌어도 대상 패널�
 for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool']) run(`MCP 목표: ${locale} ${cancelMode} 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다`, () => {
   let socket;
   let panel;
-  let queryReached;
   let visibleBeforeQuery = false;
-  const queried = new Promise((resolve) => { queryReached = resolve; });
+  const { promise: queried, resolve: queryReached } = Promise.withResolvers();
   const replies = new Map();
   const progress = [];
   const request = (id, tool, args = {}) => new Promise((resolve) => {
@@ -959,10 +957,8 @@ for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool'])
 for (const disconnect of [false, true]) run(`MCP 목표: 확인 대기 중 ${disconnect ? '연결이 끊기면 재연결해도 이전 실행을 이어가지 않는다' : '사용자가 중지하면 위험 동작을 하지 않는다'}`, () => {
   let socket;
   let queries = 0;
-  let finishFresh;
-  const freshResult = new Promise((resolve) => { finishFresh = resolve; });
-  let finish;
-  const result = new Promise((resolve) => { finish = resolve; });
+  const { promise: freshResult, resolve: finishFresh } = Promise.withResolvers();
+  const { promise: result, resolve: finish } = Promise.withResolvers();
   return openSidepanel({ storage: { confirmRiskyActions: true }, bridge: (ws) => {
     socket = ws;
     ws.onMessage((raw) => {
@@ -1210,8 +1206,7 @@ run('우클릭 목표: 열린 패널은 다른 탭 메시지를 무시하고 기
 run('우클릭 목표: 실행 중에는 기존 진행 중 안내를 재사용하고 입력과 실행을 보존한다', () => {
   const received = [];
   let finishTurn;
-  let queryReached;
-  const queried = new Promise((resolve) => { queryReached = resolve; });
+  const { promise: queried, resolve: queryReached } = Promise.withResolvers();
   return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
     received.push(msg);
     finishTurn = () => ws.send(JSON.stringify({
@@ -1255,10 +1250,8 @@ run('우클릭 목표: 제출 준비 중에도 기존 초안과 선택 대상을
     await page.fill('#promptInput', '원래 목표');
     const draftDuringSubmit = await page.evaluate(async (draft) => {
       const getTab = chrome.tabs.get;
-      let releaseTab;
-      let tabRequested;
-      const requested = new Promise((resolve) => { tabRequested = resolve; });
-      const released = new Promise((resolve) => { releaseTab = resolve; });
+      const { promise: requested, resolve: tabRequested } = Promise.withResolvers();
+      const { promise: released, resolve: releaseTab } = Promise.withResolvers();
       chrome.tabs.get = async (id) => {
         tabRequested();
         await released;
@@ -1708,10 +1701,8 @@ run('추천 칩: 탭을 확인하는 동안 누른 요청은 대기열에 넣는
     await waitForReady(page);
     const { goals, queued } = await page.evaluate(async () => {
       const getTab = chrome.tabs.get;
-      let releaseTab;
-      let tabRequested;
-      const requested = new Promise((resolve) => { tabRequested = resolve; });
-      const released = new Promise((resolve) => { releaseTab = resolve; });
+      const { promise: requested, resolve: tabRequested } = Promise.withResolvers();
+      const { promise: released, resolve: releaseTab } = Promise.withResolvers();
       chrome.tabs.get = async (id) => {
         tabRequested();
         await released;
@@ -1910,10 +1901,8 @@ for (const trigger of ['enter', 'send']) {
       await page.fill('#promptInput', GOAL);
       await page.evaluate(async (trigger) => {
         const getTab = chrome.tabs.get;
-        let releaseTab;
-        let tabRequested;
-        const requested = new Promise((resolve) => { tabRequested = resolve; });
-        const released = new Promise((resolve) => { releaseTab = resolve; });
+        const { promise: requested, resolve: tabRequested } = Promise.withResolvers();
+        const { promise: released, resolve: releaseTab } = Promise.withResolvers();
         chrome.tabs.get = async (id) => {
           tabRequested();
           await released;
@@ -3183,8 +3172,7 @@ run('페이지를 관찰하지 못한 예약 실행은 패널과 기록에 미�
 run('관찰 실패와 부분 완료를 보고한 MCP 목표는 미완료 사유를 반환한다', () => {
   const reason = '일부만 확인했습니다. 나머지 페이지는 읽을 수 없습니다.';
   let socket;
-  let resolveReply;
-  const reply = new Promise((resolve) => { resolveReply = resolve; });
+  const { promise: reply, resolve: resolveReply } = Promise.withResolvers();
   return openSidepanel({
     bridge: (ws) => {
       socket = ws;
@@ -3655,8 +3643,7 @@ run('브리지 끊김: 질의 도중 연결이 끊기면 오류 카드가 나오
 
 run('중지 후 예외: 사용자가 중지한 뒤 연결이 끊겨도 실패 대신 중지 카드를 표시한다', () => {
   let activeWs = null;
-  let markQueryReceived = null;
-  const queryReceived = new Promise((resolve) => { markQueryReceived = resolve; });
+  const { promise: queryReceived, resolve: markQueryReceived } = Promise.withResolvers();
   const bridge = bridgeHandler((ws, msg) => {
     if (msg.type === 'query_action') {
       activeWs = ws;
@@ -3908,8 +3895,7 @@ run('다른 패널에서 저장한 연결·범위·화면·기록 설정을 열�
   const port = await getFreePort();
   const received = [];
   const storage = { execScope: 'full', modelScreenEnabled: true, historyMaskInputs: false };
-  let onOldQuery;
-  const oldQuery = new Promise((resolve) => { onOldQuery = resolve; });
+  const { promise: oldQuery, resolve: onOldQuery } = Promise.withResolvers();
   const oldBridge = bridgeHandler((ws, msg) => onOldQuery(() => ws.send(JSON.stringify({
     type: 'action_result', id: msg.id, success: true, action: { action: 'done', message: '이전 연결 완료' },
   }))));
@@ -4786,11 +4772,7 @@ run('새 대화: 이미지 준비 중 새 대화 시작 시 완료된 이미지�
       window.__originalRevokeObjectURL = URL.revokeObjectURL;
       window.__revokedPreviewUrls = [];
       window.__bitmapStarted = false;
-      let releaseBitmap;
-      window.__bitmapDeferred = new Promise((resolve) => {
-        releaseBitmap = resolve;
-      });
-      window.__releaseBitmap = releaseBitmap;
+      ({ promise: window.__bitmapDeferred, resolve: window.__releaseBitmap } = Promise.withResolvers());
       const origCreate = window.createImageBitmap.bind(window);
       window.createImageBitmap = async (...args) => {
         window.__bitmapStarted = true;
@@ -5895,10 +5877,7 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
 });
 
 run('실행 범위: 읽기 전용으로 줄이면 확인 없이 바로 적용되고, 브라우저 이상으로 넓히면 확인을 받으며, 실행 중에는 바꿀 수 없다', () => {
-  let markQueryArrived;
-  const queryArrived = new Promise((resolve) => {
-    markQueryArrived = resolve;
-  });
+  const { promise: queryArrived, resolve: markQueryArrived } = Promise.withResolvers();
   return openSidepanel({
     bridge: bridgeHandler((ws, msg) => {
       markQueryArrived(() => ws.send(JSON.stringify({
@@ -6172,8 +6151,7 @@ run('단축키 일괄 실행: 묶음을 연속으로 두 번 실행하면 두 �
 
 run('단축키 일괄 실행: 중지 버튼을 누르면 현재 행과 남은 행을 멈추고 기록에 실행 안 함으로 남긴다', () => {
   const received = [];
-  let secondStarted;
-  const waitSecond = new Promise((resolve) => { secondStarted = resolve; });
+  const { promise: waitSecond, resolve: secondStarted } = Promise.withResolvers();
   return openSidepanel({
     storage: {
       savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],

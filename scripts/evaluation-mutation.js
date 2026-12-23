@@ -4,11 +4,9 @@ const HOOK = '__localEvaluationMutation';
 function installHook(key, url, port) {
   globalThis[key]?.release();
   const send = WebSocket.prototype.send;
-  let started;
-  let release;
   let restoreReceiver;
-  const waiting = new Promise((resolve) => { started = resolve; });
-  const changed = new Promise((resolve) => { release = resolve; });
+  const { promise: waiting, resolve: started } = Promise.withResolvers();
+  const { promise: changed, resolve: release } = Promise.withResolvers();
   function intercept(data) {
     const parsed = new URL(this.url);
     const effectivePort = parsed.port || (parsed.protocol === 'wss:' ? '443' : parsed.protocol === 'ws:' ? '80' : '');

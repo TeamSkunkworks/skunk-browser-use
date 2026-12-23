@@ -127,8 +127,8 @@ test('복사 결과를 공용 상태 영역에 알리고 버튼 이름과 타이
     assert.equal(table.innerHTML, `${icon('copy', 16)}<span>표 복사(TSV)</span>`);
 
     const localized = makeButton(14, '코드 복사');
-    let completeCopy;
-    writeText = () => new Promise((resolve) => { completeCopy = resolve; });
+    const { promise: copyPromise, resolve: completeCopy } = Promise.withResolvers();
+    writeText = () => copyPromise;
     const copying = copyWithFeedback(localized, 'code', 14);
     setLocale('en');
     localized.setAttribute('aria-label', 'Copy code');
@@ -311,8 +311,8 @@ test('createInlineCopyButton guards against overlapping timers, pending re-click
   await button.onclick();
   assert.equal(button.textContent, t('diag.copied'));
   context.mock.timers.tick(1000);
-  let resolveDelayed;
-  writeText = () => new Promise((resolve) => { resolveDelayed = resolve; });
+  const { promise: delayedCopy, resolve: resolveDelayed } = Promise.withResolvers();
+  writeText = () => delayedCopy;
   const delayedClick = button.onclick();
   context.mock.timers.tick(500);
   assert.equal(button.textContent, t('diag.copied'));

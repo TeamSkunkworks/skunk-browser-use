@@ -9,12 +9,6 @@ import { interactiveNotificationDecision } from '../extension/schedule/scheduled
 import { createRunController } from '../extension/ui/run-controller.js';
 import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 function memoryChrome(data) {
   return {
     storage: {
@@ -183,8 +177,8 @@ for (const { name, durationMs, atCompletion, duringSave, expected } of [
   test(name, async () => {
     const startedAt = Date.now();
     let now = startedAt;
-    const saving = deferred();
-    const releaseSave = deferred();
+    const saving = Promise.withResolvers();
+    const releaseSave = Promise.withResolvers();
     const notifications = [];
     const prevNotifications = undefined;
     void prevNotifications;
@@ -225,8 +219,8 @@ for (const { name, durationMs, atCompletion, duringSave, expected } of [
 }
 
 test('delayed save keeps the previous chat separate from a new chat and its next turn', async () => {
-  const vaultEntered = deferred();
-  const releaseVault = deferred();
+  const vaultEntered = Promise.withResolvers();
+  const releaseVault = Promise.withResolvers();
   let vaults = 0;
   await withPanel({
     onVault: async () => {
@@ -267,8 +261,8 @@ test('delayed save keeps the previous chat separate from a new chat and its next
 });
 
 test('a run saves to the history thread it owned at start even if that id changes before save', async () => {
-  const loopEntered = deferred();
-  const releaseLoop = deferred();
+  const loopEntered = Promise.withResolvers();
+  const releaseLoop = Promise.withResolvers();
   await withPanel({
     onLoop: async (goal) => {
       if (goal !== '실행 중 질문') return;
@@ -296,9 +290,9 @@ test('a run saves to the history thread it owned at start even if that id change
 });
 
 test('a follow-up can finish before the first vault refresh without taking its place in history', async () => {
-  const vaultEntered = deferred();
-  const releaseVault = deferred();
-  const secondSaveStarted = deferred();
+  const vaultEntered = Promise.withResolvers();
+  const releaseVault = Promise.withResolvers();
+  const secondSaveStarted = Promise.withResolvers();
   let vaults = 0;
   await withPanel({
     onVault: async () => {
@@ -339,10 +333,10 @@ test('a follow-up can finish before the first vault refresh without taking its p
 });
 
 test('a follow-up in the same chat joins the thread a delayed save creates', async () => {
-  const recordEntered = deferred();
-  const releaseRecord = deferred();
-  const loopEntered = deferred();
-  const releaseLoop = deferred();
+  const recordEntered = Promise.withResolvers();
+  const releaseRecord = Promise.withResolvers();
+  const loopEntered = Promise.withResolvers();
+  const releaseLoop = Promise.withResolvers();
   await withPanel({
     onRecord: async (_record, index) => {
       if (index !== 0) return;
@@ -373,9 +367,9 @@ test('a follow-up in the same chat joins the thread a delayed save creates', asy
 });
 
 test('a follow-up save started while the first save is in flight joins that history thread', async () => {
-  const firstRecordEntered = deferred();
-  const releaseFirstRecord = deferred();
-  const secondSaveStarted = deferred();
+  const firstRecordEntered = Promise.withResolvers();
+  const releaseFirstRecord = Promise.withResolvers();
+  const secondSaveStarted = Promise.withResolvers();
   let recordCalls = 0;
   const recordedThreadIds = [];
   await withPanel({
@@ -419,9 +413,9 @@ test('a follow-up save started while the first save is in flight joins that hist
 });
 
 test('a follow-up save still finishes when the in-flight save fails', async () => {
-  const firstRecordEntered = deferred();
-  const releaseFirstRecord = deferred();
-  const secondSaveStarted = deferred();
+  const firstRecordEntered = Promise.withResolvers();
+  const releaseFirstRecord = Promise.withResolvers();
+  const secondSaveStarted = Promise.withResolvers();
   await withPanel({
     onRecord: async (_record, index) => {
       if (index !== 0) return;
@@ -455,9 +449,9 @@ test('a follow-up save still finishes when the in-flight save fails', async () =
 });
 
 test('a new chat save does not join an in-flight save from the previous chat', async () => {
-  const firstRecordEntered = deferred();
-  const releaseFirstRecord = deferred();
-  const secondSaveStarted = deferred();
+  const firstRecordEntered = Promise.withResolvers();
+  const releaseFirstRecord = Promise.withResolvers();
+  const secondSaveStarted = Promise.withResolvers();
   let recordCalls = 0;
   const recordedThreadIds = [];
   await withPanel({

@@ -290,8 +290,7 @@ function drainingProcess(t, pid) {
     kill() {},
   });
   const writes = [];
-  let notifyWrite;
-  const written = new Promise((resolve) => { notifyWrite = resolve; });
+  const { promise: written, resolve: notifyWrite } = Promise.withResolvers();
   proc.stdin.write = (line, callback) => {
     writes.push(line);
     notifyWrite(callback);

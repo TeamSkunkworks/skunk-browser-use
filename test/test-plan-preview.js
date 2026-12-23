@@ -582,8 +582,7 @@ test('AgentLoop preserves pending CLI guidance while pausing structured-answer c
 
 test('stopping during plan generation returns normally', async () => {
   const restoreChrome = installChromeStub();
-  let queryStarted;
-  const started = new Promise((resolve) => { queryStarted = resolve; });
+  const { promise: started, resolve: queryStarted } = Promise.withResolvers();
   const bridgeClient = {
     queryAction(_params, { signal }) {
       queryStarted();
