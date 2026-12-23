@@ -927,3 +927,94 @@ for (const outcome of ['error', 'stopped']) {
     assert.deepEqual(removed, []);
   });
 }
+
+test('validateSubmitPrerequisites renders refusal cards for bridge_offline, agy_not_ready, and no_tab', async () => {
+  const cases = [
+    {
+      name: 'bridge_offline',
+      setupFixture: (fixture) => { fixture.bridgeClient.isConnected = false; },
+      options: { note: 'offline note' },
+      expectedMessage: 'refuse.bridgeOffline',
+      expectedForceScroll: true,
+    },
+    {
+      name: 'agy_not_ready',
+      setupFixture: (fixture) => { fixture.agentState.loggedIn = false; },
+      options: { agent: { backend: 'codex' }, mcp: true },
+      expectedMessage: 'refuse.agyNotReady:codex-cli',
+      expectedForceScroll: false,
+    },
+    {
+      name: 'no_tab',
+      setupFixture: (fixture) => { fixture.chrome.tabs.get = async () => null; },
+      options: { note: 'missing tab' },
+      expectedMessage: 'refuse.noTab',
+      expectedForceScroll: true,
+    },
+  ];
+
+  for (const { name, setupFixture, options, expectedMessage, expectedForceScroll } of cases) {
+    const { fixture } = submitFixture();
+    const shown = [];
+    const refused = [];
+    fixture.t = (key, params) => (params?.cli ? `${key}:${params.cli}` : key);
+    fixture.agentCliName = (backend) => `${backend}-cli`;
+    fixture.showSubmitRefusal = (goal, message, refusalOptions) => shown.push({ goal, message, refusalOptions });
+    setupFixture(fixture);
+
+    const valid = await fixture.validateSubmitPrerequisites(
+      'test goal',
+      { ...options, onRefused: (reason) => refused.push(reason) },
+      { targetTabId: name === 'no_tab' ? 99 : 2, cancelled: false },
+    );
+
+    assert.equal(valid, false, name);
+    assert.deepEqual(refused, [name], name);
+    assert.deepEqual(structuredClone(shown), [{
+      goal: 'test goal',
+      message: expectedMessage,
+      refusalOptions: {
+        badge: 'refuse.badge',
+        title: 'refuse.title',
+        note: options.note || '',
+        forceScroll: expectedForceScroll,
+      },
+    }], name);
+  }
+});
+
+test('validateSubmitPrerequisites skips refusal rendering and lazy message formatting when silentRefusal is set', async () => {
+  for (const [name, setupFixture] of [
+    ['bridge_offline', (fixture) => { fixture.bridgeClient.isConnected = false; }],
+    ['agy_not_ready', (fixture) => { fixture.agentState.loggedIn = false; }],
+    ['no_tab', (fixture) => { fixture.chrome.tabs.get = async () => null; }],
+  ]) {
+    const { fixture } = submitFixture();
+    const shown = [];
+    const refused = [];
+    let tLookupCount = 0;
+    let cliLookupCount = 0;
+    fixture.t = (key) => {
+      tLookupCount++;
+      return key;
+    };
+    fixture.agentCliName = (backend) => {
+      cliLookupCount++;
+      return backend;
+    };
+    fixture.showSubmitRefusal = (...args) => shown.push(args);
+    setupFixture(fixture);
+
+    const valid = await fixture.validateSubmitPrerequisites(
+      'silent goal',
+      { silentRefusal: true, onRefused: (reason) => refused.push(reason) },
+      { targetTabId: name === 'no_tab' ? 99 : 2, cancelled: false },
+    );
+
+    assert.equal(valid, false, name);
+    assert.deepEqual(refused, [name], name);
+    assert.deepEqual(shown, [], name);
+    assert.equal(tLookupCount, 0, name);
+    assert.equal(cliLookupCount, 0, name);
+  }
+});
