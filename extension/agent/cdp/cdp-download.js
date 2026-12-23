@@ -6,6 +6,10 @@ function addDownload(downloads, entry) {
   if (downloads.length > 20) downloads.shift();
 }
 
+function formatDownloadRow(row) {
+  return [row.state, row.filename, row.url].filter(Boolean).join(' ');
+}
+
 function recordUnconfirmedDownload(controller, { guidPrefix, filename, url, byteLength }) {
   const downloadEntry = {
     guid: `${guidPrefix}-${Date.now()}`,
@@ -17,10 +21,6 @@ function recordUnconfirmedDownload(controller, { guidPrefix, filename, url, byte
   };
   addDownload(controller.downloads, downloadEntry);
   return { ok: true, downloadState: downloadEntry.state, detail: formatDownloadRow(downloadEntry) };
-}
-
-function formatDownloadRow(row) {
-  return [row.state, row.filename, row.url].filter(Boolean).join(' ');
 }
 
 export function formatDownloadDetail(downloads) {
