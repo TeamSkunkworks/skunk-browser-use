@@ -973,7 +973,7 @@ for (const disconnect of [false, true]) run(`MCP 목표: 확인 대기 중 ${dis
         queries += 1;
         const action = msg.goal === '연결 복구 확인'
           ? { action: 'done', message: '복구 완료' }
-          : { action: 'click', ref: msg.interactiveElements.find((element) => element.text === '결제').ref };
+          : { action: 'click', ref: msg.interactiveElements.find((element) => element.line.includes('"결제"')).ref };
         ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action }));
       } else if (msg.type === 'mcp_result' && msg.id === 'safe-goal') {
         finish(msg);
@@ -5677,7 +5677,7 @@ run('액션 스캐폴드 저장: 재생 경로가 있는 성공 턴에만 버튼
         return;
       }
       if (step === 2) {
-        const input = msg.interactiveElements.find((element) => element.ariaLabel === '검색어');
+        const input = msg.interactiveElements.find((element) => element.line.includes('"검색어"'));
         ws.send(JSON.stringify({
           type: 'action_result',
           id: msg.id,
@@ -5687,7 +5687,7 @@ run('액션 스캐폴드 저장: 재생 경로가 있는 성공 턴에만 버튼
         return;
       }
       if (step === 3) {
-        const button = msg.interactiveElements.find((element) => element.text === '확인');
+        const button = msg.interactiveElements.find((element) => element.line.includes('"확인"'));
         ws.send(JSON.stringify({
           type: 'action_result',
           id: msg.id,

@@ -54,7 +54,6 @@ import {
   formatObservation,
   handleMcpPanelRequest,
   HISTORY_JSON_DEPTH,
-  MCP_RUN_SCOPE,
   MCP_TOOL_NAMES as PANEL_TOOL_NAMES,
   missingShortcutMessage,
   mcpRefusalText,
@@ -880,7 +879,6 @@ test('loadSharedToken fails before publishing a token whose permissions cannot b
 test('MCP exposes goal, cancellation, status, shortcuts, history, and observation in order', async () => {
   assert.deepEqual(PANEL_TOOL_NAMES, BRIDGE_TOOL_NAMES);
   assert.deepEqual([...BRIDGE_TOOL_NAMES], ['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
-  assert.equal(MCP_RUN_SCOPE, 'browser');
   assert.equal(incomingQueryScope('full', true), 'browser');
   assert.equal(incomingQueryScope('full', false), 'full');
   const listed = await handleMcpRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
@@ -2361,6 +2359,133 @@ test('stdio framing skips header lines that precede Content-Length', () => {
   const taken = takeStdioMessages(framed);
   assert.deepEqual(taken.messages, [body]);
   assert.equal(taken.rest.length, 0);
+});
+
+test('takeStdioMessages recovers after complete and partial body skips for untrusted lengths and oversized frames', async (t) => {
+  const limits = { bodyLimit: 16, headerLimit: 32 };
+  const next = '{"id":1}';
+  const pad = `X-Pad: ${'a'.repeat(32)}\r\n`;
+
+  await t.test('untrusted complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: nope\r\n\r\nignored-body\n${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('untrusted partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from('Content-Length: nope\r\n\r\nignored-without-newline'),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, true);
+  });
+
+  await t.test('body at exact bodyLimit is delivered', () => {
+    const exactBody = 'x'.repeat(16);
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 16\r\n\r\n${exactBody}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, []);
+    assert.deepEqual(taken.messages, [exactBody, next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('body at bodyLimit + 1 is rejected', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 17\r\n\r\n${'x'.repeat(17)}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized body complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 20\r\n\r\n${'x'.repeat(20)}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized body partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 20\r\n\r\n${'x'.repeat(7)}`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 13);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with trusted length complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 10\r\n${pad}\r\n${'y'.repeat(10)}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with trusted length partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 10\r\n${pad}\r\n${'y'.repeat(4)}`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 6);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with untrusted length complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: bad\r\n${pad}\r\nignored\n${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with untrusted length partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: bad\r\n${pad}\r\nstill-no-newline`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, true);
+  });
 });
 
 test('stdio returns the JSON-RPC parse error code for malformed JSON', async () => {

@@ -12,7 +12,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModelLine, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp/cdp-controller.js';
@@ -26,7 +26,7 @@ import { encodeGif } from '../extension/agent/media/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/ui/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, isObservationEntry, observationEntries, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp/cdp-controller.js';
@@ -39,6 +39,7 @@ import { createStepMetric, accumulateBridgeMetrics, summarizeRunMetrics, formatT
 import { buildMetricsTable } from '../extension/history/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/history/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/shared/query-action-limits.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/settings/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/settings/user-instructions.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
@@ -62,6 +63,7 @@ const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, 
 isolateTempDir();
 
 const __dirname = import.meta.dirname;
+const parseModelLines = (output) => output.split('\n').map(parseAvailableModelLine).filter(Boolean);
 
 // Mock Chrome Storage for testing
 class MockChromeStorage {
@@ -2325,18 +2327,18 @@ async function testShortcutOperationsDoNotNestLocks() {
   console.log('OK Shortcut reads, writes, and schedule marks complete without nesting the shortcut lock.');
 }
 
-function testParseAvailableModels() {
-  console.log('\n[TEST] parseAvailableModels parses model outputs and handles edge cases...');
+function testParseAvailableModelLine() {
+  console.log('\n[TEST] parseAvailableModelLine parses model outputs and handles edge cases...');
 
   // Null, undefined, empty string
-  assert.deepStrictEqual(parseAvailableModels(null), []);
-  assert.deepStrictEqual(parseAvailableModels(undefined), []);
-  assert.deepStrictEqual(parseAvailableModels(''), []);
-  assert.deepStrictEqual(parseAvailableModels('   \n  \t\n  '), []);
+  assert.strictEqual(parseAvailableModelLine(null), null);
+  assert.strictEqual(parseAvailableModelLine(undefined), null);
+  assert.strictEqual(parseAvailableModelLine(''), null);
+  assert.deepStrictEqual(parseModelLines('   \n  \t\n  '), []);
 
   // Fetching status lines ignored
-  assert.deepStrictEqual(parseAvailableModels('Fetching available models...'), []);
-  assert.deepStrictEqual(parseAvailableModels('Fetching models from server\n\n'), []);
+  assert.strictEqual(parseAvailableModelLine('Fetching available models...'), null);
+  assert.deepStrictEqual(parseModelLines('Fetching models from server\n\n'), []);
 
   // Valid multi-line output with tabs, spaces, and descriptions
   const sampleModelsOutput = `Fetching available models...
@@ -2348,7 +2350,7 @@ gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
 gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
 gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
-  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  const parsedModels = parseModelLines(sampleModelsOutput);
   assert.strictEqual(parsedModels.length, 8);
   assert.deepStrictEqual(parsedModels, [
     'gemini-3.8-flash-high',
@@ -2371,10 +2373,10 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   123456  No hyphen
   claude-sonnet-4-low
   `;
-  const parsedMessy = parseAvailableModels(messyOutput);
+  const parsedMessy = parseModelLines(messyOutput);
   assert.deepStrictEqual(parsedMessy, ['ab-', 'claude-sonnet-4-low']);
 
-  console.log('OK parseAvailableModels correctly extracts model IDs and filters edge cases.');
+  console.log('OK parseAvailableModelLine correctly extracts model IDs and filters edge cases.');
 }
 
 async function testAgyLoginRequiresModelList() {
@@ -2883,7 +2885,7 @@ async function testBridgeAndBrainLogic() {
   assert.ok(Array.isArray(agyStatus.availableModels) && agyStatus.availableModels.length > 0, 'availableModels must not be empty on logged-in agy');
   assert.strictEqual(typeof agyStatus.availableModels[0], 'string');
 
-  // Verify parseAvailableModels logic with representative agy models output fixture
+  // Verify parseAvailableModelLine logic with representative agy models output fixture
   const sampleModelsOutput = `Fetching available models...
 gemini-3.8-flash-high\tGemini 3.8 Flash (High)
 gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
@@ -2893,7 +2895,7 @@ gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
 gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
 gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
-  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  const parsedModels = parseModelLines(sampleModelsOutput);
   assert.strictEqual(parsedModels.length, 8);
   assert.ok(parsedModels.includes('gemini-3.8-flash-low'));
   assert.ok(parsedModels.includes('gemini-3.7-flash-low'));
@@ -4252,6 +4254,93 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', userNote: '  옆의 필터를 써  ' }).userNote, '옆의 필터를 써');
   assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약', userNote: '  ' })), 'Blank userNote is not sent');
   assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약' })), 'Missing userNote is not sent');
+  const rawElements = [
+    {
+      ref: 2,
+      tag: 'button',
+      role: 'button',
+      text: '아래 버튼',
+      region: 'footer',
+      inViewport: false,
+      direction: 'below',
+      rect: { x: 10, y: 900, width: 100, height: 32 },
+      resolvedHref: 'https://example.com/footer',
+    },
+    {
+      ref: 1,
+      tag: 'a',
+      role: 'link',
+      text: '상세',
+      href: '/item/1',
+      resolvedHref: 'https://example.com/item/1',
+      region: 'main',
+      inViewport: true,
+      rect: { x: 12, y: 40, width: 80, height: 24 },
+      context: { kind: 'row', text: '주문 1' },
+    },
+    {
+      ref: 3,
+      tag: 'a',
+      role: 'link',
+      text: '상세',
+      href: '/item/2',
+      resolvedHref: 'https://example.com/item/2',
+      region: 'main',
+      inViewport: true,
+      rect: { x: 12, y: 80, width: 80, height: 24 },
+      context: { kind: 'row', text: '주문 2' },
+    },
+  ];
+  const projectedPayload = buildQueryActionPayload({
+    goal: '요약',
+    interactiveElements: rawElements,
+    history: Array.from({ length: QUERY_ACTION_HISTORY_LIMIT + 4 }, (_, index) => ({ step: index + 1, action: 'click' })),
+  });
+  assert.strictEqual(projectedPayload.history.length, QUERY_ACTION_HISTORY_LIMIT);
+  assert.strictEqual(projectedPayload.history[0].step, 5);
+  assert.deepStrictEqual(projectedPayload.interactiveElements, observationEntries(rawElements));
+  assert.deepStrictEqual(
+    projectedPayload.interactiveElements.map((entry) => Object.keys(entry).sort()),
+    [['line', 'ref', 'region'], ['line', 'ref', 'region'], ['line', 'ref', 'region']],
+  );
+  assert.deepStrictEqual(observationEntries(projectedPayload.interactiveElements), projectedPayload.interactiveElements);
+  assert.deepStrictEqual(observationEntries([]), []);
+  assert.strictEqual(isObservationEntry(projectedPayload.interactiveElements[0]), true);
+  assert.strictEqual(isObservationEntry({ region: 'main', line: '[1] button "확인"' }), false);
+  assert.strictEqual(isObservationEntry({ ref: 5, text: '행 버튼', line: 'raw-line-meta', region: 'aside' }), false);
+  assert.strictEqual(isObservationEntry({ ref: 1, region: 'main', line: 123 }), false);
+  assert.strictEqual(isObservationEntry(null), false);
+  const mixedEntries = observationEntries([
+    projectedPayload.interactiveElements[0],
+    { ref: 4, tag: 'button', text: '추가', region: 'aside', inViewport: true },
+    { ref: 5, text: '행 버튼', line: 'raw-line-meta', region: 'aside' },
+    { region: 'aside', line: 'missing-ref-line' },
+  ]);
+  assert.deepStrictEqual(mixedEntries, [
+    projectedPayload.interactiveElements[0],
+    { ref: 4, region: 'aside', line: '[4] button "추가"' },
+    { ref: 5, region: 'aside', line: '[5] element "행 버튼"' },
+    { ref: undefined, region: 'aside', line: 'element ""' },
+  ]);
+  assert.strictEqual(
+    buildObservation({
+      url: 'https://example.com',
+      title: 'Example',
+      snapshotText: 'body',
+      interactiveElements: projectedPayload.interactiveElements,
+      step: 1,
+      history: [],
+    }),
+    buildObservation({
+      url: 'https://example.com',
+      title: 'Example',
+      snapshotText: 'body',
+      interactiveElements: rawElements,
+      step: 1,
+      history: [],
+    }),
+    'Bridge observation output must stay identical for raw and projected elements',
+  );
   assert.strictEqual(normalizeUserNote(`${'가'.repeat(USER_NOTE_LIMIT)}나`), '가'.repeat(USER_NOTE_LIMIT));
   assert.strictEqual(normalizeUserNote(`${'a'.repeat(USER_NOTE_LIMIT - 1)}😀`), 'a'.repeat(USER_NOTE_LIMIT - 1));
 
@@ -26948,7 +27037,7 @@ const TEST_SUITES = [
     testMissedSchedulePeriodChangeCatchUp,
   ]],
   ['Models and bridge validation', [
-    testParseAvailableModels,
+    testParseAvailableModelLine,
     testAgyLoginRequiresModelList,
     testBridgeAndBrainLogic,
     testExtractAndValidateActionEdgeCases,
