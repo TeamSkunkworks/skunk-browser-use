@@ -166,7 +166,7 @@ export class BridgeClient {
     try { socket.close(); } catch {}
   }
 
-  #rejectPendingRequests(messageKey) {
+  #rejectPendingAndClearAborted(messageKey) {
     const pending = [...this.pendingRequests.values()];
     this.pendingRequests.clear();
     this.#clearAbortedQueries();
@@ -187,7 +187,7 @@ export class BridgeClient {
       this.#detachAndCloseSocket(this.ws);
       this.ws = null;
       this.onMcpDisconnect?.();
-      this.#rejectPendingRequests('bridge.error.reset');
+      this.#rejectPendingAndClearAborted('bridge.error.reset');
     }
     if (endpointChanged) this.onStatusChange?.(false, true);
   }
@@ -266,7 +266,7 @@ export class BridgeClient {
       this.onMcpDisconnect?.();
       if (this.onStatusChange) this.onStatusChange(false);
       finish(false, new Error(t('bridge.error.connectFailed', { port: this.port })));
-      this.#rejectPendingRequests('bridge.error.disconnected');
+      this.#rejectPendingAndClearAborted('bridge.error.disconnected');
     };
 
     socket.onmessage = (event) => {
