@@ -33,21 +33,16 @@ export {
 } from './action-schema.js';
 export { isAgyLoginFailure } from './agy-login.js';
 export {
-  PAGE_LOG_LIMIT,
   buildObservation,
-  elementDeltaBlock,
   formatLastActionResult,
-  formatReadResultArchive,
   isShorterElementDelta,
   logFailureLines,
-  observationElementsBlock,
   pageIdentities,
 } from './observation-builder.js';
 export {
   THREAD_GOAL_LENGTH,
   THREAD_RESULT_LENGTH,
   buildRetryPrompt,
-  buildRunGoalPrompt,
   buildSessionPreamble,
 } from './session-prompts.js';
 export { hasUntrustedFenceMarker } from './untrusted-fence.js';

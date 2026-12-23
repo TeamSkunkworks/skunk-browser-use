@@ -19,7 +19,7 @@ const OBSERVATION_URL_LENGTH = 300;
 const OBSERVATION_SITE_TOOL_LENGTH = 300;
 const LOCAL_RESULT_ACTIONS = new Set(['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
 
-export const PAGE_LOG_LIMIT = 2000;
+const PAGE_LOG_LIMIT = 2000;
 
 const CONSOLE_ERROR_LINE = /^error:/i;
 const FAILED_REQUEST_LINE = /^\S+\s+(?:[45]\d\d|net::(?!ERR_ABORTED)\S+)(\s|$)/;
