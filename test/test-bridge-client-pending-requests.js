@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { agentCliName } from '../extension/shared/agent-backend.js';
+import { t as i18n } from '../extension/shared/i18n.js';
 
 function createHarness(t, { queryTimeoutMs = 100, statusTimeoutMs = 50, onSend } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -78,111 +80,125 @@ test('createRequestId prefixes and formats match status_, req_, local_, and stop
 });
 
 test('queryAction sends stop before settling on timeout and cleans up abort listeners', async (t) => {
-  const events = [];
-  const { client } = createHarness(t, {
+  let pendingDuringStop = null;
+  const { client, sent } = createHarness(t, {
     queryTimeoutMs: 100,
     onSend: (msg) => {
-      if (msg.type === 'stop') events.push('send:stop');
+      if (msg.type === 'stop') pendingDuringStop = client.pendingRequests.size > 0;
     },
   });
   await client.connect();
-
-  const origDelete = client.pendingRequests.delete.bind(client.pendingRequests);
-  client.pendingRequests.delete = (id) => {
-    events.push('delete');
-    return origDelete(id);
-  };
 
   const controller = new AbortController();
   const { signal, added, removed } = spyAbortSignal(controller);
 
   const query = client.queryAction({ goal: 'slow' }, { signal });
   t.mock.timers.tick(100);
-  await assert.rejects(query, Error);
+  await assert.rejects(query, {
+    message: i18n('run.queryTimeout', { cli: agentCliName(undefined) }),
+  });
 
-  assert.deepEqual(events, ['send:stop', 'delete']);
+  assert.equal(pendingDuringStop, true);
+  assert.equal(sent.filter((msg) => msg.type === 'stop').length, 1);
   assert.equal(client.pendingRequests.size, 0);
   assert.equal(added.length, 1);
   assert.equal(removed.length, 1);
   assert.equal(removed[0].listener, added[0].listener);
 
+  const sentBeforeLateAbort = sent.length;
   controller.abort('late');
-  assert.deepEqual(events, ['send:stop', 'delete']);
+  assert.equal(sent.length, sentBeforeLateAbort);
+});
+
+test('checkStatus rejects with status_timeout code and message on timeout', async (t) => {
+  const { client } = createHarness(t, { statusTimeoutMs: 50 });
+  await client.connect();
+
+  const statusPromise = client.checkStatus();
+  t.mock.timers.tick(50);
+  await assert.rejects(statusPromise, {
+    code: 'status_timeout',
+    message: i18n('conn.statusResponseTimeout'),
+  });
+  assert.equal(client.pendingRequests.size, 0);
 });
 
 test('queryAction remembers aborted query and sends abort_query before settling on abort', async (t) => {
-  const events = [];
-  const { client, sent } = createHarness(t, {
+  let pendingDuringAbortQuery = null;
+  const { client, sent, getSocket } = createHarness(t, {
     queryTimeoutMs: 100,
     onSend: (msg) => {
-      if (msg.type === 'abort_query' || msg.type === 'stop') events.push(`send:${msg.type}`);
+      if (msg.type === 'abort_query') {
+        pendingDuringAbortQuery = client.pendingRequests.has(msg.queryId);
+      }
     },
   });
   await client.connect();
 
-  const origDelete = client.pendingRequests.delete.bind(client.pendingRequests);
-  client.pendingRequests.delete = (id) => {
-    events.push('delete');
-    return origDelete(id);
-  };
-  const origAbortedSet = client.abortedQueries.set.bind(client.abortedQueries);
-  client.abortedQueries.set = (id, entry) => {
-    events.push('remember-aborted');
-    return origAbortedSet(id, entry);
-  };
-
   const controller = new AbortController();
   const { signal, added, removed } = spyAbortSignal(controller);
+  const abortedResults = [];
+  let queryId = null;
 
   const query = client.queryAction({ goal: 'cancel me', runId: 'run-42' }, {
     signal,
-    onAbortedResult: () => {},
+    onSent: (id) => { queryId = id; },
+    onAbortedResult: (msg) => { abortedResults.push(msg); },
   });
   controller.abort('user_cancelled');
   await assert.rejects(query, { name: 'AbortError', aborted: true, reason: 'user_cancelled' });
 
-  assert.deepEqual(events, ['remember-aborted', 'send:abort_query', 'delete']);
+  assert.equal(pendingDuringAbortQuery, true);
+  const abortMsg = sent.find((msg) => msg.type === 'abort_query');
+  assert.deepEqual(abortMsg, {
+    type: 'abort_query',
+    queryId,
+    runId: 'run-42',
+    reason: 'user_cancelled',
+  });
   assert.equal(client.pendingRequests.size, 0);
   assert.equal(added.length, 1);
   assert.equal(removed.length, 1);
   assert.equal(removed[0].listener, added[0].listener);
+
+  getSocket().onmessage({ data: JSON.stringify({ type: 'action_result', id: queryId, late: true }) });
+  assert.equal(abortedResults.length, 1);
+  assert.equal(abortedResults[0].late, true);
 
   t.mock.timers.tick(500);
   assert.equal(sent.some((msg) => msg.type === 'stop'), false);
 });
 
 test('runLocalAction settles before sending abort_local on timeout and on abort', async (t) => {
-  const events = [];
+  const pendingDuringAbortLocal = [];
   const { client, sent } = createHarness(t, {
     queryTimeoutMs: 100,
     onSend: (msg) => {
-      if (msg.type === 'abort_local') events.push('send:abort_local');
+      if (msg.type === 'abort_local') {
+        pendingDuringAbortLocal.push(client.pendingRequests.has(msg.queryId));
+      }
     },
   });
   await client.connect();
-
-  const origDelete = client.pendingRequests.delete.bind(client.pendingRequests);
-  client.pendingRequests.delete = (id) => {
-    events.push('delete');
-    return origDelete(id);
-  };
 
   const timeoutController = new AbortController();
   const timeoutSpy = spyAbortSignal(timeoutController);
   const timedOut = client.runLocalAction({ action: 'read' }, 'tab', 'run-1', { signal: timeoutSpy.signal });
   t.mock.timers.tick(100);
-  await assert.rejects(timedOut, Error);
-  assert.deepEqual(events, ['delete', 'send:abort_local']);
+  await assert.rejects(timedOut, { message: i18n('bridge.error.localTimeout') });
+  assert.deepEqual(pendingDuringAbortLocal, [false]);
+  assert.equal(sent.filter((msg) => msg.type === 'abort_local' && msg.runId === 'run-1').length, 1);
   assert.equal(timeoutSpy.removed.length, 1);
   assert.equal(timeoutSpy.removed[0].listener, timeoutSpy.added[0].listener);
 
-  events.length = 0;
+  pendingDuringAbortLocal.length = 0;
   const abortController = new AbortController();
   const abortSpy = spyAbortSignal(abortController);
   const aborted = client.runLocalAction({ action: 'read' }, 'tab', 'run-2', { signal: abortSpy.signal });
   abortController.abort('user_cancelled');
   await assert.rejects(aborted, { name: 'AbortError', aborted: true, reason: 'user_cancelled' });
-  assert.deepEqual(events, ['delete', 'send:abort_local']);
+  assert.deepEqual(pendingDuringAbortLocal, [false]);
+  assert.equal(sent.filter((msg) => msg.type === 'abort_local' && msg.runId === 'run-2').length, 1);
   assert.equal(abortSpy.removed.length, 1);
   assert.equal(abortSpy.removed[0].listener, abortSpy.added[0].listener);
 
@@ -190,12 +206,11 @@ test('runLocalAction settles before sending abort_local on timeout and on abort'
   t.mock.timers.tick(500);
   assert.equal(sent.filter((msg) => msg.type === 'abort_local').length, countBeforeTick);
 
-  events.length = 0;
   const stoppedController = new AbortController();
   const stopped = client.runLocalAction({ action: 'read' }, 'tab', 'run-3', { signal: stoppedController.signal });
   stoppedController.abort('stopped');
   await assert.rejects(stopped, { name: 'AbortError', aborted: true, reason: 'stopped' });
-  assert.deepEqual(events, ['delete']);
+  assert.equal(sent.filter((msg) => msg.type === 'abort_local' && msg.runId === 'run-3').length, 0);
   assert.equal(client.pendingRequests.size, 0);
 });
 
@@ -308,4 +323,40 @@ test('pre-aborted signals reject immediately without sending or registering pend
 
   assert.equal(sent.length, sentBefore);
   assert.equal(client.pendingRequests.size, 0);
+});
+
+test('mapResult exceptions reject and clean up timers, abort listeners, and pendingRequests', async (t) => {
+  const { client, sent } = createHarness(t, { queryTimeoutMs: 100 });
+  await client.connect();
+
+  const controller = new AbortController();
+  const spy = spyAbortSignal(controller);
+  const query = client.queryAction({ goal: 'map boom' }, { signal: spy.signal });
+  const queryId = sent.at(-1).id;
+  const handler = client.pendingRequests.get(queryId);
+
+  const badData = {};
+  let getterCalls = 0;
+  Object.defineProperty(badData, 'boom', {
+    enumerable: true,
+    get() {
+      getterCalls += 1;
+      throw new Error('mapResult exploded');
+    },
+  });
+
+  handler.resolve(badData);
+  await assert.rejects(query, /mapResult exploded/);
+  assert.equal(getterCalls, 1);
+  assert.equal(client.pendingRequests.size, 0);
+  assert.equal(spy.added.length, 1);
+  assert.equal(spy.removed.length, 1);
+  assert.equal(spy.removed[0].listener, spy.added[0].listener);
+
+  handler.resolve(badData);
+  assert.equal(getterCalls, 1);
+
+  const sentBeforeTick = sent.length;
+  t.mock.timers.tick(500);
+  assert.equal(sent.length, sentBeforeTick);
 });

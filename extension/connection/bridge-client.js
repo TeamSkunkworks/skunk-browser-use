@@ -357,7 +357,14 @@ export class BridgeClient {
 
       this.pendingRequests.set(id, {
         kind,
-        resolve: (data) => finish(resolve, mapResult ? mapResult(data) : data),
+        resolve: (data) => {
+          if (settled) return;
+          try {
+            finish(resolve, mapResult ? mapResult(data) : data);
+          } catch (err) {
+            finish(reject, err);
+          }
+        },
         reject: fail,
       });
 
