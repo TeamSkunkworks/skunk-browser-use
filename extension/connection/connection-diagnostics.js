@@ -177,7 +177,7 @@ function hasRevision(value) {
   return typeof value === 'string' && SAFE_REVISION.test(value);
 }
 
-function formatIdentityRow(status, { loadedRevision, connected = true } = {}) {
+export function formatIdentityRow(status, { loadedRevision, connected = true } = {}) {
   const unknown = t('diag.build.unknown');
   const extensionShown = shownRevision(loadedRevision, unknown);
   const extensionValid = hasRevision(loadedRevision);
@@ -237,13 +237,6 @@ async function readLoadedRevision() {
   } catch {
     return null;
   }
-}
-
-export async function buildIdentityRow(status, options = {}) {
-  const loadedRevision = options.loadedRevision === undefined
-    ? await readLoadedRevision()
-    : options.loadedRevision;
-  return formatIdentityRow(status, { ...options, loadedRevision });
 }
 
 export async function runConnectionDiagnostics({
