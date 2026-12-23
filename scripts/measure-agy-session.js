@@ -2,6 +2,7 @@ import { isMainModule } from '../bridge/core/main-module.js';
 import { spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AgySession, retryPendingCleanup } from '../bridge/backends/agy-session.js';
 import { findAgyPath, readAgyVersion } from '../bridge/backends/agy-client.js';
 
@@ -35,10 +36,6 @@ function parseJson(line) {
   } catch {
     return null;
   }
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function processTreeScript(rootPid) {
@@ -142,9 +139,9 @@ async function measure(options) {
     while (!initPayload) {
       if (session.dead) throw new Error('agy session ended before its init event');
       if (Date.now() > deadline) throw new Error(`no init event within ${options.timeoutMs}ms`);
-      await sleep(50);
+      await delay(50);
     }
-    await sleep(options.settleMs);
+    await delay(options.settleMs);
 
     const exitedDuringSettle = session.dead || !session.proc;
     const report = {
@@ -160,7 +157,7 @@ async function measure(options) {
     console.log(JSON.stringify(report, null, 2));
   } finally {
     await session.close();
-    await sleep(1000);
+    await delay(1000);
     retryPendingCleanup();
   }
 }

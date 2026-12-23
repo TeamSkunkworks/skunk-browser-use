@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isMainModule } from './core/main-module.js';
 import { getSharedTokenFile, readSharedToken, TOKEN_READY_WAIT_MS } from './core/auth.js';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
@@ -73,7 +74,7 @@ function createMessageWriter() {
           if (++stalls >= STDIO_WRITE_MAX_STALLS) {
             throw new Error('MCP stdout write failed: no progress after repeated attempts');
           }
-          await new Promise((resolve) => setTimeout(resolve, 1));
+          await delay(1);
         }
       }
     });

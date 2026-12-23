@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getSharedTokenFile } from '../core/auth.js';
 import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/process-tree.js';
 import { clampInt, clipText } from '../../extension/agent/page-tools.js';
@@ -745,7 +746,7 @@ async function killShell(child, spawnedAt) {
         return err?.code === 'ESRCH';
       }
       if (performance.now() >= deadline) return confirmNoLiveGroupMembers(rootPid);
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await delay(25);
     }
   }
   const parentExited = child.exitCode != null || child.signalCode != null;
