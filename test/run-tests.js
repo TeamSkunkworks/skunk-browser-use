@@ -3381,6 +3381,8 @@ async function testDebuggerSession() {
   assert.deepStrictEqual(destroyedHover, { ok: false, reason: 'context_destroyed' });
   const destroyedType = await cdpDestroyed.type(9, { ref: 2, text: 'hi' });
   assert.deepStrictEqual(destroyedType, { ok: false, reason: 'context_destroyed' });
+  const destroyedFormInput = await cdpDestroyed.formInput(9, { ref: 2, text: 'hi' });
+  assert.deepStrictEqual(destroyedFormInput, { ok: false, reason: 'context_destroyed' });
   const destroyedUpload = await cdpDestroyed.upload(9, { ref: 2, path: path.resolve('test/run-tests.js') });
   assert.deepStrictEqual(destroyedUpload, { ok: false, reason: 'context_destroyed' });
   await cdpDestroyed.endSession();

@@ -37,30 +37,56 @@ function frameDepth(tree, frameId, depth = 0) {
   }
 }
 
-export async function resolveRefPoint(controller, target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false, settled = false }) {
+function handleContextLostError(err) {
+  if (err?.isDialogOpened) throw err;
+  if (isContextLostError(err)) {
+    return { ok: false, reason: 'context_destroyed' };
+  }
+  throw err;
+}
+
+async function scopeStrictRef(controller, target, { ref, sessionId, frameId }) {
   if (!ref) return { ok: false, reason: 'missing_ref' };
-  const scopedResult = await controller.scopeStrict(target, { sessionId, frameId });
+  return controller.scopeStrict(target, { sessionId, frameId });
+}
+
+async function withScopedRefSession(controller, tabId, { ref, sessionId, frameId, sourceAllowed, expectedOrigin, verifySource = false }, work) {
+  return controller.withSession(tabId, async (target) => {
+    const scopedResult = await scopeStrictRef(controller, target, { ref, sessionId, frameId });
+    if (!scopedResult.ok) return scopedResult;
+    const { scoped } = scopedResult;
+    if (!verifySource) return work(target, scoped);
+    const verified = await controller.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+    if (!verified.ok) return { ok: false, reason: verified.reason };
+    return work(target, scoped, verified);
+  });
+}
+
+async function resolveSessionFrameDepth(controller, target, { sessionId, frameId }) {
+  if (!sessionId || !frameId) return { ok: true, sessionFrameDepth: undefined, frameTree: undefined };
+  const { frameTree } = await controller.sendCommand(target, 'Page.getFrameTree') || {};
+  const sessionFrameDepth = frameDepth(frameTree, frameId);
+  if (sessionFrameDepth === undefined) return { ok: false, reason: 'frame_coordinates_unavailable' };
+  return { ok: true, sessionFrameDepth, frameTree };
+}
+
+export async function resolveRefPoint(controller, target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false, settled = false }) {
+  const scopedResult = await scopeStrictRef(controller, target, { ref, sessionId, frameId });
   if (!scopedResult.ok) return scopedResult;
-  const scoped = scopedResult.scoped;
+  const { scoped } = scopedResult;
   let sessionFrameDepth;
   let hit;
   try {
-    if (sessionId && frameId) {
-      const { frameTree } = await controller.sendCommand(scoped.target, 'Page.getFrameTree') || {};
-      sessionFrameDepth = frameDepth(frameTree, frameId);
-      if (sessionFrameDepth === undefined) return { ok: false, reason: 'frame_coordinates_unavailable' };
-    }
+    const depthResult = await resolveSessionFrameDepth(controller, scoped.target, { sessionId, frameId });
+    if (!depthResult.ok) return depthResult;
+    ({ sessionFrameDepth } = depthResult);
     hit = await controller.evaluate(
       scoped.target,
       buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled, sessionFrameDepth }),
       { userGesture: !settled, contextId: scoped.contextId },
     );
   } catch (err) {
-    if (err?.isDialogOpened) throw err;
-    if (isContextLostError(err)) {
-      return { ok: false, reason: 'context_destroyed' };
-    }
-    throw err;
+    return handleContextLostError(err);
   }
   if (!hit?.ok || !Number.isFinite(hit.x) || !Number.isFinite(hit.y)) {
     return { ok: false, reason: hit?.reason || 'not_found' };
@@ -669,13 +695,7 @@ export async function verifyScopedInputFocus(controller, rootTarget, scoped, ver
 }
 
 export async function formInput(controller, tabId, { ref, text, option, checked, frameId, sessionId, sourceAllowed, expectedOrigin }) {
-  return controller.withSession(tabId, async (target) => {
-    if (!ref) return { ok: false, reason: 'missing_ref' };
-    const scopedResult = await controller.scopeStrict(target, { sessionId, frameId });
-    if (!scopedResult.ok) return scopedResult;
-    const scoped = scopedResult.scoped;
-    const verified = await controller.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
-    if (!verified.ok) return { ok: false, reason: verified.reason };
+  return withScopedRefSession(controller, tabId, { ref, sessionId, frameId, sourceAllowed, expectedOrigin, verifySource: true }, async (target, scoped, verified) => {
     ({ text, option } = await controller.resolveSecretInput(scoped, { text, option }));
     let result;
     try {
@@ -685,11 +705,7 @@ export async function formInput(controller, tabId, { ref, text, option, checked,
         { userGesture: true, contextId: scoped.contextId },
       );
     } catch (err) {
-      if (err?.isDialogOpened) throw err;
-      if (isContextLostError(err)) {
-        return { ok: false, reason: 'context_destroyed' };
-      }
-      throw err;
+      return handleContextLostError(err);
     }
     if (result?.editable) {
       if (typeof text !== 'string') return { ok: false, reason: 'needs_text' };
@@ -701,13 +717,7 @@ export async function formInput(controller, tabId, { ref, text, option, checked,
 }
 
 export async function type(controller, tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination, beforeEnter, sourceAllowed, expectedOrigin }) {
-  return controller.withSession(tabId, async (target) => {
-    if (!ref) return { ok: false, reason: 'missing_ref' };
-    const scopedResult = await controller.scopeStrict(target, { sessionId, frameId });
-    if (!scopedResult.ok) return scopedResult;
-    const scoped = scopedResult.scoped;
-    const verified = await controller.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
-    if (!verified.ok) return { ok: false, reason: verified.reason };
+  return withScopedRefSession(controller, tabId, { ref, sessionId, frameId, sourceAllowed, expectedOrigin, verifySource: true }, async (target, scoped, verified) => {
     ({ text } = await controller.resolveSecretInput(scoped, { text }));
     return controller.typeInScope(target, scoped, {
       ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource: verified,
@@ -828,11 +838,7 @@ export async function typeInScope(controller, rootTarget, scoped, { ref, text, a
   try {
     focused = await controller.evaluate(scoped.target, controller.guardDocumentExpression(buildFocusAndSelectScript(ref, append, preTypeToken), verified), { userGesture: true, contextId: scoped.contextId });
   } catch (err) {
-    if (err?.isDialogOpened) throw err;
-    if (isContextLostError(err)) {
-      return { ok: false, reason: 'context_destroyed' };
-    }
-    throw err;
+    return handleContextLostError(err);
   }
   if (focused && focused.ok === false) return focused;
 
@@ -974,19 +980,12 @@ export async function pressKey(controller, tabId, { key, modifiers, beforeInput 
 }
 
 export async function hover(controller, tabId, { ref, frameId, sessionId }) {
-  return controller.withSession(tabId, async (target) => {
-    if (!ref) return { ok: false, reason: 'missing_ref' };
-    const scopedResult = await controller.scopeStrict(target, { sessionId, frameId });
-    if (!scopedResult.ok) return scopedResult;
-    const scoped = scopedResult.scoped;
+  return withScopedRefSession(controller, tabId, { ref, sessionId, frameId }, async (target, scoped) => {
     try {
-      let frameTree;
-      let sessionFrameDepth;
-      if (sessionId && frameId) {
-        ({ frameTree } = await controller.sendCommand(scoped.target, 'Page.getFrameTree') || {});
-        sessionFrameDepth = frameDepth(frameTree, frameId);
-        if (sessionFrameDepth === undefined) return { ok: false, reason: 'frame_coordinates_unavailable' };
-      }
+      const depthResult = await resolveSessionFrameDepth(controller, scoped.target, { sessionId, frameId });
+      if (!depthResult.ok) return depthResult;
+      let { frameTree } = depthResult;
+      const { sessionFrameDepth } = depthResult;
       const evaluateHover = (searchImageMap) => controller.evaluate(scoped.target, buildHoverScript(ref, { sessionFrameDepth, searchImageMap }), {
         userGesture: true, contextId: scoped.contextId,
       });
@@ -1054,11 +1053,7 @@ export async function hover(controller, tabId, { ref, frameId, sessionId }) {
       await controller.sendCommand(inputTarget, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
       return result;
     } catch (err) {
-      if (err?.isDialogOpened) throw err;
-      if (isContextLostError(err)) {
-        return { ok: false, reason: 'context_destroyed' };
-      }
-      throw err;
+      return handleContextLostError(err);
     }
   });
 }
