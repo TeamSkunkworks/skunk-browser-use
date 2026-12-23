@@ -158,6 +158,23 @@ export class BridgeClient {
     });
   }
 
+  #detachAndCloseSocket(socket) {
+    socket.onopen = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    socket.onmessage = null;
+    try { socket.close(); } catch {}
+  }
+
+  #rejectPendingAndClearAborted(messageKey) {
+    const pending = [...this.pendingRequests.values()];
+    this.pendingRequests.clear();
+    this.#clearAbortedQueries();
+    for (const handler of pending) {
+      handler.reject(new Error(t(messageKey)));
+    }
+  }
+
   resetSocket(endpointChanged = false) {
     if (endpointChanged) {
       this.endpointRevision += 1;
@@ -167,19 +184,10 @@ export class BridgeClient {
     this.finishConnect?.(false, new Error(t('bridge.error.reset')));
     this.finishConnect = null;
     if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onerror = null;
-      this.ws.onclose = null;
-      this.ws.onmessage = null;
-      try { this.ws.close(); } catch {}
+      this.#detachAndCloseSocket(this.ws);
       this.ws = null;
       this.onMcpDisconnect?.();
-      const pending = [...this.pendingRequests.values()];
-      this.pendingRequests.clear();
-      this.#clearAbortedQueries();
-      for (const handler of pending) {
-        handler.reject(new Error(t('bridge.error.reset')));
-      }
+      this.#rejectPendingAndClearAborted('bridge.error.reset');
     }
     if (endpointChanged) this.onStatusChange?.(false, true);
   }
@@ -232,11 +240,7 @@ export class BridgeClient {
     if (this.connectTimeoutMs > 0) {
       connectTimeout = setTimeout(() => {
         if (this.ws === socket) this.ws = null;
-        socket.onopen = null;
-        socket.onerror = null;
-        socket.onclose = null;
-        socket.onmessage = null;
-        try { socket.close(); } catch {}
+        this.#detachAndCloseSocket(socket);
         finish(false, new Error(t('bridge.error.connectTimeout', { port: this.port })));
       }, this.connectTimeoutMs);
     }
@@ -262,12 +266,7 @@ export class BridgeClient {
       this.onMcpDisconnect?.();
       if (this.onStatusChange) this.onStatusChange(false);
       finish(false, new Error(t('bridge.error.connectFailed', { port: this.port })));
-      const pending = [...this.pendingRequests.values()];
-      this.pendingRequests.clear();
-      this.#clearAbortedQueries();
-      for (const handler of pending) {
-        handler.reject(new Error(t('bridge.error.disconnected')));
-      }
+      this.#rejectPendingAndClearAborted('bridge.error.disconnected');
     };
 
     socket.onmessage = (event) => {
