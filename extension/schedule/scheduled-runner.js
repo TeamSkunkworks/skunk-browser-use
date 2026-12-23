@@ -133,10 +133,6 @@ export function createScheduledDispatcher({
     });
   }
 
-  function removePanel(port) {
-    connectedPanels.delete(port);
-  }
-
   function hasPanels() {
     return connectedPanels.size > 0;
   }
@@ -257,7 +253,6 @@ export function createScheduledDispatcher({
 
   return {
     addPanel,
-    removePanel,
     hasPanels,
     dispatch,
     connectedPanels,
