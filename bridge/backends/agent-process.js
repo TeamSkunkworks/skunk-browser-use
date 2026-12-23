@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanupError, cliGroupCleanup, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree } from './cli-process-group.js';
+import { cleanupError, CLI_PROCESS_ENV, cliGroupCleanup, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree } from './cli-process-group.js';
 import { createBoundedLineReader, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 
 const WINDOWS = process.platform === 'win32';
@@ -10,12 +10,6 @@ const OUTPUT_LIMIT = 1024 * 1024;
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
 const EXIT_TIMEOUT_MS = 5_000;
 
-const PROCESS_ENV = new Set([
-  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
-  'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
-  'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
-]);
 const BACKEND_ENV = {
   codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
   claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
@@ -24,7 +18,7 @@ const BACKEND_ENV = {
 function childEnvironment(source, backend) {
   return Object.fromEntries(Object.entries(source).filter(([key]) => {
     const name = WINDOWS ? key.toUpperCase() : key;
-    return PROCESS_ENV.has(name) || BACKEND_ENV[backend]?.has(name);
+    return CLI_PROCESS_ENV.has(name) || BACKEND_ENV[backend]?.has(name);
   }));
 }
 

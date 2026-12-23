@@ -9,10 +9,10 @@ import { test } from 'node:test';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
-import { cleanupError, cliGroupCleanup, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
+import { cleanupError, CLI_PROCESS_ENV, cliGroupCleanup, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
 import { CliSession, getAgentStatus, invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
-import { extractAndValidateAction, strictActionSchemaFor, strictPlanSchema } from '../bridge/backends/agy-client.js';
+import { agyProcessEnvironment, extractAndValidateAction, strictActionSchemaFor, strictPlanSchema } from '../bridge/backends/agy-client.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
 
 const THREAD_ID = '019b3308-6e30-7a75-b489-287a5c045ef5';
@@ -1580,4 +1580,94 @@ test('Codex status does not start additional probes after exhausting the deadlin
   const status = await codexBackend.checkStatus({ cli, run, timeoutMs: 12_000 });
   assert.equal(status.reason, 'timeout');
   assert.equal(run.mock.callCount(), 1);
+});
+
+test('shared CLI_PROCESS_ENV allowlist filters agyProcessEnvironment and runAgentProcess while keeping platform key casing', async () => {
+  const expectedAllowlist = [
+    'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
+    'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  ];
+  assert.deepEqual([...CLI_PROCESS_ENV], expectedAllowlist);
+
+  const windows = process.platform === 'win32';
+  const saved = new Map();
+  const overrides = {
+    LANG: 'en_US.UTF-8',
+    SSL_CERT_FILE: '/tmp/test-ca.pem',
+    NODE_EXTRA_CA_CERTS: '/tmp/extra-ca.pem',
+    HTTPS_PROXY: 'http://proxy.example:8080',
+    http_proxy: 'http://lower.example:8080',
+    AGY_BRIDGE_TOKEN: 'secret-bridge-token',
+    CODEX_API_KEY: 'secret-codex-key',
+    ANTHROPIC_API_KEY: 'secret-claude-key',
+    XDG_CONFIG_HOME: undefined,
+    Xdg_Config_Home: '/tmp/xdg-config',
+  };
+  for (const [key, value] of Object.entries(overrides)) {
+    saved.set(key, Object.hasOwn(process.env, key) ? process.env[key] : undefined);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    const agyEnv = agyProcessEnvironment();
+    assert.equal(agyEnv.LANG, 'en_US.UTF-8');
+    assert.equal(agyEnv.SSL_CERT_FILE, '/tmp/test-ca.pem');
+    assert.equal(agyEnv.NODE_EXTRA_CA_CERTS, '/tmp/extra-ca.pem');
+    assert.equal(agyEnv.HTTPS_PROXY, 'http://proxy.example:8080');
+    assert.equal(Object.hasOwn(agyEnv, 'AGY_BRIDGE_TOKEN'), false);
+    assert.equal(Object.hasOwn(agyEnv, 'CODEX_API_KEY'), false);
+    assert.equal(Object.hasOwn(agyEnv, 'ANTHROPIC_API_KEY'), false);
+    if (windows) {
+      assert.equal(agyEnv.HTTP_PROXY, 'http://lower.example:8080');
+      assert.equal(agyEnv.XDG_CONFIG_HOME, '/tmp/xdg-config');
+      assert.equal(Object.hasOwn(agyEnv, 'Xdg_Config_Home'), false);
+    } else {
+      assert.equal(agyEnv.http_proxy, 'http://lower.example:8080');
+      assert.equal(Object.hasOwn(agyEnv, 'Xdg_Config_Home'), false);
+      assert.equal(Object.hasOwn(agyEnv, 'XDG_CONFIG_HOME'), false);
+    }
+  } finally {
+    for (const [key, value] of saved.entries()) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  const sourceEnv = {
+    PATH: '/usr/bin',
+    LANG: 'en_US.UTF-8',
+    SSL_CERT_FILE: '/tmp/test-ca.pem',
+    NODE_EXTRA_CA_CERTS: '/tmp/extra-ca.pem',
+    http_proxy: 'http://lower.example:8080',
+    HomeDrive: 'C:',
+    CODEX_API_KEY: 'codex-key',
+    ANTHROPIC_API_KEY: 'claude-key',
+    AGY_BRIDGE_TOKEN: 'secret-bridge-token',
+  };
+  const codexCli = fakeCli([{ stdout: 'ok' }], sourceEnv);
+  await runAgentProcess(codexCli, ['status'], { cwd, backend: 'codex', input: '' });
+  const codexEnv = codexCli.calls[0].options.env;
+  assert.equal(codexEnv.PATH, '/usr/bin');
+  assert.equal(codexEnv.LANG, 'en_US.UTF-8');
+  assert.equal(codexEnv.SSL_CERT_FILE, '/tmp/test-ca.pem');
+  assert.equal(codexEnv.NODE_EXTRA_CA_CERTS, '/tmp/extra-ca.pem');
+  assert.equal(codexEnv.http_proxy, 'http://lower.example:8080');
+  assert.equal(codexEnv.CODEX_API_KEY, 'codex-key');
+  assert.equal(Object.hasOwn(codexEnv, 'ANTHROPIC_API_KEY'), false);
+  assert.equal(Object.hasOwn(codexEnv, 'AGY_BRIDGE_TOKEN'), false);
+  if (windows) {
+    assert.equal(codexEnv.HomeDrive, 'C:');
+    assert.equal(Object.hasOwn(codexEnv, 'HOMEDRIVE'), false);
+  } else {
+    assert.equal(Object.hasOwn(codexEnv, 'HomeDrive'), false);
+  }
+
+  const claudeCli = fakeCli([{ stdout: 'ok' }], sourceEnv);
+  await runAgentProcess(claudeCli, ['status'], { cwd, backend: 'claude', input: '' });
+  const claudeEnv = claudeCli.calls[0].options.env;
+  assert.equal(claudeEnv.ANTHROPIC_API_KEY, 'claude-key');
+  assert.equal(Object.hasOwn(claudeEnv, 'CODEX_API_KEY'), false);
+  assert.equal(Object.hasOwn(claudeEnv, 'AGY_BRIDGE_TOKEN'), false);
 });
