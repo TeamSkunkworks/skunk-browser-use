@@ -135,7 +135,11 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['eslint.config.js', "import 'fs';", 'no-restricted-imports'],
     ['eslint.config.js', "await import('path');", 'no-restricted-syntax'],
     ['eslint.config.js', "import 'node:module';"],
-    ['test/module.js', "import 'fs';"],
+    ['test/module.js', "import 'fs';", 'no-restricted-imports'],
+    ['test/module.js', "await import('path');", 'no-restricted-syntax'],
+    ['test/module.js', 'await import(`fs`);', 'no-restricted-syntax'],
+    ['test/module.js', "import 'node:fs';"],
+    ['test/module.js', "await import('node:path');"],
   ];
 
   for (const [filePath, source, rule] of cases) {

@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import assert from 'assert';
+import assert from 'node:assert';
 import { renderMarkdown, parseMarkdown, safeHref } from '../extension/ui/markdown.js';
 import { setLocale } from '../extension/shared/i18n.js';
 

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
-import assert from 'assert';
-import path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import assert from 'node:assert';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
 import { SchedulerManager } from '../extension/schedule/scheduler.js';
 import { watchDigest } from '../extension/schedule/scheduled-watch.js';

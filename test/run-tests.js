@@ -2,17 +2,17 @@ import { after, before, describe, mock, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
-import assert from 'assert';
-import childProcess, { execFileSync, spawn } from 'child_process';
+import assert from 'node:assert';
+import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { format as formatLog, parseEnv } from 'util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { format as formatLog, parseEnv } from 'node:util';
 import WebSocket from 'ws';
 
-import http from 'http';
+import http from 'node:http';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
@@ -11564,8 +11564,8 @@ function testExtractAndValidateActionEdgeCases() {
 
 async function testAgyStdoutMultibyteSplitAndStderr() {
   console.log('\n[TEST] agy stdout and stderr multibyte chunks...');
-  const { EventEmitter } = await import('events');
-  const { PassThrough } = await import('stream');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
   const proc = new EventEmitter();
   proc.stdout = new PassThrough();
   proc.stderr = new PassThrough();
@@ -11574,8 +11574,8 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   const session = new AgySession({ goal: '요약', agyPath: 'agy' });
   session.proc = proc;
   session.dead = false;
-  session.stdoutDecoder = new (await import('string_decoder')).StringDecoder('utf8');
-  session.stderrDecoder = new (await import('string_decoder')).StringDecoder('utf8');
+  session.stdoutDecoder = new (await import('node:string_decoder')).StringDecoder('utf8');
+  session.stderrDecoder = new (await import('node:string_decoder')).StringDecoder('utf8');
   session.stderrTail = '';
   proc.stdout.on('data', (d) => session.onData(session.decodeChunk(session.stdoutDecoder, d)));
   proc.stderr.on('data', (d) => session.onStderr(d));
