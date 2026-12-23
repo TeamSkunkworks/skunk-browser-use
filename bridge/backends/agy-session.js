@@ -13,9 +13,9 @@ import { killProcessTree } from './process-tree.js';
 import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 import { normalizeUsage, usageSincePrevious } from './session-usage.js';
 
-export { AgentSession, formatRawResponse, logRejected, RESULT_SILENCE_LIMIT_MS } from './agent-session.js';
+export { formatRawResponse, logRejected, RESULT_SILENCE_LIMIT_MS } from './agent-session.js';
 export { activeSessionDirs, cleanupDir, cleanupDirAsync, cleanupStaleDirs, retryPendingCleanup, retryPendingCleanupAsync } from './session-directories.js';
-export { modelTurnCount, PAGE_REUSE_LIMIT, REANCHOR_TURN_LIMIT, shouldReanchor } from './session-reanchor.js';
+export { modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from './session-reanchor.js';
 export { addUsage, normalizeUsage } from './session-usage.js';
 
 const SCHEMA_ARG_LIMIT = 32 * 1024;
