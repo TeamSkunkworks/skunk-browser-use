@@ -89,7 +89,7 @@ jobs:
       - name: Scan for leaked secrets
         id: trufflehog
         continue-on-error: true
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}
@@ -99,7 +99,7 @@ jobs:
       - name: Scan dependencies with OSV-Scanner
         id: osv-scanner
         if: ${{ !cancelled() }}
-        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
             --recursive
@@ -268,7 +268,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Post or update unit test coverage
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COVERAGE_LINE: ${{ needs.test.outputs.coverage-line }}
           COVERAGE_BRANCH: ${{ needs.test.outputs.coverage-branch }}
