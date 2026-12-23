@@ -2,8 +2,8 @@ import { mcpGoalSourceAllowed } from '../../mcp/mcp-policy.js';
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from '../cdp/cdp-controller.js';
 import { invalidUrlReason, normalizeUrl } from './agent-loop-utils.js';
 
-function readControllerLogs(loop, logsKey, formatRow, detailMethod) {
-  if (loop.mcpGoal && loop.mcpAllowedHosts.length) {
+function readControllerLogs(loop, hasMcpHostFilter, logsKey, formatRow, detailMethod) {
+  if (hasMcpHostFilter) {
     const rows = (loop.cdpController[logsKey] || [])
       .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, loop.mcpAllowedHosts));
     return { ok: true, detail: rows.slice(-40).map(formatRow).join('\n') || '(empty)' };
@@ -12,16 +12,15 @@ function readControllerLogs(loop, logsKey, formatRow, detailMethod) {
 }
 
 async function readWithDownloadSource(loop, kind, cdpMethod, options, { action, tabId, frame, sourceGuard, signal, document }) {
-  const sourceTabId = tabId;
-  const sourceUrl = await loop.tabs.currentTabUrl(sourceTabId);
+  const sourceUrl = await loop.tabs.currentTabUrl(tabId);
   loop.assertRunTimeRemaining(signal);
-  const result = await loop.cdpController[cdpMethod](sourceTabId, {
+  const result = await loop.cdpController[cdpMethod](tabId, {
     ...options,
     ...frame,
     ...sourceGuard,
   });
   loop.assertRunTimeRemaining(signal);
-  loop.downloads.storeDownloadSource(kind, action, sourceTabId, result, sourceUrl, document);
+  loop.downloads.storeDownloadSource(kind, action, tabId, result, sourceUrl, document);
   return result;
 }
 
@@ -92,10 +91,10 @@ export async function dispatchActionSwitch(loop, action, targetElement, actionTy
         maxLength: action.maxLength,
       });
     case 'read_console':
-      return readControllerLogs(loop, 'consoleLogs', formatConsoleRow, 'consoleDetail');
+      return readControllerLogs(loop, hasMcpHostFilter, 'consoleLogs', formatConsoleRow, 'consoleDetail');
 
     case 'read_network':
-      return readControllerLogs(loop, 'networkLogs', formatNetworkRow, 'networkDetail');
+      return readControllerLogs(loop, hasMcpHostFilter, 'networkLogs', formatNetworkRow, 'networkDetail');
 
     case 'read':
       return readWithDownloadSource(loop, 'read', 'readText', {
