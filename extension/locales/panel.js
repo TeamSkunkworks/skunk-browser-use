@@ -30,7 +30,6 @@ export const messages = {
     "risk.allowed": "허용됨",
     "risk.skipped": "이번 동작 건너뜀",
     "risk.stopped": "실행 중지됨",
-    "risk.resolved": "처리됨",
     "risk.scheduleAllowed": "위험 동작 허용",
 
     "plan.setting": "실행 전 계획 보기",
@@ -729,7 +728,6 @@ export const messages = {
     "risk.allowed": "Allowed",
     "risk.skipped": "Action skipped",
     "risk.stopped": "Run stopped",
-    "risk.resolved": "Processed",
     "plan.setting": "Preview plan before running",
     "plan.hint": "Review the agent's goal interpretation, expected sites, and estimated steps before it acts. Saved paths replay immediately; if the agent needs to take over, it asks for approval first.",
     "plan.title": "Review plan before running",
