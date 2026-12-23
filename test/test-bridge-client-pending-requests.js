@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { t as translate } from '../extension/shared/i18n.js';
 
-function createHarness(t, { queryTimeoutMs = 100, statusTimeoutMs = 50, onSend } = {}) {
+function createHarness(t, { queryTimeoutMs = 100, statusTimeoutMs = 50, onSend, onClose } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const sent = [];
   let socket;
@@ -20,7 +21,9 @@ function createHarness(t, { queryTimeoutMs = 100, statusTimeoutMs = 50, onSend }
       if (onSend) onSend(msg, socket);
       sent.push(msg);
     }
-    close() {}
+    close() {
+      if (onClose) onClose(this);
+    }
   };
   const client = new BridgeClient({ queryTimeoutMs, statusTimeoutMs });
   return {
@@ -308,4 +311,103 @@ test('pre-aborted signals reject immediately without sending or registering pend
 
   assert.equal(sent.length, sentBefore);
   assert.equal(client.pendingRequests.size, 0);
+});
+
+test('resetSocket detaches handlers before closing safely, clears abortedQueries, and rejects pending requests with reset error', async (t) => {
+  let closeCalls = 0;
+  let handlersAtClose = null;
+  const { client, getSocket } = createHarness(t, {
+    onClose: (ws) => {
+      closeCalls += 1;
+      handlersAtClose = {
+        onopen: ws.onopen,
+        onerror: ws.onerror,
+        onclose: ws.onclose,
+        onmessage: ws.onmessage,
+      };
+      throw new Error('close failed');
+    },
+  });
+  await client.connect();
+  const socket = getSocket();
+
+  const controller = new AbortController();
+  let abortedCallbackCalled = false;
+  const abortedQuery = client.queryAction({ goal: 'abort before reset' }, {
+    signal: controller.signal,
+    onAbortedResult: () => { abortedCallbackCalled = true; },
+  });
+  controller.abort('stopped');
+  await assert.rejects(abortedQuery, { name: 'AbortError' });
+  assert.equal(client.abortedQueries.size, 1);
+
+  const statusPromise = client.checkStatus();
+  const queryPromise = client.queryAction({ goal: 'pending during reset' });
+  assert.equal(client.pendingRequests.size, 2);
+
+  let mcpDisconnectCalls = 0;
+  client.onMcpDisconnect = () => { mcpDisconnectCalls += 1; };
+
+  client.resetSocket();
+
+  assert.equal(closeCalls, 1);
+  assert.deepEqual(handlersAtClose, {
+    onopen: null,
+    onerror: null,
+    onclose: null,
+    onmessage: null,
+  });
+  assert.equal(socket.onopen, null);
+  assert.equal(socket.onerror, null);
+  assert.equal(socket.onclose, null);
+  assert.equal(socket.onmessage, null);
+  assert.equal(client.ws, null);
+  assert.equal(client.isConnected, false);
+  assert.equal(mcpDisconnectCalls, 1);
+  assert.equal(client.pendingRequests.size, 0);
+  assert.equal(client.abortedQueries.size, 0);
+
+  const statusError = await statusPromise.then(() => null, (err) => err);
+  const queryError = await queryPromise.then(() => null, (err) => err);
+  assert.ok(statusError instanceof Error);
+  assert.ok(queryError instanceof Error);
+  assert.notEqual(statusError, queryError);
+  assert.equal(statusError.message, translate('bridge.error.reset'));
+  assert.equal(queryError.message, translate('bridge.error.reset'));
+  assert.equal(abortedCallbackCalled, false);
+});
+
+test('socket.onclose clears abortedQueries and rejects pending requests with disconnect error', async (t) => {
+  const { client, getSocket } = createHarness(t);
+  await client.connect();
+  const socket = getSocket();
+
+  const controller = new AbortController();
+  let abortedCallbackCalled = false;
+  const abortedQuery = client.queryAction({ goal: 'abort before close' }, {
+    signal: controller.signal,
+    onAbortedResult: () => { abortedCallbackCalled = true; },
+  });
+  controller.abort('stopped');
+  await assert.rejects(abortedQuery, { name: 'AbortError' });
+  assert.equal(client.abortedQueries.size, 1);
+
+  const statusPromise = client.checkStatus();
+  const queryPromise = client.queryAction({ goal: 'pending during close' });
+  assert.equal(client.pendingRequests.size, 2);
+
+  socket.onclose();
+
+  assert.equal(client.isConnected, false);
+  assert.equal(client.pendingRequests.size, 0);
+  assert.equal(client.abortedQueries.size, 0);
+
+  const statusError = await statusPromise.then(() => null, (err) => err);
+  const queryError = await queryPromise.then(() => null, (err) => err);
+  assert.ok(statusError instanceof Error);
+  assert.ok(queryError instanceof Error);
+  assert.notEqual(statusError, queryError);
+  assert.equal(statusError.message, translate('bridge.error.disconnected'));
+  assert.equal(queryError.message, translate('bridge.error.disconnected'));
+  assert.equal(abortedCallbackCalled, false);
 });
