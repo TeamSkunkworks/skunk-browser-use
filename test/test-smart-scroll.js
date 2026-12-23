@@ -206,4 +206,20 @@ test('scroll actions preserve zero, default omitted or null amounts, and reject 
     }
   });
 });
+
+test('scroll script builders sanitize fractional, non-finite, and invalid deltas', () => {
+  for (const [build, args, expectedX, expectedY] of [
+    [buildSmartScrollScript, [1.5, NaN], 1, 0],
+    [buildSmartScrollScript, [-2.9, Infinity], -2, 0],
+    [buildSmartScrollScript, ['0}); alert(1); ({', '5'], 0, 5],
+    [buildScrollRefScript, [1, -1.5, -Infinity], -1, 0],
+    [buildScrollRefScript, [1, '0}); alert(1); ({', '5'], 0, 5],
+  ]) {
+    const script = build(...args);
+    assert.ok(script.includes(`const dx = ${expectedX};`));
+    assert.ok(script.includes(`const dy = ${expectedY};`));
+    assert.ok(!script.includes('alert(1)'));
+    assert.doesNotThrow(() => new Function(script));
+  }
+});
 });
