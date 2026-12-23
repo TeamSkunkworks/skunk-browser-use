@@ -394,17 +394,52 @@ function observationKeyOf(item) {
   ]);
 }
 
+const OBSERVATION_ENTRY_KEYS = new Set(['ref', 'region', 'line']);
+
+const deeplyFrozenTrees = new WeakSet();
+
+function freezeSnapshotNode(value, seen) {
+  if (!value || typeof value !== 'object' || deeplyFrozenTrees.has(value) || seen.has(value)) return value;
+  seen.add(value);
+  if (!Object.isFrozen(value)) Object.freeze(value);
+  for (const entry of Object.values(value)) freezeSnapshotNode(entry, seen);
+  deeplyFrozenTrees.add(value);
+  return value;
+}
+
+export function freezeSnapshotTree(value) {
+  if (!value || typeof value !== 'object' || deeplyFrozenTrees.has(value)) return value;
+  return freezeSnapshotNode(value, new Set());
+}
+
+export function isObservationEntry(item) {
+  return Boolean(item)
+    && typeof item === 'object'
+    && Object.hasOwn(item, 'ref')
+    && typeof item.line === 'string'
+    && typeof item.region === 'string'
+    && Object.keys(item).every((key) => OBSERVATION_ENTRY_KEYS.has(key));
+}
+
 export function observationEntries(items) {
   const ordered = (Array.isArray(items) ? items : [])
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
   const counts = new Map();
-  for (const item of ordered) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
-  return ordered.map((item) => ({
-    ref: item.ref,
-    region: collapseObservationLineBreaks(item.region || ''),
-    line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined, showHref: counts.get(observationKeyOf(item)) > 1 }),
-  }));
+  for (const item of ordered) {
+    if (!isObservationEntry(item)) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
+  }
+  return ordered.map((item) => (isObservationEntry(item)
+    ? {
+      ref: item.ref,
+      region: collapseObservationLineBreaks(item.region),
+      line: item.line,
+    }
+    : {
+      ref: item.ref,
+      region: collapseObservationLineBreaks(item.region || ''),
+      line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined, showHref: counts.get(observationKeyOf(item)) > 1 }),
+    }));
 }
 
 export function formatObservationLines(items) {

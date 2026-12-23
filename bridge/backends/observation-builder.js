@@ -3,6 +3,7 @@ import { ACTION_RESULT_CAP, capTextOnce, capTextWithin, clipSnippet, clipText, D
 import { normalizeUserNote } from '../../extension/settings/user-instructions.js';
 import { normalizeSiteNotePayload } from '../../extension/settings/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS } from '../../extension/shared/exec-scope.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../../extension/shared/query-action-limits.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from '../../extension/shared/read-result-limits.js';
 import { formatResultSchemaInstruction } from '../../extension/shared/result-schema.js';
 import { RESULT_TARGET_LENGTH, LOCAL_BATCH_RESULT_CAP, batchDetailLimit } from './batch-result-limits.js';
@@ -178,7 +179,7 @@ function selectRecentHistory(history, seenStep, lastResultStep) {
   const excerpts = [];
   const reasons = [];
   if (!Array.isArray(history) || !history.length) return { lines, excerpts, reasons };
-  const recent = history.slice(-8).filter((item) => item && (seenStep == null || item.step == null || item.step > seenStep));
+  const recent = history.slice(-QUERY_ACTION_HISTORY_LIMIT).filter((item) => item && (seenStep == null || item.step == null || item.step > seenStep));
   const chosen = [];
   let totalLength = 0;
   for (let i = recent.length - 1; i >= 0; i--) {

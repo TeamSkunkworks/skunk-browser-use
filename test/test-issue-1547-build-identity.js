@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildIdentityRow, renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
+import { formatIdentityRow, renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
 import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
 import { extensionSourceRevision } from '../bridge/build-identity.js';
 import { setLocale } from '../extension/shared/i18n.js';
@@ -39,9 +39,9 @@ function render(row) {
   return texts.join('\n');
 }
 
-test('matching revisions are ok, and both sides can be stale together', async () => {
+test('matching revisions are ok, and both sides can be stale together', () => {
   setLocale('ko');
-  const matching = await buildIdentityRow({
+  const matching = formatIdentityRow({
     bridgeRevision: LOADED,
     bridgeSourceRevision: LOADED,
     extensionSourceRevision: LOADED,
@@ -50,7 +50,7 @@ test('matching revisions are ok, and both sides can be stale together', async ()
   assert.equal(matching.state, 'ok');
   assert.equal(matching.guidance, '');
 
-  const bothStale = await buildIdentityRow({
+  const bothStale = formatIdentityRow({
     bridgeRevision: LOADED,
     bridgeSourceRevision: OTHER,
     extensionSourceRevision: OTHER,
@@ -67,14 +67,14 @@ test('compatible drift names the stale side, and a contract mismatch is not the 
   assert.match(loaded, /^[a-f0-9]{12}$/);
   assert.equal(await extensionRevision(), loaded);
 
-  const bridgeStale = await buildIdentityRow({
+  const bridgeStale = formatIdentityRow({
     bridgeRevision: LOADED,
     bridgeSourceRevision: OTHER,
     extensionSourceRevision: loaded,
     messageContract: MESSAGE_CONTRACT_ID,
     error: TOKEN,
     cliPath: SECRET_PATH,
-  });
+  }, { loadedRevision: loaded });
   assert.equal(bridgeStale.state, 'warn');
   assert.match(bridgeStale.value, new RegExp(`확장 프로그램 ${loaded}`));
   assert.match(bridgeStale.value, new RegExp(`브리지 ${LOADED}`));
@@ -82,27 +82,27 @@ test('compatible drift names the stale side, and a contract mismatch is not the 
   assert.match(bridgeStale.guidance, /브리지를 다시 시작/);
   assert.doesNotMatch(bridgeStale.guidance, /확장 프로그램을 새로고침하세요/);
 
-  const extensionStale = await buildIdentityRow({
+  const extensionStale = formatIdentityRow({
     bridgeRevision: OTHER,
     bridgeSourceRevision: OTHER,
     extensionSourceRevision: LOADED,
     messageContract: MESSAGE_CONTRACT_ID,
-  });
+  }, { loadedRevision: loaded });
   assert.equal(extensionStale.state, 'warn');
   assert.match(extensionStale.guidance, /확장 프로그램을 새로고침/);
   assert.doesNotMatch(extensionStale.guidance, /브리지를 다시 시작/);
 
-  const mismatch = await buildIdentityRow({
+  const mismatch = formatIdentityRow({
     bridgeRevision: loaded,
     bridgeSourceRevision: loaded,
     extensionSourceRevision: loaded,
     messageContract: 'bridge-messages-1',
-  });
+  }, { loadedRevision: loaded });
   assert.equal(mismatch.state, 'fail');
   assert.doesNotMatch(`${mismatch.value} ${mismatch.guidance}`, /같은 버전|same version|1\.0\.0/);
   assert.match(mismatch.guidance, /메시지 계약/);
 
-  const unknown = await buildIdentityRow({ messageContract: MESSAGE_CONTRACT_ID });
+  const unknown = formatIdentityRow({ messageContract: MESSAGE_CONTRACT_ID }, { loadedRevision: loaded });
   assert.equal(unknown.state, 'warn');
   assert.match(unknown.value, /알 수 없음/);
   assert.doesNotMatch(unknown.value, new RegExp(`브리지 ${loaded}`));
@@ -121,9 +121,9 @@ test('compatible drift names the stale side, and a contract mismatch is not the 
   assert.doesNotMatch(rendered, /[A-Za-z]:\\|\bUsers\b|file:\/\//);
 });
 
-test('an unknown loaded extension revision is a warning, not the same version', async () => {
+test('an unknown loaded extension revision is a warning, not the same version', () => {
   setLocale('ko');
-  const extensionUnknown = await buildIdentityRow({
+  const extensionUnknown = formatIdentityRow({
     bridgeRevision: LOADED,
     bridgeSourceRevision: LOADED,
     extensionSourceRevision: LOADED,
@@ -134,14 +134,14 @@ test('an unknown loaded extension revision is a warning, not the same version', 
   assert.match(extensionUnknown.guidance, /확장 프로그램 빌드를 확인하지 못했습니다/);
   assert.doesNotMatch(extensionUnknown.guidance, /브리지를 다시 시작/);
 
-  const bothUnknown = await buildIdentityRow({
+  const bothUnknown = formatIdentityRow({
     messageContract: MESSAGE_CONTRACT_ID,
   }, { loadedRevision: 'not-a-revision' });
   assert.equal(bothUnknown.state, 'warn');
   assert.match(bothUnknown.guidance, /모두 확인하지 못했습니다/);
 
   setLocale('en');
-  const english = await buildIdentityRow({
+  const english = formatIdentityRow({
     bridgeRevision: LOADED,
     bridgeSourceRevision: LOADED,
     extensionSourceRevision: LOADED,

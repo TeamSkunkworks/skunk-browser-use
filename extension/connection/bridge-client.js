@@ -1,5 +1,7 @@
+import { observationEntries } from '../agent/snapshot/dom-snapshot.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../settings/user-instructions.js';
 import { normalizeSiteNotePayload } from '../settings/site-notes.js';
+import { QUERY_ACTION_HISTORY_LIMIT } from '../shared/query-action-limits.js';
 import { agentCliName } from '../shared/agent-backend.js';
 import { getLocale, t } from '../shared/i18n.js';
 import { isLimitOutcome } from '../shared/limit-outcomes.js';
@@ -50,12 +52,13 @@ const QUERY_ACTION_FIELDS = [
   'resultSchemaPreviousAnswer',
 ];
 
-const QUERY_ACTION_HISTORY_LIMIT = 8;
-
 export function buildQueryActionPayload(params) {
   const payload = {};
   for (const key of QUERY_ACTION_FIELDS) {
     if (params[key] !== undefined) payload[key] = params[key];
+  }
+  if (Array.isArray(payload.interactiveElements)) {
+    payload.interactiveElements = observationEntries(payload.interactiveElements);
   }
   if (Array.isArray(payload.history)) {
     payload.history = payload.history.slice(-QUERY_ACTION_HISTORY_LIMIT);

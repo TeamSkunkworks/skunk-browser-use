@@ -3,14 +3,12 @@ import { clampInt, clipAppendEllipsis, publicPageUrl, textDigest } from '../agen
 import { t } from '../shared/i18n.js';
 import { sanitizeStructuredResult, searchThreads } from '../history/run-history.js';
 import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_MIN, historyLimit } from './mcp-shared.js';
-import { DEFAULT_EXEC_SCOPE } from '../shared/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
 import { validateResultSchema } from '../shared/result-schema.js';
 import { tokenUsageStatus } from '../agent/run-metrics.js';
 import { parseShortcutTemplate } from '../schedule/shortcut-template.js';
 
 export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
-export const MCP_RUN_SCOPE = DEFAULT_EXEC_SCOPE;
 const TEXT_LIMIT = 4000;
 const ELEMENT_LIMIT = 80;
 const SHORTCUT_COMMAND_MAX = 200;

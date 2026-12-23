@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, cleanupStaleDirs, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
-import { checkAgyStatus, extractAndValidateAction, findAgyPath, parseAvailableModels, parseStreamLine, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from '../bridge/backends/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, findAgyPath, parseAvailableModelLine, parseStreamLine, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from '../bridge/backends/agy-client.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
@@ -173,9 +173,13 @@ test('nullable form options and normalized history moves work without accepting 
 });
 
 test('ANSI colors and private-mode controls do not corrupt model IDs or stream JSON', () => {
-  assert.deepEqual(parseAvailableModels(
-    '\x1b[33mFetching models\x1b[0m\n\x1b[?25l\x1b[32mgemini-pro\x1b[0m description\nanother-model\x1b[?25h',
-  ), ['gemini-pro', 'another-model']);
+  assert.deepEqual(
+    '\x1b[33mFetching models\x1b[0m\n\x1b[?25l\x1b[32mgemini-pro\x1b[0m description\nanother-model\x1b[?25h'
+      .split('\n')
+      .map(parseAvailableModelLine)
+      .filter(Boolean),
+    ['gemini-pro', 'another-model'],
+  );
   const event = { event: 'result', result: { response: 'ok' } };
   assert.deepEqual(parseStreamLine(`\x1b[?25l\x1b[32m${JSON.stringify(event)}\x1b[0m\x1b[?25h`), event);
 });
