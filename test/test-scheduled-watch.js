@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
-import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
+import { readWatchedSnapshot, watchDigest, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
 import { createScheduledWatchTabRegistry } from '../extension/schedule/scheduled-watch-tabs.js';
 import { buildSettingsExport } from '../extension/settings/settings-transfer.js';
 
@@ -108,7 +108,7 @@ test('watch read digests the loaded page and closes its tab without URL.canParse
   const tabs = fakeTabs('https://example.com/news');
   const lifecycle = [];
   const created = [];
-  const digest = await readWatchedDigest({
+  const { digest } = await readWatchedSnapshot({
     url: 'https://example.com/news',
     phrase: 'price',
     tabs,
@@ -129,7 +129,7 @@ test('watch waits for navigation when the initial blank tab reports complete', a
   const tabs = fakeTabs('https://example.com/news');
   let calls = 0;
   tabs.get = async () => ({ id: 7, status: 'complete', url: ++calls === 1 ? 'about:blank' : 'https://example.com/news' });
-  const digest = await readWatchedDigest({ url: 'https://example.com/news', phrase: 'price', tabs, readText: async () => watchPage('price: 10'), pollMs: 0 });
+  const { digest } = await readWatchedSnapshot({ url: 'https://example.com/news', phrase: 'price', tabs, readText: async () => watchPage('price: 10'), pollMs: 0 });
   assert.equal(digest, digestOf('price: 10'));
   assert.equal(calls, 2);
   assert.deepEqual(tabs.removed, [7]);
@@ -186,7 +186,7 @@ test('watch tab ownership is limited to tracked tabs and closed panel owners', a
 test('watch read rejects a non-text result instead of digesting it', async () => {
   const tabs = fakeTabs('https://example.com/news');
   await assert.rejects(
-    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => ({ ok: false }) }),
+    readWatchedSnapshot({ url: 'https://example.com/news', tabs, readText: async () => ({ ok: false }) }),
     /본문을 읽지/,
   );
 });
@@ -194,7 +194,7 @@ test('watch read rejects a non-text result instead of digesting it', async () =>
 test('watch read rejects a malformed snapshot URL and closes its tab', async () => {
   const tabs = fakeTabs('https://example.com/news');
   await assert.rejects(
-    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => watchPage('price: 10', 'not a URL') }),
+    readWatchedSnapshot({ url: 'https://example.com/news', tabs, readText: async () => watchPage('price: 10', 'not a URL') }),
     { watchReason: 'unreadable' },
   );
   assert.deepEqual(tabs.removed, [7]);
@@ -204,7 +204,7 @@ test('watch read rejects a page redirected to another host and still closes its 
   const tabs = fakeTabs('https://elsewhere.example.org/');
   let read = false;
   await assert.rejects(
-    readWatchedDigest({
+    readWatchedSnapshot({
       url: 'https://example.com/news',
       tabs,
       readText: async () => {
@@ -222,7 +222,7 @@ test('watch read rejects an HTTPS downgrade before reading the page', async () =
   const tabs = fakeTabs('http://example.com/news');
   let read = false;
   await assert.rejects(
-    readWatchedDigest({
+    readWatchedSnapshot({
       url: 'https://example.com/news',
       tabs,
       readText: async () => {
@@ -240,7 +240,7 @@ test('watch read rejects a port change after load and closes its tab', async () 
   const url = 'https://example.com:8443/news';
   const tabs = fakeTabs(url);
   await assert.rejects(
-    readWatchedDigest({ url, tabs, readText: async () => watchPage('price: 20', 'https://example.com:9443/news') }),
+    readWatchedSnapshot({ url, tabs, readText: async () => watchPage('price: 20', 'https://example.com:9443/news') }),
     { watchReason: 'redirect' },
   );
   assert.deepEqual(tabs.removed, [7]);
@@ -249,7 +249,7 @@ test('watch read rejects a port change after load and closes its tab', async () 
 test('watch read fails when the page never finishes loading and closes its tab', async () => {
   const tabs = fakeTabs('https://example.com/news', 'loading');
   await assert.rejects(
-    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => watchPage(''), timeoutMs: 0 }),
+    readWatchedSnapshot({ url: 'https://example.com/news', tabs, readText: async () => watchPage(''), timeoutMs: 0 }),
     /제때 열리지/,
   );
   assert.deepEqual(tabs.removed, [7]);
