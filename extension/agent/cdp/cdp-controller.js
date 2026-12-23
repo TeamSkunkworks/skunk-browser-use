@@ -649,20 +649,16 @@ export class CdpController extends CdpSessionManager {
   }
 
   async partialCustomRoles(scope) {
-    const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
-    let incomplete = false;
-    try {
-      const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
-        expression: `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})(); })()`,
-        returnByValue: false,
+    return this.withObjectGroup(scope, 'agy-custom-element-roles', async (objectGroup) => {
+      let incomplete = false;
+      const objectId = await this.evaluateRemoteObject(
+        scope,
+        `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})(); })()`,
         objectGroup,
-        ...(scope.contextId ? { contextId: scope.contextId } : {}),
-      });
-      if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Custom element discovery failed');
-      const objectId = evaluated?.result?.objectId;
+        'Custom element discovery failed',
+      );
       if (!objectId) return { signature: '', matches: [] };
-      const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
-      const elements = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
+      const elements = await this.indexedObjectProperties(scope, objectId);
       if (!elements.length) return { signature: '', matches: [] };
       const raw = [];
       const backendIds = [];
@@ -703,19 +699,17 @@ export class CdpController extends CdpSessionManager {
         matches.push({ backendDOMNodeId: backendIds[index], role: roles[index] });
       }
       return { signature: incomplete ? null : customRoleSignature(matches), matches };
-    } finally {
-      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
-    }
+    });
   }
 
   async customRoleDocumentIds(scope) {
-    const objectGroup = `agy-custom-element-docs-${crypto.randomUUID()}`;
-    try {
+    return this.withObjectGroup(scope, 'agy-custom-element-docs', async (objectGroup) => {
       const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
       const ids = [];
       if (root?.root?.nodeId) ids.push(root.root.nodeId);
-      const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
-        expression: `(() => {
+      const objectId = await this.evaluateRemoteObject(
+        scope,
+        `(() => {
           const docs = [];
           const roots = [document];
           for (let index = 0; index < roots.length; index += 1) {
@@ -735,23 +729,17 @@ export class CdpController extends CdpSessionManager {
           }
           return docs;
         })()`,
-        returnByValue: false,
         objectGroup,
-        ...(scope.contextId ? { contextId: scope.contextId } : {}),
-      });
-      if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Frame document discovery failed');
-      const objectId = evaluated?.result?.objectId;
+        'Frame document discovery failed',
+      );
       if (!objectId) return ids;
-      const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
-      const docs = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
+      const docs = await this.indexedObjectProperties(scope, objectId);
       for (const property of docs) {
         const requested = await this.frameCommand(scope, 'DOM.requestNode', { objectId: property.value.objectId });
         if (requested?.nodeId) ids.push(requested.nodeId);
       }
       return ids;
-    } finally {
-      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
-    }
+    });
   }
 
   async queriedCustomRoles(scope) {
@@ -797,8 +785,7 @@ export class CdpController extends CdpSessionManager {
     if (!active.length) {
       return await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
     }
-    const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
-    try {
+    return this.withObjectGroup(scope, 'agy-custom-element-roles', async (objectGroup) => {
       const resolvedEntries = new Array(active.length);
       let incomplete = false;
       await runLimited(active, MAX_FRAME_CONCURRENCY, async (item, index) => {
@@ -833,15 +820,14 @@ export class CdpController extends CdpSessionManager {
         if (value && incomplete) value.customRoleIncomplete = true;
         return value;
       }
-      const holder = await this.frameCommand(scope, 'Runtime.evaluate', {
-        expression: '[]',
-        returnByValue: false,
+      const holderObjectId = await this.evaluateRemoteObject(
+        scope,
+        '[]',
         objectGroup,
-        ...(scope.contextId ? { contextId: scope.contextId } : {}),
-      });
-      if (holder?.exceptionDetails) throw evaluationError(holder.exceptionDetails, 'Custom element snapshot failed');
+        'Custom element snapshot failed',
+      );
       const result = await this.frameCommand(scope, 'Runtime.callFunctionOn', {
-        objectId: holder.result.objectId,
+        objectId: holderObjectId,
         functionDeclaration: [
           'function(roleNames, ...nodes) {',
           'const customRoles = new WeakMap(nodes.map((el, index) => [el, roleNames[index] || ""]));',
@@ -856,9 +842,32 @@ export class CdpController extends CdpSessionManager {
       const value = result?.result?.value;
       if (value && incomplete) value.customRoleIncomplete = true;
       return value;
+    });
+  }
+
+  async withObjectGroup(scope, prefix, fn) {
+    const objectGroup = `${prefix}-${crypto.randomUUID()}`;
+    try {
+      return await fn(objectGroup);
     } finally {
       await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
+  }
+
+  async evaluateRemoteObject(scope, expression, objectGroup, errorMessage) {
+    const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
+      expression,
+      returnByValue: false,
+      objectGroup,
+      ...(scope.contextId ? { contextId: scope.contextId } : {}),
+    });
+    if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, errorMessage);
+    return evaluated?.result?.objectId;
+  }
+
+  async indexedObjectProperties(scope, objectId) {
+    const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
+    return (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
   }
 
   frameCommand(scope, method, params = {}) {

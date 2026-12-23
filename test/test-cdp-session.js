@@ -1743,6 +1743,218 @@ test('snapshotWithMatches propagates dialog and context-lost errors while releas
   }
 });
 
+test('partialCustomRoles filters numeric own properties, passes contextId and objectGroup, and releases the object group', async () => {
+  const controller = new CdpController();
+  const axObjectIds = [];
+  const releasedGroups = [];
+  let evaluateParams = null;
+  let getPropertiesParams = null;
+  let callFunctionParams = null;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.evaluate') {
+      evaluateParams = params;
+      return { result: { objectId: 'elements-array-1' } };
+    }
+    if (method === 'Runtime.getProperties') {
+      getPropertiesParams = params;
+      return {
+        result: [
+          { name: '0', value: { objectId: 'el-0' } },
+          { name: '1', value: { type: 'undefined' } },
+          { name: 'length', value: { type: 'number', value: 3 } },
+          { name: 'extra', value: { objectId: 'el-extra' } },
+          { name: '2', value: { objectId: 'el-2' } },
+        ],
+      };
+    }
+    if (method === 'Accessibility.getPartialAXTree') {
+      axObjectIds.push(params.objectId);
+      if (params.objectId === 'el-0') {
+        return { nodes: [{ ignored: false, role: { value: 'button' }, backendDOMNodeId: 101 }] };
+      }
+      if (params.objectId === 'el-2') {
+        return { nodes: [{ ignored: false, role: { value: 'tab' }, backendDOMNodeId: 103 }] };
+      }
+      return { nodes: [] };
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      callFunctionParams = params;
+      return { result: { value: ['button', '', 'tab'] } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  const result = await controller.partialCustomRoles({ target: { tabId: 1 }, contextId: 7 });
+  assert.equal(evaluateParams.returnByValue, false);
+  assert.equal(evaluateParams.contextId, 7);
+  assert.match(evaluateParams.objectGroup, /^agy-custom-element-roles-/);
+  assert.deepEqual(getPropertiesParams, { objectId: 'elements-array-1', ownProperties: true });
+  assert.deepEqual(axObjectIds.sort(), ['el-0', 'el-2']);
+  assert.equal(callFunctionParams.objectId, 'elements-array-1');
+  assert.deepEqual(result.matches, [
+    { backendDOMNodeId: 101, role: 'button' },
+    { backendDOMNodeId: 103, role: 'tab' },
+  ]);
+  assert.deepEqual(releasedGroups, [evaluateParams.objectGroup]);
+});
+
+test('partialCustomRoles propagates Runtime.evaluate exceptionDetails and releases the object group', async () => {
+  const controller = new CdpController();
+  const releasedGroups = [];
+  let evalObjectGroup = null;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.evaluate') {
+      evalObjectGroup = params.objectGroup;
+      return { exceptionDetails: {} };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  await assert.rejects(
+    () => controller.partialCustomRoles({ target: { tabId: 1 }, contextId: 7 }),
+    /Custom element discovery failed/,
+  );
+  assert.match(evalObjectGroup, /^agy-custom-element-roles-/);
+  assert.deepEqual(releasedGroups, [evalObjectGroup]);
+});
+
+test('customRoleDocumentIds filters numeric own properties, passes contextId and objectGroup, and releases the object group', async () => {
+  const controller = new CdpController();
+  const requestedObjectIds = [];
+  const releasedGroups = [];
+  let evaluateParams = null;
+  let getPropertiesParams = null;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'DOM.getDocument') {
+      return { root: { nodeId: 10 } };
+    }
+    if (method === 'Runtime.evaluate') {
+      evaluateParams = params;
+      return { result: { objectId: 'docs-array-1' } };
+    }
+    if (method === 'Runtime.getProperties') {
+      getPropertiesParams = params;
+      return {
+        result: [
+          { name: '0', value: { objectId: 'doc-0' } },
+          { name: '1', value: { type: 'null' } },
+          { name: 'length', value: { type: 'number', value: 3 } },
+          { name: 'meta', value: { objectId: 'doc-meta' } },
+          { name: '2', value: { objectId: 'doc-2' } },
+        ],
+      };
+    }
+    if (method === 'DOM.requestNode') {
+      requestedObjectIds.push(params.objectId);
+      return { nodeId: params.objectId === 'doc-0' ? 20 : 30 };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  const ids = await controller.customRoleDocumentIds({ target: { tabId: 1 }, contextId: 9 });
+  assert.deepEqual(ids, [10, 20, 30]);
+  assert.equal(evaluateParams.returnByValue, false);
+  assert.equal(evaluateParams.contextId, 9);
+  assert.match(evaluateParams.objectGroup, /^agy-custom-element-docs-/);
+  assert.deepEqual(getPropertiesParams, { objectId: 'docs-array-1', ownProperties: true });
+  assert.deepEqual(requestedObjectIds, ['doc-0', 'doc-2']);
+  assert.deepEqual(releasedGroups, [evaluateParams.objectGroup]);
+});
+
+test('customRoleDocumentIds propagates Runtime.evaluate exceptionDetails and releases the object group', async () => {
+  const controller = new CdpController();
+  const releasedGroups = [];
+  let evalObjectGroup = null;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'DOM.getDocument') {
+      return { root: { nodeId: 10 } };
+    }
+    if (method === 'Runtime.evaluate') {
+      evalObjectGroup = params.objectGroup;
+      return { exceptionDetails: {} };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  await assert.rejects(
+    () => controller.customRoleDocumentIds({ target: { tabId: 1 }, contextId: 9 }),
+    /Frame document discovery failed/,
+  );
+  assert.match(evalObjectGroup, /^agy-custom-element-docs-/);
+  assert.deepEqual(releasedGroups, [evalObjectGroup]);
+});
+
+test('snapshotWithMatches skips object-group release when no active matches and propagates holder exceptionDetails', async () => {
+  const controller = new CdpController();
+  const releasedGroups = [];
+  let evaluatedDirect = false;
+
+  controller.evaluate = async () => {
+    evaluatedDirect = true;
+    return { url: 'https://example.com/', interactiveElements: [] };
+  };
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  const emptyResult = await controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, [
+    { backendDOMNodeId: 0, role: 'button' },
+    { backendDOMNodeId: 1, role: '' },
+  ]);
+  assert.equal(evaluatedDirect, true);
+  assert.deepEqual(emptyResult, { url: 'https://example.com/', interactiveElements: [] });
+  assert.deepEqual(releasedGroups, []);
+
+  let holderGroup = null;
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'DOM.resolveNode') {
+      return { object: { objectId: 'resolved-1' } };
+    }
+    if (method === 'Runtime.evaluate') {
+      holderGroup = params.objectGroup;
+      return { exceptionDetails: {} };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  await assert.rejects(
+    () => controller.snapshotWithMatches({ target: { tabId: 1 }, contextId: 5 }, {}, [
+      { backendDOMNodeId: 1, role: 'button' },
+    ]),
+    /Custom element snapshot failed/,
+  );
+  assert.match(holderGroup, /^agy-custom-element-roles-/);
+  assert.deepEqual(releasedGroups, [holderGroup]);
+});
+
 test('captureSnapshot fingerprints external child frames concurrently and produces deterministic cache fingerprints regardless of completion order', async () => {
   const childCount = MAX_FRAME_CONCURRENCY + 2;
   const runWithOrder = async (reverse) => {
