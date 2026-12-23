@@ -3,7 +3,14 @@ import { LIMIT_OUTCOME } from '../../shared/limit-outcomes.js';
 import { createStepMetric } from '../run-metrics.js';
 import { MISSING_TAB, PAGE_UNREADABLE, RunTimeLimitError, pageControlFailureReason } from './agent-loop-utils.js';
 import { originKeyOf } from '../risky-actions.js';
+import { freezeSnapshotTree } from '../snapshot/dom-snapshot.js';
 import { riskyHostnameOf } from '../../settings/risky-host-rules.js';
+
+const redactedSnapshotVaults = new WeakMap();
+
+export function isSnapshotRedactedBy(snapshot, secretVault) {
+  return Boolean(snapshot && typeof snapshot === 'object' && secretVault && redactedSnapshotVaults.get(snapshot) === secretVault);
+}
 
 export async function observeTurn(loop, state, { abortController, discardObservation, checkReadContinuation, restoreReadContinuation }) {
   if (loop.pauseRequested) {
@@ -187,6 +194,17 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     snapshot = { ...snapshot };
     loop.filterMcpSnapshotSources(snapshot);
     loop.filterMcpSnapshotLogs(snapshot);
+  }
+  if (snapshot?.blockingDialog && !snapshot.blockingDialog.reason) {
+    snapshot = {
+      ...snapshot,
+      dialogMessage: snapshot.dialogMessage || snapshot.blockingDialog.message || '',
+      dialogType: snapshot.dialogType || snapshot.blockingDialog.type || 'alert',
+    };
+  }
+  if (snapshot && typeof snapshot === 'object' && loop.secretVault) {
+    freezeSnapshotTree(snapshot);
+    redactedSnapshotVaults.set(snapshot, loop.secretVault);
   }
   if (loop.isStopped) return TURN_STOPPED;
   if (!loop.observeFailureReason) {

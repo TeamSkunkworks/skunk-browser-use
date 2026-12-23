@@ -111,7 +111,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
       thought,
       badge: goalAchieved ? 'done' : 'blocked',
       status: goalAchieved ? '완료' : '미완료',
-      screenshot: snapshot.screenshot,
+      screenshot: loop.panelShotOf(snapshot),
     });
     loop.onStatusChange(goalAchieved
       ? { status: 'done', text: '목표 달성 완료' }
