@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import js from '@eslint/js';
 import globals from 'globals';
 import security from 'eslint-plugin-security';
@@ -30,6 +31,10 @@ const sharedLayer = {
 const bridgeExtension = {
   regex: `${relative}extension(?:$|/(?!(?:${sharedSources})$))`,
   message: 'Bridge can only import shared extension modules listed in BRIDGE_SHARED_SOURCES.',
+};
+const bareNodeBuiltins = {
+  regex: `^(?:${builtinModules.filter((name) => !name.startsWith('node:')).map((name) => RegExp.escape(name)).join('|')})$`,
+  message: 'Node.js built-in imports must use the node: protocol.',
 };
 
 function restrictDynamicImports(...patterns) {
@@ -94,6 +99,7 @@ export default [
   {
     files: ['eslint.config.js', 'bridge/**/*.js', 'scripts/**/*.js'],
     languageOptions: { globals: globals.node },
+    rules: restrictImports(bareNodeBuiltins),
   },
   {
     files: ['test/**/*.js'],
@@ -130,15 +136,14 @@ export default [
   },
   {
     files: ['bridge/**/*.js'],
-    rules: restrictImports(bridgeExtension),
+    rules: restrictImports(bridgeExtension, bareNodeBuiltins),
   },
   {
     files: ASYNC_SESSION_LIFECYCLE_FILES,
     rules: {
       'no-restricted-imports': ['error', {
-        patterns: [{ ...bridgeExtension, caseSensitive: true }],
+        patterns: [bridgeExtension, bareNodeBuiltins].map((pattern) => ({ ...pattern, caseSensitive: true })),
         paths: [
-          { name: 'fs', importNames: SYNC_FS_IMPORT_NAMES, message: SYNC_FS_IMPORT_MESSAGE },
           { name: 'node:fs', importNames: SYNC_FS_IMPORT_NAMES, message: SYNC_FS_IMPORT_MESSAGE },
         ],
       }],

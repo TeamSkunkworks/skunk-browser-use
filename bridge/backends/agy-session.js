@@ -1,6 +1,6 @@
-import fs from 'fs';
-import path from 'path';
-import { StringDecoder } from 'string_decoder';
+import fs from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parseStreamLine, reasoningFromStreamEvent } from './action-parser.js';
 import { actionSchemaFor } from './action-schema.js';
 import { AgentSession, canViewImages } from './agent-session.js';

@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import { WebSocket } from 'ws';
 import { shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/session-reanchor.js';
 import { AgentSessionError } from '../backends/agent-session-error.js';

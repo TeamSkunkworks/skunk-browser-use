@@ -1,5 +1,5 @@
-import path from 'path';
-import crypto from 'crypto';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { bridgeRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from '../build-identity.js';
 import { resetDevLogWarnings, sameSupportLogFile, warnDevLogWrite } from './dev-log-files.js';
 import { flushRawWrites, resetRawWrites, writeRawLog } from './dev-log-raw-writer.js';

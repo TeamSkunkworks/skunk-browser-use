@@ -1,8 +1,8 @@
-import { spawnSync } from 'child_process';
-import { StringDecoder } from 'string_decoder';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
+import { spawnSync } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { clipText } from '../../extension/agent/page-tools.js';
 import { EFFORT_LEVELS, pickDefaultModel } from '../../extension/shared/model-options.js';
 import { stripAnsi } from './action-parser.js';

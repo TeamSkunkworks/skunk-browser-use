@@ -1,6 +1,6 @@
-import fs from 'fs';
-import path from 'path';
-import { StringDecoder } from 'string_decoder';
+import fs from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileIdentityFromStats, foldPath, warnDevLogWrite } from './dev-log-files.js';
 import { entryContainsRawBody, lineContainsRawBody } from './dev-log-support-schema.js';
 
