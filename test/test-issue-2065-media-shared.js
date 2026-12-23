@@ -71,15 +71,18 @@ test('GIF keeps valid frames in order without mutating the input', async () => {
   }), []);
 });
 
-test('releaseBitmap closes bitmaps and ignores nullish or close-less inputs', () => {
+test('releaseBitmap closes bitmaps and leaves non-bitmap inputs including src untouched', () => {
   let closed = 0;
   releaseBitmap({ close() { closed++; } });
   assert.equal(closed, 1);
+  const imageLike = { width: 320, height: 240, src: 'data:image/jpeg;base64,abc' };
   assert.doesNotThrow(() => {
     releaseBitmap(null);
     releaseBitmap(undefined);
     releaseBitmap({ width: 320, height: 240 });
+    releaseBitmap(imageLike);
   });
+  assert.equal(imageLike.src, 'data:image/jpeg;base64,abc');
 });
 
 test('PDF counts the full tree when intermediate nodes precede the root', () => {
