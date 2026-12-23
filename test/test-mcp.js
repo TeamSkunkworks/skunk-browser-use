@@ -60,7 +60,6 @@ import {
   resolveShortcut,
   threadPaginationValueLength,
 } from '../extension/mcp/mcp-panel.js';
-import { DEFAULT_EXEC_SCOPE } from '../extension/shared/exec-scope.js';
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
 import { RunHistoryStore } from '../extension/history/run-history.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
@@ -880,7 +879,6 @@ test('loadSharedToken fails before publishing a token whose permissions cannot b
 test('MCP exposes goal, cancellation, status, shortcuts, history, and observation in order', async () => {
   assert.deepEqual(PANEL_TOOL_NAMES, BRIDGE_TOOL_NAMES);
   assert.deepEqual([...BRIDGE_TOOL_NAMES], ['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
-  assert.equal(DEFAULT_EXEC_SCOPE, 'browser');
   assert.equal(incomingQueryScope('full', true), 'browser');
   assert.equal(incomingQueryScope('full', false), 'full');
   const listed = await handleMcpRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });

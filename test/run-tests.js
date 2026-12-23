@@ -64,6 +64,7 @@ isolateTempDir();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const parseModelLines = (output) => output.split('\n').map(parseAvailableModelLine).filter(Boolean);
 
 // Mock Chrome Storage for testing
 class MockChromeStorage {
@@ -2327,18 +2328,18 @@ async function testShortcutOperationsDoNotNestLocks() {
   console.log('OK Shortcut reads, writes, and schedule marks complete without nesting the shortcut lock.');
 }
 
-function testParseAvailableModels() {
+function testParseAvailableModelLine() {
   console.log('\n[TEST] parseAvailableModelLine parses model outputs and handles edge cases...');
 
   // Null, undefined, empty string
   assert.strictEqual(parseAvailableModelLine(null), null);
   assert.strictEqual(parseAvailableModelLine(undefined), null);
   assert.strictEqual(parseAvailableModelLine(''), null);
-  assert.deepStrictEqual('   \n  \t\n  '.split('\n').map(parseAvailableModelLine).filter(Boolean), []);
+  assert.deepStrictEqual(parseModelLines('   \n  \t\n  '), []);
 
   // Fetching status lines ignored
   assert.strictEqual(parseAvailableModelLine('Fetching available models...'), null);
-  assert.deepStrictEqual('Fetching models from server\n\n'.split('\n').map(parseAvailableModelLine).filter(Boolean), []);
+  assert.deepStrictEqual(parseModelLines('Fetching models from server\n\n'), []);
 
   // Valid multi-line output with tabs, spaces, and descriptions
   const sampleModelsOutput = `Fetching available models...
@@ -2350,7 +2351,7 @@ gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
 gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
 gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
-  const parsedModels = sampleModelsOutput.split('\n').map(parseAvailableModelLine).filter(Boolean);
+  const parsedModels = parseModelLines(sampleModelsOutput);
   assert.strictEqual(parsedModels.length, 8);
   assert.deepStrictEqual(parsedModels, [
     'gemini-3.8-flash-high',
@@ -2373,7 +2374,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   123456  No hyphen
   claude-sonnet-4-low
   `;
-  const parsedMessy = messyOutput.split('\n').map(parseAvailableModelLine).filter(Boolean);
+  const parsedMessy = parseModelLines(messyOutput);
   assert.deepStrictEqual(parsedMessy, ['ab-', 'claude-sonnet-4-low']);
 
   console.log('OK parseAvailableModelLine correctly extracts model IDs and filters edge cases.');
@@ -2895,7 +2896,7 @@ gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
 gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
 gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
-  const parsedModels = sampleModelsOutput.split('\n').map(parseAvailableModelLine).filter(Boolean);
+  const parsedModels = parseModelLines(sampleModelsOutput);
   assert.strictEqual(parsedModels.length, 8);
   assert.ok(parsedModels.includes('gemini-3.8-flash-low'));
   assert.ok(parsedModels.includes('gemini-3.7-flash-low'));
@@ -26950,7 +26951,7 @@ const TEST_SUITES = [
     testMissedSchedulePeriodChangeCatchUp,
   ]],
   ['Models and bridge validation', [
-    testParseAvailableModels,
+    testParseAvailableModelLine,
     testAgyLoginRequiresModelList,
     testBridgeAndBrainLogic,
     testExtractAndValidateActionEdgeCases,
