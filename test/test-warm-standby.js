@@ -202,7 +202,11 @@ test('late startup failure does not close a replacement or claimed session', asy
   let rejectStart;
   setSessionFactory((options) => ({
     ...options, proc: { exitCode: null }, dead: false,
-    start() { return new Promise((resolve, reject) => { rejectStart = reject; }); },
+    start() {
+      const { promise, reject } = Promise.withResolvers();
+      rejectStart = reject;
+      return promise;
+    },
     async close() { this.dead = true; },
   }));
   try {

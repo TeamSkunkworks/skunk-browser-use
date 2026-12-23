@@ -85,10 +85,14 @@ test('acceptance after timeout records the occurrence without a second execution
     onFinished: (item, outcome) => scheduler.finishScheduledOccurrence(item, outcome, now),
     submit: async (_prompt, options) => {
       submitCalls += 1;
-      await new Promise((resolve) => { start = resolve; });
+      const startGate = Promise.withResolvers();
+      start = startGate.resolve;
+      await startGate.promise;
       options.onAccepted();
       await options.onStarted();
-      await new Promise((resolve) => { finish = resolve; });
+      const finishGate = Promise.withResolvers();
+      finish = finishGate.resolve;
+      await finishGate.promise;
       options.onFinished({ outcome: 'done' });
     },
   });
@@ -148,19 +152,16 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
     }
     const due = await scheduler.checkDueSchedules(now);
     const submitted = [];
-    let releaseFirst;
-    let firstEntered;
-    const firstStarted = new Promise((resolve) => { firstEntered = resolve; });
+    const { promise: firstRelease, resolve: releaseFirst } = Promise.withResolvers();
+    const { promise: firstStarted, resolve: firstEntered } = Promise.withResolvers();
     const runner = createScheduledRunner({
       locks: null,
       validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
       submit: async (prompt, options) => {
         submitted.push(prompt);
         if (prompt === 'first') {
-          await new Promise((resolve) => {
-            releaseFirst = resolve;
-            firstEntered();
-          });
+          firstEntered();
+          await firstRelease;
         }
         options.onAccepted();
         options.onStarted();
@@ -212,12 +213,9 @@ for (const change of ['disable', 'delete', 'edit', 'none']) {
     const [occurrence] = await scheduler.checkDueSchedules(now);
 
     const prepTabId = 777;
-    let releasePrep;
-    let enteredPrep;
-    const prepEntered = new Promise((resolve) => { enteredPrep = resolve; });
-    const prepGate = new Promise((resolve) => { releasePrep = resolve; });
-    let resolveRunFinished;
-    const runFinished = new Promise((resolve) => { resolveRunFinished = resolve; });
+    const { promise: prepEntered, resolve: enteredPrep } = Promise.withResolvers();
+    const { promise: prepGate, resolve: releasePrep } = Promise.withResolvers();
+    const { promise: runFinished, resolve: resolveRunFinished } = Promise.withResolvers();
     let runLoopCalls = 0;
     let modelQueries = 0;
     const runner = createScheduledRunner({
@@ -346,8 +344,7 @@ test('validated scheduled occurrences retain their key through run completion', 
     schedule: { enabled: true, type: 'daily', time: '09:00' },
   }, savedAt);
   const [occurrence] = await scheduler.checkDueSchedules(now);
-  let resolveRunFinished;
-  const runFinished = new Promise((resolve) => { resolveRunFinished = resolve; });
+  const { promise: runFinished, resolve: resolveRunFinished } = Promise.withResolvers();
   const runner = createScheduledRunner({
     locks: null,
     validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
@@ -571,10 +568,10 @@ test('disconnect after timeout marks the occurrence uncertain instead of retryin
 });
 
 test('explicit refusal falls back, but acceptance stays reserved until recording finishes', async () => {
-  let recorded;
+  const { promise: acceptedPromise, resolve: recorded } = Promise.withResolvers();
   let accepts = 0;
   const dispatcher = createScheduledDispatcher({
-    onAccepted: () => new Promise((resolve) => { recorded = resolve; }),
+    onAccepted: () => acceptedPromise,
   });
   dispatcher.addPanel(panel((_message, reply) => reply({ accepted: false })));
   dispatcher.addPanel(panel((_message, reply) => { accepts += 1; reply({ accepted: true }); }));
@@ -981,7 +978,9 @@ test('reconnected panel refusal is not overwritten by recovery before storage wr
           if (delayNextRefusalWrite && Array.isArray(values?.scheduledRunRecords)
             && values.scheduledRunRecords.some((record) => record.status === 'refused')) {
             delayNextRefusalWrite = false;
-            await new Promise((resolve) => { releaseRefusalWrite = resolve; });
+            const { promise, resolve } = Promise.withResolvers();
+            releaseRefusalWrite = resolve;
+            await promise;
           }
           for (const [key, value] of Object.entries(values)) {
             local.set(key, structuredClone(value));
@@ -1139,7 +1138,9 @@ test('refusal before worker reconnect is resent on reconnect and settled only af
           if (delayNextRefusalWrite && Array.isArray(values?.scheduledRunRecords)
             && values.scheduledRunRecords.some((record) => record.status === 'refused')) {
             delayNextRefusalWrite = false;
-            await new Promise((resolve) => { releaseRefusalWrite = resolve; });
+            const { promise, resolve } = Promise.withResolvers();
+            releaseRefusalWrite = resolve;
+            await promise;
           }
           for (const [key, value] of Object.entries(values)) {
             local.set(key, structuredClone(value));
@@ -2287,10 +2288,8 @@ test('background watch check does not notify or overwrite baseline and timestamp
   const sessionData = new Map();
   const notifications = [];
   let onMessage = null;
-  let releaseRead;
-  let readStarted;
-  const readStartedPromise = new Promise((resolve) => { readStarted = resolve; });
-  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  const { promise: readStartedPromise, resolve: readStarted } = Promise.withResolvers();
+  const { promise: readGate, resolve: releaseRead } = Promise.withResolvers();
   const makeStorage = (map) => ({
     get: async (keys) => {
       const out = {};

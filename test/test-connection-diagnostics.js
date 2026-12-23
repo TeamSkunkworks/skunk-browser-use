@@ -147,8 +147,7 @@ test('port and token changes discard old status and diagnostics wait for the new
   client.setToken('new-token');
   assert.equal(client.isConnected, false);
 
-  let notifyStatusRequested;
-  const statusRequested = new Promise((resolve) => { notifyStatusRequested = resolve; });
+  const { promise: statusRequested, resolve: notifyStatusRequested } = Promise.withResolvers();
   const diagnostics = run({
     bridgeClient: client,
     checkStatus: (options) => {
@@ -285,8 +284,7 @@ test('formats the same diagnostics in the selected language without checking CLI
 test('re-translates status errorKey and detailsKey immediately when locale changes after or during checkStatus', async (context) => {
   context.after(() => setLocale('ko'));
   setLocale('ko');
-  let resolveStatus;
-  const pendingStatus = new Promise((resolve) => { resolveStatus = resolve; });
+  const { promise: pendingStatus, resolve: resolveStatus } = Promise.withResolvers();
   const checkStatus = context.mock.fn(() => pendingStatus);
   const diagnosticsPromise = collectDiagnostics({ checkStatus });
 

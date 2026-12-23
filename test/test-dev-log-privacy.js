@@ -1226,8 +1226,7 @@ test('a stalled raw writer is still pending when devLog returns and flushes in o
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-queue-order-'));
   const rawPath = path.join(dir, 'raw.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
-  let release = () => {};
-  const gate = new Promise((resolve) => { release = resolve; });
+  const { promise: gate, resolve: release } = Promise.withResolvers();
   let entered = 0;
   resetDevLog();
   setDevLogWindowsRawWriterForTests(async (file, serialized) => {
@@ -1259,8 +1258,7 @@ test('a stalled raw writer drops queued lines past 32 and warns', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-queue-cap-'));
   const rawPath = path.join(dir, 'raw.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
-  let release = () => {};
-  const gate = new Promise((resolve) => { release = resolve; });
+  const { promise: gate, resolve: release } = Promise.withResolvers();
   const warnings = [];
   const original = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));
@@ -1613,8 +1611,7 @@ test('preamble body is written again when its queued raw write is dropped', asyn
   const rawPath = path.join(dir, 'raw.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
   const markerText = 'DROPPED_PREAMBLE_BODY';
-  let release = () => {};
-  const gate = new Promise((resolve) => { release = resolve; });
+  const { promise: gate, resolve: release } = Promise.withResolvers();
   const warnings = [];
   const original = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));
@@ -2401,8 +2398,7 @@ test('server error and run.end events keep resolved modelSettings when first ste
   resetDevLog();
   t.mock.method(console, 'log', () => {});
   const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
-  let markAbortReady = null;
-  const abortReady = new Promise((resolve) => { markAbortReady = resolve; });
+  const { promise: abortReady, resolve: markAbortReady } = Promise.withResolvers();
   setSessionFactory(({ backend, runId }) => ({
     backend,
     runId,

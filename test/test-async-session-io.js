@@ -375,10 +375,8 @@ test('POSIX raw dev log writes still flush synchronously before devLog returns',
 test('AgentSession.prepareDirectory cleans up newly created temp dir if close() completes during mkdtemp', async () => {
   const originalMkdtemp = fs.promises.mkdtemp;
   let createdDir = '';
-  let releaseMkdtemp;
-  let mkdtempStarted;
-  const startedPromise = new Promise((resolve) => { mkdtempStarted = resolve; });
-  const gate = new Promise((resolve) => { releaseMkdtemp = resolve; });
+  const { promise: startedPromise, resolve: mkdtempStarted } = Promise.withResolvers();
+  const { promise: gate, resolve: releaseMkdtemp } = Promise.withResolvers();
 
   fs.promises.mkdtemp = async (...args) => {
     const dir = await originalMkdtemp(...args);
@@ -448,10 +446,8 @@ test('AgySession.start aborts and cleans up without spawning if close() runs dur
 test('CliSession.start aborts and closes newly created transport if close() runs during createTransport', async () => {
   let transportClosed = false;
   let createdDir = '';
-  let releaseTransport;
-  let transportStarted;
-  const startedPromise = new Promise((resolve) => { transportStarted = resolve; });
-  const gate = new Promise((resolve) => { releaseTransport = resolve; });
+  const { promise: startedPromise, resolve: transportStarted } = Promise.withResolvers();
+  const { promise: gate, resolve: releaseTransport } = Promise.withResolvers();
 
   const adapter = {
     supportsImages: true,
@@ -537,10 +533,8 @@ test('AgySession and CliSession generation tokens keep stale start() from interf
     agyPath: process.execPath,
   });
   agy.args = () => ['-e', 'setInterval(() => {}, 1000)'];
-  let releaseFirstSpawnEnv;
-  let firstSpawnEnvEntered;
-  const firstEntered = new Promise((resolve) => { firstSpawnEnvEntered = resolve; });
-  const firstGate = new Promise((resolve) => { releaseFirstSpawnEnv = resolve; });
+  const { promise: firstEntered, resolve: firstSpawnEnvEntered } = Promise.withResolvers();
+  const { promise: firstGate, resolve: releaseFirstSpawnEnv } = Promise.withResolvers();
   const originalSpawnEnv = agy.spawnEnv.bind(agy);
   let spawnEnvCalls = 0;
   let firstDir = '';
@@ -579,10 +573,8 @@ test('AgySession and CliSession generation tokens keep stale start() from interf
   let firstTransportClosed = false;
   let secondTransportClosed = false;
   let firstCliDir = '';
-  let releaseFirstTransport;
-  let firstTransportEntered;
-  const cliFirstEntered = new Promise((resolve) => { firstTransportEntered = resolve; });
-  const cliFirstGate = new Promise((resolve) => { releaseFirstTransport = resolve; });
+  const { promise: cliFirstEntered, resolve: firstTransportEntered } = Promise.withResolvers();
+  const { promise: cliFirstGate, resolve: releaseFirstTransport } = Promise.withResolvers();
   const adapter = {
     supportsImages: true,
     async createTransport({ cwd }) {
@@ -680,10 +672,8 @@ test('codexBackend.createTransport snapshots process.env before awaiting resolve
 });
 
 test('CliSession.start rejects while close() is in flight without clobbering state, and withNoSyncFs guards all fs.*Sync methods', async () => {
-  let closeStarted;
-  let releaseClose;
-  const closeEntered = new Promise((resolve) => { closeStarted = resolve; });
-  const closeGate = new Promise((resolve) => { releaseClose = resolve; });
+  const { promise: closeEntered, resolve: closeStarted } = Promise.withResolvers();
+  const { promise: closeGate, resolve: releaseClose } = Promise.withResolvers();
   let createCalls = 0;
   let firstClosed = false;
   const adapter = {

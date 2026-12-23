@@ -370,8 +370,7 @@ test('list_dir abort does not start stats beyond the in-flight window', async ()
   const original = fs.promises.stat;
   let linkStats = 0;
   let afterAbort = 0;
-  let releaseHold = () => {};
-  const hold = new Promise((resolve) => { releaseHold = resolve; });
+  const { promise: hold, resolve: release } = Promise.withResolvers();
   fs.promises.stat = async (file, options) => {
     if (links.has(pathKey(file))) {
       if (controller.signal.aborted) afterAbort += 1;
@@ -382,10 +381,6 @@ test('list_dir abort does not start stats beyond the in-flight window', async ()
     return original(file, options);
   };
   const pending = runLocalAction({ action: 'list_dir', path: dir }, { scope: 'full', signal: controller.signal });
-  const release = () => {
-    releaseHold();
-    releaseHold = () => {};
-  };
   try {
     const started = Date.now();
     while (!controller.signal.aborted || linkStats < 3) {

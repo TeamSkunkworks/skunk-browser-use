@@ -193,12 +193,7 @@ export class BridgeClient {
     if (this.ws) this.resetSocket();
 
     let settled = false;
-    let resolveConnect;
-    let rejectConnect;
-    const promise = new Promise((resolve, reject) => {
-      resolveConnect = resolve;
-      rejectConnect = reject;
-    });
+    const { promise, resolve: resolveConnect, reject: rejectConnect } = Promise.withResolvers();
     this.connectPromise = promise;
     let connectTimeout = null;
     const finish = (ok, value) => {

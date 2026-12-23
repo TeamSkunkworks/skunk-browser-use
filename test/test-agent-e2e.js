@@ -1516,11 +1516,8 @@ test('agent loop waits for execution-start confirmation before contacting the mo
   setupMockChrome([{ id: 7900, url: 'https://example.com/', title: 'Example' }]);
   const cdp = new MockCdpController();
   const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
-  let releaseStartMarker;
   let startMarkerSaved = false;
-  const startMarker = new Promise((resolve) => {
-    releaseStartMarker = resolve;
-  });
+  const { promise: startMarker, resolve: releaseStartMarker } = Promise.withResolvers();
   const loop = new AgentLoop({ cdpController: cdp });
 
   const runPromise = loop.start({
@@ -1546,14 +1543,8 @@ test('agent loop reports a run cancelled while saving its start marker as not st
   setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);
   const cdp = new MockCdpController();
   const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
-  let releaseStartMarker;
-  let markStartReached;
-  const startMarker = new Promise((resolve) => {
-    releaseStartMarker = resolve;
-  });
-  const reachedStartMarker = new Promise((resolve) => {
-    markStartReached = resolve;
-  });
+  const { promise: startMarker, resolve: releaseStartMarker } = Promise.withResolvers();
+  const { promise: reachedStartMarker, resolve: markStartReached } = Promise.withResolvers();
   const loop = new AgentLoop({ cdpController: cdp });
 
   const runPromise = loop.start({
@@ -2213,8 +2204,7 @@ test('Scenarios 23-24: screenshot capture overlaps model query and skips when vi
   const cdp23 = new MockCdpController();
   let queryStarted = false;
   let shotStarted = false;
-  let releaseShot;
-  const shotGate = new Promise((resolve) => { releaseShot = resolve; });
+  const { promise: shotGate, resolve: releaseShot } = Promise.withResolvers();
   cdp23.capturePanelShot = async () => {
     shotStarted = true;
     await shotGate;
@@ -2263,7 +2253,9 @@ test('Scenarios 23-24: screenshot capture overlaps model query and skips when vi
     panelShotWaitMs: 50,
     cdpController: {
       async capturePanelShot() {
-        return new Promise((resolve) => { releaseDelayedShot = resolve; });
+        const { promise, resolve } = Promise.withResolvers();
+        releaseDelayedShot = resolve;
+        return promise;
       },
     },
     onObservation: (view) => delayedObservations.push(view),
@@ -2290,7 +2282,9 @@ test('Scenarios 23-24: screenshot capture overlaps model query and skips when vi
   let releaseHungCapture;
   hungCdp.capturePanelShot = () => {
     hungCaptures += 1;
-    return new Promise((resolve) => { releaseHungCapture = resolve; });
+    const { promise, resolve } = Promise.withResolvers();
+    releaseHungCapture = resolve;
+    return promise;
   };
   const hungLogs = [];
   const hungLoop = new AgentLoop({
@@ -5289,10 +5283,8 @@ for (const [name, firstAction, priorRefs, allowBeforePause] of [
     const cdp = new MockCdpController();
     const bridge = new MockBridgeClient([firstAction, { action: 'click', ref: 5 }, { action: 'done', message: '완료' }]);
     const statuses = [];
-    let confirm;
-    const firstPrompt = new Promise((resolve) => { confirm = resolve; });
-    let enterPaused;
-    const paused = new Promise((resolve) => { enterPaused = resolve; });
+    const { promise: firstPrompt, resolve: confirm } = Promise.withResolvers();
+    const { promise: paused, resolve: enterPaused } = Promise.withResolvers();
     let prompts = 0;
     const loop = new AgentLoop({
       cdpController: cdp,
@@ -5344,7 +5336,9 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
       cdp45.executedActions.push({ type: 'click', ...params });
       if (clickCount45 === 1) {
         resolve();
-        await new Promise((done) => { releaseClick45 = done; });
+        const { promise, resolve: done } = Promise.withResolvers();
+        releaseClick45 = done;
+        await promise;
       }
       return { ok: true };
     };
@@ -5471,7 +5465,9 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
     queries: [],
     async queryAction(params) {
       this.queries.push(params);
-      return new Promise((resolve) => { inFlightResolve47 = resolve; });
+      const { promise, resolve } = Promise.withResolvers();
+      inFlightResolve47 = resolve;
+      return promise;
     },
     stop() {},
   };
@@ -5522,8 +5518,7 @@ test('pause during a late panel shot after a successful response discards click 
     const cdp = new MockCdpController();
     const logs = [];
     const pauseStates = [];
-    let enterPaused;
-    const paused = new Promise((resolve) => { enterPaused = resolve; });
+    const { promise: paused, resolve: enterPaused } = Promise.withResolvers();
     const loop = new AgentLoop({
       cdpController: cdp,
       onStepLog: (entry) => logs.push(entry),
@@ -5659,8 +5654,7 @@ test('pause during post-completion cleanup pauses before finalizing done (#1682)
   const cleanupCdp = new MockCdpController();
   const cleanupLogs = [];
   const cleanupPauseStates = [];
-  let cleanupPausedResolve;
-  const cleanupPaused = new Promise((resolve) => { cleanupPausedResolve = resolve; });
+  const { promise: cleanupPaused, resolve: cleanupPausedResolve } = Promise.withResolvers();
   let cleanupQueries = 0;
   let releaseCalls = 0;
   const cleanupLoop = new AgentLoop({
@@ -5712,8 +5706,7 @@ test('pause during pre-completion structured retry gate pauses before finalizing
   const schemaCdp = new MockCdpController();
   const schemaLogs = [];
   const schemaPauseStates = [];
-  let schemaPausedResolve;
-  const schemaPaused = new Promise((resolve) => { schemaPausedResolve = resolve; });
+  const { promise: schemaPaused, resolve: schemaPausedResolve } = Promise.withResolvers();
   let schemaQueries = 0;
   const schemaLoop = new AgentLoop({
     cdpController: schemaCdp,

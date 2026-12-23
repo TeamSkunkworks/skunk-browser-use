@@ -764,8 +764,7 @@ export class AgentLoop {
     this.assertRunTimeRemaining(signal);
     const remaining = this.runTimeRemaining();
     if (!signal && !Number.isFinite(remaining)) return start();
-    let rejectInterrupted;
-    const interrupted = new Promise((_, reject) => { rejectInterrupted = reject; });
+    const { promise: interrupted, reject: rejectInterrupted } = Promise.withResolvers();
     const onAbort = () => rejectInterrupted(new RunStoppedError());
     signal?.addEventListener('abort', onAbort, { once: true });
     let timer;

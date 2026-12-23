@@ -333,10 +333,8 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     child.stderr.setEncoding('utf8').on('data', (text) => {
       stderrTail = (stderrTail + text).slice(-STDERR_LIMIT);
     });
-    let resolveExited;
-    exited = new Promise((resolve) => {
-      resolveExited = resolve;
-    });
+    const { promise: exitedPromise, resolve: resolveExited } = Promise.withResolvers();
+    exited = exitedPromise;
     child.on('error', (error) => {
       end(error);
       if (!child.pid) resolveExited();

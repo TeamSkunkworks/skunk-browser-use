@@ -30,8 +30,7 @@ function waitForAbort(signal) {
 }
 
 async function pauseDuring(request, modelTurns = 0) {
-  let markStarted;
-  const running = new Promise((resolve) => { markStarted = resolve; });
+  const { promise: running, resolve: markStarted } = Promise.withResolvers();
   const session = cliSession(async (prompt, opts) => {
     const result = request(prompt, opts);
     markStarted();

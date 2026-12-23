@@ -168,7 +168,7 @@ test('a watch read that ignores the abort signal still times out and its late re
   const onUnhandledRejection = (error) => {
     unhandled.push(error);
   };
-  let rejectRead;
+  const { promise: readPromise, reject: rejectRead } = Promise.withResolvers();
   let receivedSignal = null;
   process.on('unhandledRejection', onUnhandledRejection);
   try {
@@ -180,9 +180,7 @@ test('a watch read that ignores the abort signal still times out and its late re
         pollMs: 5,
         readText: (_tabId, _selector, { signal } = {}) => {
           receivedSignal = signal;
-          return new Promise((_, reject) => {
-            rejectRead = reject;
-          });
+          return readPromise;
         },
       }),
       { watchReason: 'timeout' },

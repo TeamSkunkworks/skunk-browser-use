@@ -428,18 +428,19 @@ for (const phase of ['attach', 'detach']) {
       const { ctl, calls } = harness(t, reply);
       ctl.session = null;
       const abort = new AbortController();
-      let release;
-      let entered;
-      const started = new Promise((resolve) => { entered = resolve; });
+      const { promise: releasePromise, resolve: release } = Promise.withResolvers();
+      const { promise: started, resolve: entered } = Promise.withResolvers();
       let detached = 0;
-      chrome.debugger.attach = () => phase === 'attach'
-        ? new Promise((resolve) => { release = resolve; entered(); })
-        : Promise.resolve();
+      chrome.debugger.attach = () => {
+        if (phase !== 'attach') return Promise.resolve();
+        entered();
+        return releasePromise;
+      };
       chrome.debugger.detach = () => {
         detached++;
-        return phase === 'detach'
-          ? new Promise((resolve) => { release = resolve; entered(); })
-          : Promise.resolve();
+        if (phase !== 'detach') return Promise.resolve();
+        entered();
+        return releasePromise;
       };
       ctl.scopeFor = async () => ({});
       ctl.evaluateScoped = async () => ({ matched: true });

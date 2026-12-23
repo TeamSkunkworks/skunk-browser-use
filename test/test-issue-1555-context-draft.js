@@ -4,12 +4,6 @@ import { createRunController } from '../extension/ui/run-controller.js';
 import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
 import { createSlashBatchController } from '../extension/ui/slash-batch-controller.js';
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 function loadDraft() {
   const storageWrites = [];
   const submits = [];
@@ -142,7 +136,7 @@ function loadDraft() {
 test('context fill clears images and hosts and ignores a late prepared image', async (t) => {
   const { state, dom, runController, slashController, storageWrites, submits, revokedUrls, refreshCount, cleanup } = loadDraft();
   t.after(cleanup);
-  const image = deferred();
+  const image = Promise.withResolvers();
   const pending = slashController.addPendingImages([new File([new Uint8Array([1])], 'a.png', { type: 'image/png' })]);
   void image;
   await Promise.resolve();

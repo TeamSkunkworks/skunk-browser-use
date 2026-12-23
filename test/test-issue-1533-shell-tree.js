@@ -84,13 +84,12 @@ function installWindowsSpawn(t) {
     killCode = 0;
     killDone = Promise.resolve();
     markKill = () => {};
-    spawned = new Promise((resolve) => { markSpawned = resolve; });
+    ({ promise: spawned, resolve: markSpawned } = Promise.withResolvers());
   }
   function armKill() {
-    let mark;
-    let release;
-    const started = new Promise((resolve) => { mark = resolve; });
-    killDone = new Promise((resolve) => { release = resolve; });
+    const { promise: started, resolve: mark } = Promise.withResolvers();
+    const { promise: killPromise, resolve: release } = Promise.withResolvers();
+    killDone = killPromise;
     markKill = mark;
     return {
       started,
@@ -669,8 +668,7 @@ for (const survivingMember of [false, true]) {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
     Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
     const shell = fakeProc(PARENT_PID);
-    let markSpawned;
-    const spawned = new Promise((resolve) => { markSpawned = resolve; });
+    const { promise: spawned, resolve: markSpawned } = Promise.withResolvers();
     t.mock.method(childProcess, 'spawn', () => {
       markSpawned();
       return shell;
@@ -725,8 +723,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
     return originalKill.call(process, pid, signal);
   };
   t.after(() => { process.kill = originalKill; });
-  let markSpawned;
-  const spawned = new Promise((resolve) => { markSpawned = resolve; });
+  const { promise: spawned, resolve: markSpawned } = Promise.withResolvers();
   const spawn = t.mock.method(childProcess, 'spawn', () => {
     const shell = fakeProc(PARENT_PID);
     shell.exitCode = 0;

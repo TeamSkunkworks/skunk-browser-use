@@ -11331,8 +11331,7 @@ async function testSubmitReentryIsRejected() {
   console.log('\n[TEST] A second submit cannot start another loop...');
   const gate = createSubmitGate();
   let started = 0;
-  let release;
-  const pending = new Promise((resolve) => { release = resolve; });
+  const { promise: pending, resolve: release } = Promise.withResolvers();
   async function submit(refuseAfterWait) {
     if (!gate.tryEnter()) return 'busy';
     try {
@@ -11999,14 +11998,14 @@ async function testOverlappingMessagesAreSerialized() {
   const send = (msg) => ws.send(JSON.stringify(msg));
 
   const events = [];
-  let releaseFirst;
+  const { promise: firstGate, resolve: releaseFirst } = Promise.withResolvers();
   const fakeSession = {
     runId: 'run-serial',
     async start() {},
     async ask(msg, signal) {
       events.push(`start:${msg.id}`);
       if (msg.id === 'a1') {
-        await new Promise((resolve) => { releaseFirst = resolve; });
+        await firstGate;
       } else if (msg.id === 'a3') {
         await new Promise((resolve, reject) => {
           signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
@@ -12690,7 +12689,9 @@ async function testSameTabReentryDoesNotDropPopupAttach() {
     debugger: {
       attach: (target) => {
         if (target.tabId === 12 || target.tabId === 13) {
-          return new Promise((resolve) => { releasePopupAttach = resolve; });
+          const { promise, resolve } = Promise.withResolvers();
+          releasePopupAttach = resolve;
+          return promise;
         }
         return Promise.resolve();
       },
@@ -13513,10 +13514,8 @@ async function testDoneReplyDoesNotWaitForSessionClose() {
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
 
-  let releaseClose;
-  const closeGate = new Promise((resolve) => { releaseClose = resolve; });
-  let finishClose;
-  const closeFinished = new Promise((resolve) => { finishClose = resolve; });
+  const { promise: closeGate, resolve: releaseClose } = Promise.withResolvers();
+  const { promise: closeFinished, resolve: finishClose } = Promise.withResolvers();
   rememberSession(serverWs, {
     runId: 'run-done-reply',
     turns: 0,
@@ -16598,8 +16597,7 @@ async function testScheduledRunStartsBeforeMark() {
 
     let startedCalled = false;
     let completedCalled = false;
-    let releaseRun;
-    const runGate = new Promise((resolve) => { releaseRun = resolve; });
+    const { promise: runGate, resolve: releaseRun } = Promise.withResolvers();
 
     const runner = createScheduledRunner({
       submit: async (prompt, opts) => {
@@ -16965,8 +16963,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   };
 
   let runCount = 0;
-  let release;
-  const barrier = new Promise((resolve) => { release = resolve; });
+  const { promise: barrier, resolve: release } = Promise.withResolvers();
 
   const runner1 = createScheduledRunner({
     locks: mockLocks,
@@ -20641,14 +20638,12 @@ async function testStatusVerifierStaleFailureCannotOverwriteSuccess() {
   console.log('\n[TEST] Stale status failure cannot overwrite newer success...');
   const stateLog = [];
   let checkCallCount = 0;
-  let delayedReject;
+  const { promise: delayedCheck, reject: delayedReject } = Promise.withResolvers();
   const mockClient = {
     checkStatus() {
       checkCallCount++;
       if (checkCallCount === 1) {
-        return new Promise((_, reject) => {
-          delayedReject = reject;
-        });
+        return delayedCheck;
       }
       return Promise.resolve({ installed: true, loggedIn: true, availableModels: ['gemini-3.8-flash-low'] });
     },
@@ -27026,8 +27021,7 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     let pauseCalls = 0;
     const statuses = [];
     let loopPause;
-    let pausedEnteredResolve;
-    const pausedEntered = new Promise((resolve) => { pausedEnteredResolve = resolve; });
+    const { promise: pausedEntered, resolve: pausedEnteredResolve } = Promise.withResolvers();
     loopPause = new AgentLoop({
       cdpController: fakeCdp,
       onStepLog: () => {},

@@ -616,8 +616,7 @@ test('MCP rejects invalid IDs and non-object params before dispatch, and checks 
 
 test('stdio MCP sends no response or progress for a request the client cancelled', async () => {
   const writes = [];
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
+  const { promise: gate, resolve: release } = Promise.withResolvers();
   const frame = (message) => Buffer.from(`${JSON.stringify(message)}\n`);
   await runMcpStdio({
     input: (async function* () {
@@ -648,8 +647,7 @@ test('stdio MCP sends no response for a cancelled request when the post step thr
     stderr.push(String(chunk));
     return true;
   };
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
+  const { promise: gate, resolve: release } = Promise.withResolvers();
   const frame = (message) => Buffer.from(`${JSON.stringify(message)}\n`);
   try {
     await runMcpStdio({
@@ -2534,8 +2532,7 @@ test('stdio returns invalid request errors for malformed envelopes and non-objec
 
 test('stdio proxy does not block later calls or answer notifications', async () => {
   const writes = [];
-  let releaseSlow;
-  const gate = new Promise((resolve) => { releaseSlow = resolve; });
+  const { promise: gate, resolve: releaseSlow } = Promise.withResolvers();
   const posted = [];
   const done = runMcpStdio({
     input: (async function* () {
@@ -3103,8 +3100,7 @@ test('HTTP run status and cancellation follow the owning panel across focus chan
   const panel = await openPanel(bridge.port, bridge.token);
   const other = await openPanel(bridge.port, bridge.token, { tabId: 2, active: false });
   const events = [];
-  let receiveProgress;
-  const progressed = new Promise((resolve) => { receiveProgress = resolve; });
+  const { promise: progressed, resolve: receiveProgress } = Promise.withResolvers();
   let runRequest;
   let stopped = false;
   panel.on('message', (data) => {
