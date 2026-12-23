@@ -3,19 +3,47 @@ import { hasAriaModal, nativeModalNode, openDialogNode } from '../snapshot/dom-t
 import { parentNodeOf } from '../snapshot/snapshot-masking.js';
 import { findRefSource, sanitizeRef } from './shared.js';
 
-const horizontalScrollSource = `
+function sanitizeDelta(delta) {
+  const value = Number(delta);
+  return Number.isFinite(value) ? Math.trunc(value) : 0;
+}
+
+function scrollHelpersSource(viewport) {
+  return `
     const canMoveHorizontally = (left, extent, direction) => direction === 'rtl'
       ? (dx < 0 ? left > 1 - extent : dx > 0 && left < 0)
       : (dx > 0 ? left < extent - 1 : dx < 0 && left > 0);
-`;
+    const isScrollableAxis = (node, style, axis) => {
+      const overflow = axis === 'y' ? style.overflowY : style.overflowX;
+      if (overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') return false;
+      return axis === 'y'
+        ? node.scrollHeight > node.clientHeight + 4
+        : node.scrollWidth > node.clientWidth + 4;
+    };
+    const canMoveAxis = (node, style, axis, delta) => {
+      if (!delta || !isScrollableAxis(node, style, axis)) return false;
+      if (axis === 'y') {
+        return delta > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0;
+      }
+      return canMoveHorizontally(node.scrollLeft, node.scrollWidth - node.clientWidth, style.direction);
+    };
+    const scroll = (target, kind) => {
+      const position = () => kind === 'window' ? [${viewport}.scrollX, ${viewport}.scrollY] : [target.scrollLeft, target.scrollTop];
+      const [beforeX, beforeY] = position();
+      target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
+      const [afterX, afterY] = position();
+      return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
+    };
+  `;
+}
 
 export function buildSmartScrollScript(deltaX, deltaY) {
-  const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
-  const y = Number.isFinite(Number(deltaY)) ? Math.trunc(Number(deltaY)) : 0;
+  const x = sanitizeDelta(deltaX);
+  const y = sanitizeDelta(deltaY);
   return `(() => {
     const dx = ${x};
     const dy = ${y};
-    ${horizontalScrollSource}
+    ${scrollHelpersSource('window')}
     ${pageModalHelpersSource()}
     const modals = activeModalsIn(document);
     const modalOpen = modals.length > 0;
@@ -24,20 +52,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
     const start = deepElementFromPoint(document, px, py);
     const movable = (el) => {
       const style = window.getComputedStyle(el);
-      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') &&
-        el.scrollHeight > el.clientHeight + 4 &&
-        (dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : dy < 0 && el.scrollTop > 0);
-      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') &&
-        el.scrollWidth > el.clientWidth + 4 &&
-        canMoveHorizontally(el.scrollLeft, el.scrollWidth - el.clientWidth, style.direction);
-      return canY || canX;
-    };
-    const scroll = (target, kind) => {
-      const position = () => kind === 'window' ? [window.scrollX, window.scrollY] : [target.scrollLeft, target.scrollTop];
-      const [beforeX, beforeY] = position();
-      target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-      const [afterX, afterY] = position();
-      return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
+      return canMoveAxis(el, style, 'y', dy) || canMoveAxis(el, style, 'x', dx);
     };
     let node = start;
     while (node && node !== document.body && node !== document.documentElement
@@ -74,40 +89,18 @@ export function buildSmartScrollScript(deltaX, deltaY) {
 
 export function buildScrollRefScript(ref, deltaX, deltaY) {
   const cleanRef = sanitizeRef(ref);
-  const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
-  const y = Number.isFinite(Number(deltaY)) ? Math.trunc(Number(deltaY)) : 0;
+  const x = sanitizeDelta(deltaX);
+  const y = sanitizeDelta(deltaY);
   return `(() => {
     ${findRefSource(cleanRef)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const dx = ${x};
     const dy = ${y};
-    ${horizontalScrollSource}
     const doc = el.ownerDocument;
     const view = doc.defaultView;
     const page = doc.scrollingElement;
-    const scroll = (target, kind) => {
-      const beforeX = kind === 'window' ? view.scrollX : target.scrollLeft;
-      const beforeY = kind === 'window' ? view.scrollY : target.scrollTop;
-      target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-      const afterX = kind === 'window' ? view.scrollX : target.scrollLeft;
-      const afterY = kind === 'window' ? view.scrollY : target.scrollTop;
-      return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
-    };
-    const isScrollableAxis = (node, style, axis) => {
-      const overflow = axis === 'y' ? style.overflowY : style.overflowX;
-      if (overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') return false;
-      return axis === 'y'
-        ? node.scrollHeight > node.clientHeight + 4
-        : node.scrollWidth > node.clientWidth + 4;
-    };
-    const canMoveAxis = (node, style, axis, delta) => {
-      if (!delta || !isScrollableAxis(node, style, axis)) return false;
-      if (axis === 'y') {
-        return delta > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0;
-      }
-      return canMoveHorizontally(node.scrollLeft, node.scrollWidth - node.clientWidth, style.direction);
-    };
+    ${scrollHelpersSource('view')}
     ${hasAriaModal}
     ${nativeModalNode}
     ${openDialogNode}
