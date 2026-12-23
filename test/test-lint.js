@@ -4,10 +4,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSyn
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(import.meta.dirname, '..');
 
 test('npm run lint checks unimported files and the config using their runtime environments', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'lint-regression-'));
@@ -148,6 +147,17 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['test/nested/module.js', "import 'fs';", 'no-restricted-imports'],
     ['test/nested/module.js', "await import('path');", 'no-restricted-syntax'],
     ['test/nested/module.js', "import 'node:fs';"],
+    ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
+    ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('../secret.token', import.meta.url));", 'no-restricted-syntax'],
+    ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('.', import.meta.url).href);", 'no-restricted-syntax'],
+    ['bridge/module.js', "import url from 'node:url'; url.fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
+    ['scripts/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
+    ['test/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
+    ['test/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('../scripts/run-tests.js', import.meta.url));", 'no-restricted-syntax'],
+    ['extension/build-identity.js', "await import('node:url');", 'no-restricted-syntax'],
+    ['bridge/core/main-module.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
+    ['scripts/merge-pr.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
+    ['test/module.js', "export const u = new URL('./fixture.js', import.meta.url);"],
   ];
 
   for (const [filePath, source, rule] of cases) {

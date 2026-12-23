@@ -6,14 +6,13 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { USER_IMAGE_MAX_BYTES } from '../extension/settings/user-images.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
 import { GOAL_CHAR_LIMIT } from '../extension/history/run-history.js';
 import { GIF_MAX_FRAMES } from '../extension/agent/media/gif-frames.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __dirname = import.meta.dirname;
 const EXTENSION_DIR = path.resolve(__dirname, '..', 'extension');
 const TAB_ID = 1;
 const BRIDGE_TOKEN = 'ui-test-token';

@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { isUploadPathAllowed } from '../extension/agent/cdp/cdp-upload-utils.js';
 import { upload } from '../extension/agent/cdp/cdp-upload.js';
 import { parseSettingsFile, SETTINGS_FILE_FORMAT, SETTINGS_FILE_VERSION } from '../extension/settings/settings-transfer.js';
 import { renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
 import { setLocale, t } from '../extension/shared/i18n.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 
 function makeElement(tag) {
   return {

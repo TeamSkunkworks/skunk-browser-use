@@ -882,7 +882,7 @@ function normalizeSource(text) {
 }
 
 function runningScriptSource() {
-  return fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  return fs.readFileSync(import.meta.filename, 'utf8');
 }
 
 function isMissingFile(error) {

@@ -1,10 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID } from '../extension/build-constants.js';
 
-const BRIDGE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const BRIDGE_DIR = import.meta.dirname;
 const EXTENSION_DIR = path.resolve(BRIDGE_DIR, '../extension');
 const MISSING = Buffer.from('missing');
 const SOURCE_REVISION_TTL_MS = 1_000;

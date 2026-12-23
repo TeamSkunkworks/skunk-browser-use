@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { armMutation } from '../scripts/evaluation-mutation.js';
 import { collectComparison, createDriver, pairedRuns, readComparisonQueries } from '../scripts/compare-evaluation.js';
@@ -29,7 +28,7 @@ import {
   viewTablePage,
 } from '../scripts/evaluate-tasks.js';
 
-const SCRIPT = fileURLToPath(new URL('../scripts/evaluate-tasks.js', import.meta.url));
+const SCRIPT = path.resolve(import.meta.dirname, '..', 'scripts', 'evaluate-tasks.js');
 const EXPECTED_FILTER_IDS = ['sku-001', 'sku-002', 'sku-005'];
 const EXPECTED_TABLE_TSV = [
   'id\titem\tqty',

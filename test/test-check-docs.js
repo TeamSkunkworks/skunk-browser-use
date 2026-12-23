@@ -4,10 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkRepo, fenceProblems, linkProblems } from '../scripts/check-docs.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 
 function links(text, exists) {
   return linkProblems(text, path.join(ROOT, 'README.md'), ROOT, exists);

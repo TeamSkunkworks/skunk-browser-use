@@ -3,9 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
-const DEFAULT_TOKEN_FILE = fileURLToPath(new URL('../secret.token', import.meta.url));
+const DEFAULT_TOKEN_FILE = path.resolve(import.meta.dirname, '..', 'secret.token');
 
 function isAbsoluteTokenPath(targetPath) {
   if (process.platform === 'win32') {

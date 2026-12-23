@@ -2,10 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const SYSTEM_TMPDIR = os.tmpdir();
-const WORKTREE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WORKTREE_ROOT = path.resolve(import.meta.dirname, '..');
 const WORKTREE_LOCK_KEY = createHash('sha256')
   .update(process.platform === 'win32' ? WORKTREE_ROOT.toLowerCase() : WORKTREE_ROOT)
   .digest('hex')

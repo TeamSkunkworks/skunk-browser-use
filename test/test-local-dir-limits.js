@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { runLocalAction } from '../bridge/local/local-actions.js';
 
@@ -31,7 +30,7 @@ test('local actions protect the configured token and lock without hiding ordinar
     await assert.rejects(runLocalAction({ action: 'read_file', path: file }, { scope: 'full' }), /protected bridge file/);
     await assert.rejects(runLocalAction({ action: 'write_file', path: file, content: 'changed' }, { scope: 'full' }), /protected bridge file/);
   }
-  const defaultToken = fileURLToPath(new URL('../bridge/secret.token', import.meta.url));
+  const defaultToken = path.resolve(import.meta.dirname, '..', 'bridge', 'secret.token');
   for (const file of [defaultToken, `${defaultToken}.lock`, token, lock]) {
     await assert.rejects(runLocalAction({ action: 'read_file', path: file }, { scope: 'full' }), /protected bridge file/);
     await assert.rejects(runLocalAction({ action: 'list_dir', path: file }, { scope: 'full' }), /protected bridge file/);
@@ -76,7 +75,7 @@ test('write_file rejects chained dangling links to the configured token and lock
   });
   process.env.AGY_BRIDGE_TOKEN_FILE = token;
 
-  const defaultToken = fileURLToPath(new URL('../bridge/secret.token', import.meta.url));
+  const defaultToken = path.resolve(import.meta.dirname, '..', 'bridge', 'secret.token');
   const ordinary = path.join(dir, 'ordinary.txt');
   const targets = [token, `${token}.lock`, ordinary, defaultToken, `${defaultToken}.lock`];
   for (const [index, target] of targets.entries()) {

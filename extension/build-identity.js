@@ -12,8 +12,7 @@ async function readSource(rel) {
   if (isNode()) {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
-    const root = path.dirname(fileURLToPath(import.meta.url));
+    const root = import.meta.dirname;
     try {
       return fs.readFileSync(path.join(root, ...rel.split('/')));
     } catch {

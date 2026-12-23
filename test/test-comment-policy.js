@@ -2,10 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parse } from 'espree';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.join(import.meta.dirname, '..');
 const SCANNED_DIRS = ['bridge', 'extension'];
 
 function listJsFiles(dir) {

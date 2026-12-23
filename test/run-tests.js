@@ -8,7 +8,6 @@ import { runInNewContext } from 'node:vm';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { format as formatLog, parseEnv } from 'node:util';
 import WebSocket from 'ws';
 
@@ -63,8 +62,7 @@ const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, 
 
 isolateTempDir();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = import.meta.dirname;
 const parseModelLines = (output) => output.split('\n').map(parseAvailableModelLine).filter(Boolean);
 
 // Mock Chrome Storage for testing
