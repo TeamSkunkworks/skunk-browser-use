@@ -5,18 +5,25 @@ import { CHANGED_REVIEW_SKIP } from './agent-action-guard.js';
 
 const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 'navigate', 'new_tab', 'close_tab']);
 
+function recordTurnActionFailure(loop, snapshot, action, reason, { detail, statusText } = {}) {
+  const failure = loop.recordFailure(snapshot, action, reason, detail);
+  if (failure?.aborted) {
+    loop.stop();
+    return { result: { success: false, reason: failure.reason } };
+  }
+  if (statusText) {
+    loop.onStatusChange({ status: 'running', text: statusText });
+  }
+  return null;
+}
+
 export async function executeTurnAction(loop, state, { snapshot, document, stepBackup }, { guard, replayAction }, query, discardObservation) {
   const { action, actionType, modelReason, rawBridgeResponse, bridgeResponse, unavailable, currentLastResults, stepAttachments, currentUserNote, skip, reportResult } = query;
   const restoreOptions = { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote };
   const scopeError = loop.actionScopeError(action);
   if (scopeError) {
     skip('scope_blocked');
-    const failure = loop.recordFailure(snapshot, action, scopeError);
-    if (failure?.aborted) {
-      loop.stop();
-      return { result: { success: false, reason: failure.reason } };
-    }
-    return null;
+    return recordTurnActionFailure(loop, snapshot, action, scopeError);
   }
 
   if (actionType === 'done' && loop.pendingUserNote) {
@@ -144,13 +151,9 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
 
   if (loop.observeFailureReason && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
     skip('observation_failed');
-    const failResult = loop.recordFailure(snapshot, action, loop.observeFailureReason);
-    if (failResult?.aborted) {
-      loop.stop();
-      return { result: { success: false, reason: failResult.reason } };
-    }
-    loop.onStatusChange({ status: 'running', text: `Step ${loop.currentStep} 페이지를 벗어나는 중` });
-    return null;
+    return recordTurnActionFailure(loop, snapshot, action, loop.observeFailureReason, {
+      statusText: `Step ${loop.currentStep} 페이지를 벗어나는 중`,
+    });
   }
 
   let targetElement = null;
@@ -160,19 +163,15 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
 
   if (snapshot.blockingDialog && actionType !== 'dialog') {
     skip('dialog_open');
-    const failResult = loop.recordFailure(
+    return recordTurnActionFailure(
+      loop,
       snapshot,
       action,
       snapshot.blockingDialog.reason
         ? 'A dialog is open outside the MCP target scope. Ask the user to handle it.'
         : 'A dialog is open. Reply with a dialog action before any other action.',
+      { statusText: `Step ${loop.currentStep} 대화상자를 기다리는 중` },
     );
-    if (failResult?.aborted) {
-      loop.stop();
-      return { result: { success: false, reason: failResult.reason } };
-    }
-    loop.onStatusChange({ status: 'running', text: `Step ${loop.currentStep} 대화상자를 기다리는 중` });
-    return null;
   }
 
   if (loop.pauseRequested) return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
@@ -231,13 +230,10 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
 
     if (outcome && outcome.ok === false) {
       if (loop.isStopped) return TURN_STOPPED;
-      const failResult = loop.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
-      if (failResult?.aborted) {
-        loop.stop();
-        return { result: { success: false, reason: failResult.reason } };
-      }
-      loop.onStatusChange({ status: 'running', text: `Step ${loop.currentStep} 대상을 다시 찾는 중` });
-      return null;
+      return recordTurnActionFailure(loop, snapshot, action, outcome.reason, {
+        detail: failureDetail(outcome),
+        statusText: `Step ${loop.currentStep} 대상을 다시 찾는 중`,
+      });
     }
 
     loop.recordSuccess(snapshot, action, modelReason, outcome);
@@ -257,13 +253,9 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
   } catch (e) {
     if (e instanceof RunTimeLimitError) throw e;
     if (loop.isStopped) return TURN_STOPPED;
-    const failResult = loop.recordFailure(snapshot, action, e.message || 'action_failed');
-    if (failResult?.aborted) {
-      loop.stop();
-      return { result: { success: false, reason: failResult.reason } };
-    }
-    loop.onStatusChange({ status: 'running', text: `Step ${loop.currentStep} 실패, 다시 시도` });
-    return null;
+    return recordTurnActionFailure(loop, snapshot, action, e.message || 'action_failed', {
+      statusText: `Step ${loop.currentStep} 실패, 다시 시도`,
+    });
   }
 
   return null;
