@@ -137,6 +137,7 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['test/module.js', "import 'fs';"],
     ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
     ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('../secret.token', import.meta.url));", 'no-restricted-syntax'],
+    ['bridge/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('.', import.meta.url).href);", 'no-restricted-syntax'],
     ['bridge/module.js', "import url from 'node:url'; url.fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
     ['scripts/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
     ['test/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(import.meta.url);", 'no-restricted-syntax'],
