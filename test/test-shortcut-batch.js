@@ -167,6 +167,55 @@ test('runBatchSequentially stops remaining rows when cancelled', async () => {
   assert.equal(summarizeBatchOutcome(results), 'stopped');
 });
 
+test('runBatchSequentially cancels all rows before row 0 when already cancelled', async () => {
+  const ran = [];
+  const started = [];
+  const finished = [];
+  const rows = [
+    { index: 1, input: 'a', prompt: 'run a' },
+    { index: 2, input: 'b', prompt: 'run b' },
+    { index: 3, input: 'c', prompt: 'run c' },
+  ];
+
+  const { results, cancelled, stopReason } = await runBatchSequentially({
+    rows,
+    isCancelled: () => true,
+    onRowStart: (row, index, total) => {
+      started.push({ row, index, total });
+    },
+    onRowFinish: (record, index, total) => {
+      finished.push({ record, index, total });
+    },
+    runRow: async (row) => {
+      ran.push(row.input);
+      return { ok: true, outcome: 'done', text: 'should not run', threadId: 't1' };
+    },
+  });
+
+  const expected = rows.map(({ index, input }) => ({
+    index,
+    input,
+    status: 'cancelled',
+    outcome: 'stopped',
+    result: '',
+    stepCount: 0,
+    totalTokens: 0,
+    hasTokens: false,
+    threadId: null,
+  }));
+
+  assert.equal(cancelled, true);
+  assert.equal(stopReason, 'user');
+  assert.deepEqual(ran, []);
+  assert.deepEqual(started, []);
+  assert.deepEqual(results, expected);
+  assert.deepEqual(finished, expected.map((record, index) => ({ record, index, total: rows.length })));
+  for (const record of results) {
+    assert.equal(Object.hasOwn(record, 'totalTokensPartial'), false);
+  }
+  assert.equal(summarizeBatchOutcome(results), 'stopped');
+});
+
 test('formatBatchRefusalReason maps refusal keys to localized refuse.* messages', () => {
   setLocale('ko');
   assert.equal(formatBatchRefusalReason('bridge_offline'), t('refuse.bridgeOffline'));
