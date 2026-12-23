@@ -134,14 +134,13 @@ function renderImportChoices(group, items, idPrefix, labelForItem, renderDetails
   return choices;
 }
 
-function buildRetryReviewOptions(reviewed, previous, overrides = {}) {
+function buildRetryReviewOptions(reviewed, previous, { siteNotesChanged = false, historyImpactChanged = false } = {}) {
   return {
     selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
     selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
     enableSchedules: reviewed.enableSchedules,
-    siteNotesChanged: previous?.siteNotesChanged === true,
-    historyImpactChanged: previous?.historyImpactChanged === true,
-    ...overrides,
+    siteNotesChanged: siteNotesChanged === true || previous?.siteNotesChanged === true,
+    historyImpactChanged: historyImpactChanged === true || previous?.historyImpactChanged === true,
   };
 }
 
