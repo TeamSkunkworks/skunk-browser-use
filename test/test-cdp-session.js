@@ -1955,6 +1955,76 @@ test('snapshotWithMatches skips object-group release when no active matches and 
   assert.deepEqual(releasedGroups, [holderGroup]);
 });
 
+test('object-group helpers release object groups on missing objectId across custom-role methods', async () => {
+  const controller = new CdpController();
+  const releasedGroups = [];
+  const calledMethods = [];
+  let lastGroup = null;
+
+  controller.sendCommand = async (_target, method, params) => {
+    calledMethods.push(method);
+    if (method === 'DOM.getDocument') return { root: { nodeId: 10 } };
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'resolved-1' } };
+    if (method === 'Runtime.evaluate') {
+      lastGroup = params.objectGroup;
+      return { result: {} };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      return {};
+    }
+    return {};
+  };
+
+  const partial = await controller.partialCustomRoles({ target: { tabId: 1 } });
+  assert.deepEqual(partial, { signature: '', matches: [] });
+  assert.equal(calledMethods.includes('Runtime.getProperties'), false);
+  assert.deepEqual(releasedGroups, [lastGroup]);
+
+  calledMethods.length = 0;
+  releasedGroups.length = 0;
+  const docIds = await controller.customRoleDocumentIds({ target: { tabId: 1 } });
+  assert.deepEqual(docIds, [10]);
+  assert.equal(calledMethods.includes('Runtime.getProperties'), false);
+  assert.deepEqual(releasedGroups, [lastGroup]);
+
+  calledMethods.length = 0;
+  releasedGroups.length = 0;
+  await assert.rejects(
+    () => controller.snapshotWithMatches({ target: { tabId: 1 } }, {}, [
+      { backendDOMNodeId: 1, role: 'button' },
+    ]),
+    /Custom element snapshot failed/,
+  );
+  assert.equal(calledMethods.includes('Runtime.callFunctionOn'), false);
+  assert.deepEqual(releasedGroups, [lastGroup]);
+});
+
+test('withObjectGroup preserves the original error when Runtime.releaseObjectGroup rejects', async () => {
+  const controller = new CdpController();
+  const releasedGroups = [];
+  let evalObjectGroup = null;
+
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.evaluate') {
+      evalObjectGroup = params.objectGroup;
+      return { exceptionDetails: {} };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      releasedGroups.push(params.objectGroup);
+      throw new Error('release failed');
+    }
+    return {};
+  };
+
+  await assert.rejects(
+    () => controller.partialCustomRoles({ target: { tabId: 1 } }),
+    /Custom element discovery failed/,
+  );
+  assert.match(evalObjectGroup, /^agy-custom-element-roles-/);
+  assert.deepEqual(releasedGroups, [evalObjectGroup]);
+});
+
 test('captureSnapshot fingerprints external child frames concurrently and produces deterministic cache fingerprints regardless of completion order', async () => {
   const childCount = MAX_FRAME_CONCURRENCY + 2;
   const runWithOrder = async (reverse) => {

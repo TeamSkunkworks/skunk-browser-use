@@ -826,6 +826,7 @@ export class CdpController extends CdpSessionManager {
         objectGroup,
         'Custom element snapshot failed',
       );
+      if (!holderObjectId) throw evaluationError(null, 'Custom element snapshot failed');
       const result = await this.frameCommand(scope, 'Runtime.callFunctionOn', {
         objectId: holderObjectId,
         functionDeclaration: [
