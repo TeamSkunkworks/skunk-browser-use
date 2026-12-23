@@ -4,7 +4,7 @@ export function cliNotInstalledStatus({ error, errorKey }) {
     loggedIn: false,
     reason: 'notInstalled',
     error,
-    errorKey,
+    ...(errorKey ? { errorKey } : {}),
   };
 }
 
@@ -16,6 +16,6 @@ export function classifyCliStatusError(err, { error, errorKey }) {
     installed: true,
     loggedIn: false,
     reason: err?.code === 'timeout' ? 'timeout' : 'exited',
-    error: err.message,
+    error: err?.message,
   };
 }

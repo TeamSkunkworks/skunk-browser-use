@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
+import { classifyCliStatusError, cliNotInstalledStatus } from '../bridge/backends/cli-status-error.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
 import { CliSession, getAgentStatus, invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
@@ -1551,6 +1552,27 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     error: 'unexpected probe failure',
   });
   assert.equal(Object.hasOwn(codexExited, 'errorKey'), false);
+
+  const notInstalledWithoutKey = cliNotInstalledStatus({ error: 'CLI missing' });
+  assert.deepEqual(notInstalledWithoutKey, {
+    installed: false,
+    loggedIn: false,
+    reason: 'notInstalled',
+    error: 'CLI missing',
+  });
+  assert.equal(Object.hasOwn(notInstalledWithoutKey, 'errorKey'), false);
+
+  const nullishErrorStatus = classifyCliStatusError(null, {
+    error: 'CLI could not be launched.',
+    errorKey: 'bridge.status.claude.launchFailed',
+  });
+  assert.deepEqual(nullishErrorStatus, {
+    installed: true,
+    loggedIn: false,
+    reason: 'exited',
+    error: undefined,
+  });
+  assert.equal(Object.hasOwn(nullishErrorStatus, 'errorKey'), false);
 
   const codex = fakeCli([
     { code: 1, stderr: 'Not logged in\n' },
