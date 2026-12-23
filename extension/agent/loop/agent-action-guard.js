@@ -234,8 +234,8 @@ export class AgentActionGuard {
       && (action?.ref === undefined || action?.ref === null || action?.ref === '')
       && action?.x != null
       && action?.y != null;
-    if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
-      inspectedElement = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController.inspectPoint(this.tabs.targetTabId, { x: action.x, y: action.y }), null));
+    if (needsPointInspect) {
+      inspectedElement = await this.inspectPointTarget(action.x, action.y);
     }
     let actionElement = targetElement;
     if (this.tabs.goalHosts()?.length && action?.ref !== undefined && action?.ref !== null
@@ -427,7 +427,7 @@ export class AgentActionGuard {
   async pointTargetChanged(action, needsPointInspect, inspectedElement) {
     if (!needsPointInspect) return false;
     this.assertRunTimeRemaining();
-    const current = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.tabs.targetTabId, { x: action.x, y: action.y }), null));
+    const current = await this.inspectPointTarget(action.x, action.y);
     return !isSamePointTarget(inspectedElement, current);
   }
 
@@ -518,6 +518,14 @@ export class AgentActionGuard {
     return mcpGoalSourceAllowed(current, allowedHosts) ? '' : 'mcp_host_not_allowed';
   }
 
+  async inspectPointTarget(x, y) {
+    if (typeof this.cdpController?.inspectPoint !== 'function') return null;
+    return await this.withRunTimeLimit(() => ignoreErrorAsync(
+      () => this.cdpController.inspectPoint(this.tabs.targetTabId, { x, y }),
+      null,
+    )) ?? null;
+  }
+
   async inspectGoalKeyTarget(action) {
     const key = isSpaceKeyPress(action) ? 'Space' : 'Enter';
     return await this.withRunTimeLimit(() => ignoreErrorAsync(
@@ -557,12 +565,9 @@ export class AgentActionGuard {
     const fallbackUrl = tab.pendingUrl || tab.url;
     const hasRef = action?.ref !== undefined && action?.ref !== null && action.ref !== '';
     let target = null;
-    if (type === 'click_at') {
+    if (type === 'click_at' || (!hasRef && MCP_POINT_ACTIONS.has(type))) {
       if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
-      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController?.inspectPoint?.(this.tabs.targetTabId, { x: action.x, y: action.y }),
-        null,
-      ));
+      target = await this.inspectPointTarget(action.x, action.y);
       if (!target) return 'mcp_host_not_allowed';
     } else if (type === 'press_key') {
       const focused = await this.inspectGoalKeyTarget(action);
@@ -586,13 +591,6 @@ export class AgentActionGuard {
       const expectedOrigin = targetElement.sourceOrigin || targetElement.origin;
       if (expectedOrigin && expectedOrigin !== currentTarget.sourceOrigin) return 'mcp_host_not_allowed';
       target = { ...targetElement, ...currentTarget, frameId: targetElement.frameId, sessionId: targetElement.sessionId };
-    } else if (MCP_POINT_ACTIONS.has(type)) {
-      if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
-      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController?.inspectPoint?.(this.tabs.targetTabId, { x: action.x, y: action.y }),
-        null,
-      ));
-      if (!target) return 'mcp_host_not_allowed';
     } else if (type === 'dialog') {
       const dialogUrl = this.cdpController?.pendingDialog?.url;
       if (!dialogUrl) return 'mcp_host_not_allowed';
@@ -624,10 +622,7 @@ export class AgentActionGuard {
       if (action?.toRef !== undefined && action?.toRef !== null && action.toRef !== '') {
         destination = this.elementByRef(action.toRef);
       } else if (action?.toX != null && action?.toY != null) {
-        destination = await this.withRunTimeLimit(() => ignoreErrorAsync(
-          () => this.cdpController?.inspectPoint?.(this.tabs.targetTabId, { x: action.toX, y: action.toY }),
-          null,
-        ));
+        destination = await this.inspectPointTarget(action.toX, action.toY);
       }
       if (!destination || await this.goalDocumentError(destination, fallbackUrl)) return 'mcp_host_not_allowed';
     }
