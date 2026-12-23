@@ -6875,6 +6875,84 @@ run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 �
   }),
 );
 
+run('설정 백업: 사이트 메모 변경과 실행 기록 증가가 연달아 발생해도 두 재확인 안내를 함께 유지한다', () =>
+  openSidepanel({
+    bridge: answerWith('완료'),
+    storage: {
+      historyMaxEntries: 10,
+      siteNotes: [{ host: 'shop.example.com', note: '기존 메모', updatedAt: 1 }],
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./history/run-history.js');
+      const store = new RunHistoryStore();
+      const now = Date.now();
+      for (const [index, goal] of ['첫 기록', '둘째 기록'].entries()) {
+        await store.recordTurn({
+          now: now + index,
+          turn: { goal, startedAt: now + index, outcome: 'done', result: `${goal} 결과` },
+        });
+      }
+    });
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-chained-review.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {
+          historyMaxEntries: 1,
+          siteNotes: [{ host: 'shop.example.com', note: '가져올 메모', updatedAt: 3 }],
+        },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await waitForText(page, '#importHistoryImpact', '실행 기록 1개가 삭제됩니다');
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({
+        siteNotes: [
+          { host: 'shop.example.com', note: '다른 패널에서 바꾼 메모', updatedAt: 2 },
+          { host: 'keep.example.com', note: '새로 추가한 메모', updatedAt: 2 },
+        ],
+      });
+    });
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#importReviewStatus', '다른 패널에서 사이트 메모가 바뀌어 최신 내용과 영향을 다시 확인합니다');
+    await waitForText(page, '#importSiteNotesSummary', '기존 메모 2개와 합칩니다');
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./history/run-history.js');
+      const now = Date.now() + 10000;
+      await new RunHistoryStore().recordTurn({
+        now,
+        turn: { goal: '새 기록', startedAt: now, outcome: 'done', result: '새 결과' },
+      });
+    });
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#importReviewStatus', '실행 기록이 바뀌어 삭제 영향을 다시 확인합니다');
+    const statusText = await page.locator('#importReviewStatus').innerText();
+    assert.ok(statusText.includes('다른 패널에서 사이트 메모가 바뀌어 최신 내용과 영향을 다시 확인합니다'));
+    assert.ok(statusText.includes('실행 기록이 바뀌어 삭제 영향을 다시 확인합니다'));
+    await waitForText(page, '#importHistoryImpact', '실행 기록 2개가 삭제됩니다');
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 2개와 단축키 0개를 가져왔습니다');
+    assert.deepStrictEqual(await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes), [
+      { host: 'shop.example.com', note: '가져올 메모', updatedAt: 3 },
+      { host: 'keep.example.com', note: '새로 추가한 메모', updatedAt: 2 },
+    ]);
+    const remaining = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./history/run-history.js');
+      const store = new RunHistoryStore();
+      await store.prune();
+      return (await store.list()).map(({ goal }) => goal);
+    });
+    assert.deepStrictEqual(remaining, ['새 기록']);
+  }),
+);
+
 run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인한다', () =>
   openSidepanel({}, async (page) => {
     const longPrompt = '전체 목표를 확인합니다. '.repeat(16);
