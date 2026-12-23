@@ -150,7 +150,7 @@ function installChromeMock() {
     commands: { onCommand: createEvent() },
     contextMenus: {
       items: new Map(),
-      removeAll(callback) { this.items.clear(); callback(); },
+      async removeAll() { this.items.clear(); },
       create(item) { this.items.set(item.id, item); },
       onClicked: createEvent(),
     },
@@ -991,3 +991,38 @@ for (const periodInMinutes of [0.5, 1, undefined]) {
     }
   });
 }
+
+test('context menu registration logs warning on removeAll rejection and recovers on retry', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+
+  let rejectRemoveAll = true;
+  let createCalls = 0;
+  const originalRemoveAll = chromeMock.contextMenus.removeAll.bind(chromeMock.contextMenus);
+  const originalCreate = chromeMock.contextMenus.create.bind(chromeMock.contextMenus);
+  chromeMock.contextMenus.removeAll = async () => {
+    if (rejectRemoveAll) throw new Error('removeAll failed');
+    return originalRemoveAll();
+  };
+  chromeMock.contextMenus.create = (item) => {
+    createCalls += 1;
+    return originalCreate(item);
+  };
+
+  await import(`${BACKGROUND_URL}?context-menu-remove-all-rejection`);
+  await chromeMock.runtime.onInstalled.dispatch();
+
+  assert.strictEqual(createCalls, 0);
+  assert.strictEqual(chromeMock.contextMenus.items.size, 0);
+  assert.ok(warnings.length >= 1);
+  assert.deepStrictEqual(warnings[0], ['[ContextMenus] Registration failed:', 'removeAll failed']);
+
+  rejectRemoveAll = false;
+  await chromeMock.runtime.onInstalled.dispatch();
+
+  assert.strictEqual(createCalls, 2);
+  assert.deepStrictEqual([...chromeMock.contextMenus.items.keys()], [SELECTION_MENU_ID, SUMMARY_MENU_ID]);
+});
