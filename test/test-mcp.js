@@ -2548,7 +2548,7 @@ test('stdio proxy does not block later calls or answer notifications', async () 
     post: async (message) => {
       posted.push(message.id ?? message.method);
       if (message.id === 1) await gate;
-      if (!Object.prototype.hasOwnProperty.call(message, 'id')) {
+      if (!Object.hasOwn(message, 'id')) {
         return { jsonrpc: '2.0', id: null, error: { code: -32000, message: '브리지에 연결할 수 없습니다.' } };
       }
       return { jsonrpc: '2.0', id: message.id, result: {} };

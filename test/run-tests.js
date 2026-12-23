@@ -4913,7 +4913,7 @@ async function testConsoleNewlinesStaySingleLine() {
   assert.ok(!normalObservation.includes('Recent console:'));
   assert.strictEqual(formatConsoleRow({ level: 'log', text: 'line1\nerror: forged line' }), 'log: line1 error: forged line');
 
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -4956,7 +4956,7 @@ async function testConsoleNewlinesStaySingleLine() {
 
 async function testConsoleFormattingPreviewPrimitivesAndTrace() {
   console.log('\n[TEST] Console formats %s/%d/%i/%f/%o/%O/%c, object previews, primitives, and trace stacks...');
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -8357,8 +8357,8 @@ async function testObservationGaps() {
     value: '',
     textContent: text,
     title: '',
-    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
-    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+    hasAttribute: (name) => Object.hasOwn(attrs, name),
+    getAttribute: (name) => (Object.hasOwn(attrs, name) ? attrs[name] : null),
     getBoundingClientRect: () => ({ x: 4, y: 6, width: 30, height: 16, top: 6, left: 4, bottom: 22, right: 34 }),
     checkVisibility: () => true,
     setAttribute: () => {},
@@ -9081,10 +9081,10 @@ function findElement(tag, attrs = {}, extra = {}) {
     parentElement: null,
     scrolled: false,
     getAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
     },
     hasAttribute(name) {
-      return Object.prototype.hasOwnProperty.call(this.attrs, name);
+      return Object.hasOwn(this.attrs, name);
     },
     setAttribute(name, value) {
       this.attrs[name] = String(value);
@@ -9890,8 +9890,8 @@ function testHiddenToggleWithVisibleLabel() {
       shadowRoot: null,
       childNodes: [],
       children: [],
-      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null),
-      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(store, name),
+      getAttribute: (name) => (Object.hasOwn(store, name) ? store[name] : null),
+      hasAttribute: (name) => Object.hasOwn(store, name),
       setAttribute: (name, value) => { store[name] = String(value); },
       removeAttribute: (name) => { delete store[name]; },
       getBoundingClientRect: () => rect,
@@ -10438,7 +10438,7 @@ function testFoundMarkIsListedPastTheCap() {
     textContent: text,
     title: '',
     hasAttribute: () => false,
-    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(marks, name) ? marks[name] : null),
+    getAttribute: (name) => (Object.hasOwn(marks, name) ? marks[name] : null),
     getBoundingClientRect: () => ({ x: 10, y, width: 40, height: 16, top: y, left: 10, bottom: y + 16, right: 50 }),
     checkVisibility: () => true,
     setAttribute: () => {},
@@ -10484,8 +10484,8 @@ async function testNestedRefCleanup() {
       textContent: tag === 'BUTTON' ? 'Go' : '',
       title: '',
       shadowRoot: null,
-      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(store, name),
-      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null),
+      hasAttribute: (name) => Object.hasOwn(store, name),
+      getAttribute: (name) => (Object.hasOwn(store, name) ? store[name] : null),
       setAttribute: (name, value) => { store[name] = String(value); },
       removeAttribute: (name) => { delete store[name]; },
       getBoundingClientRect: () => ({ x: 2, y: 2, width: 20, height: 12, top: 2, left: 2, bottom: 14, right: 22 }),
@@ -25967,7 +25967,7 @@ async function testIframeAncestorCoverageCheck() {
 }
 
 async function testWebSocketNetworkLogs() {
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
@@ -26031,7 +26031,7 @@ async function testWebSocketNetworkLogs() {
 }
 
 async function testWorkerSessionDetachClearsFetch() {
-  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const hadChrome = Object.hasOwn(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
   globalThis.chrome = {
