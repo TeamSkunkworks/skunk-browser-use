@@ -62,7 +62,7 @@ function hoistArgsFields(action) {
   if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return;
   let moved = false;
   for (const key of HOISTABLE_ARG_FIELDS) {
-    if (!Object.prototype.hasOwnProperty.call(nested, key)) continue;
+    if (!Object.hasOwn(nested, key)) continue;
     const present = action.action === 'press_key' && key === 'key'
       ? hasKeyArg(action[key])
       : !actionFieldIsEmpty(action[key]);

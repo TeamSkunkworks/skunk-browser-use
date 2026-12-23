@@ -366,7 +366,7 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
   if (!isRpcRequest(message)) {
     return rpcError(null, -32600, 'Invalid Request');
   }
-  const id = Object.prototype.hasOwnProperty.call(message, 'id') ? message.id : undefined;
+  const id = Object.hasOwn(message, 'id') ? message.id : undefined;
   if (id === undefined) return null;
   if (message.method === 'initialize') {
     const version = negotiateProtocolVersion(message.params?.protocolVersion);

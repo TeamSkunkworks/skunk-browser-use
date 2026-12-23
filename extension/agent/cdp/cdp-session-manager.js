@@ -93,7 +93,7 @@ function formatConsolePrimitive(obj) {
   if (!obj || typeof obj !== 'object') return '';
   if (obj.type === 'undefined') return 'undefined';
   if (obj.subtype === 'null') return 'null';
-  if (Object.prototype.hasOwnProperty.call(obj, 'value')) return String(obj.value);
+  if (Object.hasOwn(obj, 'value')) return String(obj.value);
   if (obj.unserializableValue != null) return String(obj.unserializableValue);
   return obj.description || obj.className || obj.type || '';
 }
@@ -168,7 +168,7 @@ function formatConsoleArg(arg) {
   if (!arg || typeof arg !== 'object') return '';
   if (arg.type === 'undefined') return 'undefined';
   if (arg.subtype === 'null') return 'null';
-  if (Object.prototype.hasOwnProperty.call(arg, 'value')) return String(arg.value);
+  if (Object.hasOwn(arg, 'value')) return String(arg.value);
   if (arg.unserializableValue != null) return String(arg.unserializableValue);
   if (arg.preview && shouldUseConsolePreview(arg) && shouldUseConsolePreview(arg.preview)) {
     return formatObjectPreview(arg.preview, 0);
@@ -178,7 +178,7 @@ function formatConsoleArg(arg) {
 
 function formatConsoleNumberArg(arg, parseFn) {
   if (!arg || arg.type === 'symbol') return 'NaN';
-  const raw = Object.prototype.hasOwnProperty.call(arg, 'value')
+  const raw = Object.hasOwn(arg, 'value')
     ? arg.value
     : (arg.unserializableValue ?? arg.description);
   const num = parseFn(raw);
