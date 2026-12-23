@@ -90,6 +90,7 @@ export default [
       'no-regex-spaces': 'off',
       'no-useless-assignment': 'off',
       'no-useless-escape': 'off',
+      'prefer-object-has-own': 'error',
       'preserve-caught-error': 'off',
       'security/detect-bidi-characters': 'error',
       'security/detect-buffer-noassert': 'error',

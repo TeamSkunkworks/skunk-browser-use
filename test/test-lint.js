@@ -165,3 +165,23 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     assert.deepEqual(result.messages.map(({ ruleId }) => ruleId), rule ? [rule] : [], `${filePath}: ${source}`);
   }
 });
+
+test('lint prefers Object.hasOwn over hasOwnProperty calls', async () => {
+  const eslint = new ESLint({ cwd: root });
+  const cases = [
+    ['bridge/module.js', "export const hasKey = (obj) => Object.prototype.hasOwnProperty.call(obj, 'key');", 'prefer-object-has-own'],
+    ['extension/module.js', "export const hasKey = (obj) => Object.prototype.hasOwnProperty.call(obj, 'key');", 'prefer-object-has-own'],
+    ['test/module.js', "export const hasKey = (obj) => Object.prototype.hasOwnProperty.call(obj, 'key');", 'prefer-object-has-own'],
+    ['bridge/module.js', "export const hasKey = (obj) => obj.hasOwnProperty('key');", 'no-prototype-builtins'],
+    ['extension/module.js', "export const hasKey = (obj) => obj.hasOwnProperty('key');", 'no-prototype-builtins'],
+    ['test/module.js', "export const hasKey = (obj) => obj.hasOwnProperty('key');", 'no-prototype-builtins'],
+    ['bridge/module.js', "export const hasKey = (obj) => Object.hasOwn(obj, 'key');"],
+    ['extension/module.js', "export const hasKey = (obj) => Object.hasOwn(obj, 'key');"],
+    ['test/module.js', "export const hasKey = (obj) => Object.hasOwn(obj, 'key');"],
+  ];
+
+  for (const [filePath, source, rule] of cases) {
+    const [result] = await eslint.lintText(source, { filePath });
+    assert.deepEqual(result.messages.map(({ ruleId }) => ruleId), rule ? [rule] : [], `${filePath}: ${source}`);
+  }
+});
