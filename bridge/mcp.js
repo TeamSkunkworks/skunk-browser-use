@@ -229,6 +229,26 @@ export function takeStdioMessages(buffer, {
   let headerScan = null;
   let needBytes = 0;
   let rest = buffer;
+  const skipDeclaredBody = (bodyStart, declared) => {
+    if (declared.trusted) {
+      const available = rest.length - bodyStart;
+      if (available >= declared.length) {
+        rest = rest.subarray(bodyStart + declared.length);
+        return true;
+      }
+      skipBytes = declared.length - available;
+      rest = Buffer.alloc(0);
+      return false;
+    }
+    const nl = rest.indexOf(0x0a, bodyStart);
+    if (nl === -1) {
+      skipUntilNewline = true;
+      rest = Buffer.alloc(0);
+      return false;
+    }
+    rest = rest.subarray(nl + 1);
+    return true;
+  };
   while (rest.length) {
     let start = 0;
     while (start < rest.length && isSpace(rest[start])) start += 1;
@@ -269,49 +289,16 @@ export function takeStdioMessages(buffer, {
             rest = rest.subarray(bodyStart);
             continue;
           }
-          if (declared.trusted) {
-            const available = rest.length - bodyStart;
-            if (available >= declared.length) {
-              rest = rest.subarray(bodyStart + declared.length);
-              continue;
-            }
-            skipBytes = declared.length - available;
-            rest = Buffer.alloc(0);
-            break;
-          }
-          const nl = rest.indexOf(0x0a, bodyStart);
-          if (nl === -1) {
-            skipUntilNewline = true;
-            rest = Buffer.alloc(0);
-            break;
-          }
-          rest = rest.subarray(nl + 1);
-          continue;
+          if (skipDeclaredBody(bodyStart, declared)) continue;
+          break;
         }
         if (!declared) {
           rest = rest.subarray(bodyStart);
           continue;
         }
-        if (!declared.trusted) {
+        if (!declared.trusted || declared.length > bodyLimit) {
           errors.push('Request too large');
-          const nl = rest.indexOf(0x0a, bodyStart);
-          if (nl === -1) {
-            skipUntilNewline = true;
-            rest = Buffer.alloc(0);
-            break;
-          }
-          rest = rest.subarray(nl + 1);
-          continue;
-        }
-        if (declared.length > bodyLimit) {
-          errors.push('Request too large');
-          const available = rest.length - bodyStart;
-          if (available >= declared.length) {
-            rest = rest.subarray(bodyStart + declared.length);
-            continue;
-          }
-          skipBytes = declared.length - available;
-          rest = Buffer.alloc(0);
+          if (skipDeclaredBody(bodyStart, declared)) continue;
           break;
         }
         if (rest.length < bodyStart + declared.length) {
