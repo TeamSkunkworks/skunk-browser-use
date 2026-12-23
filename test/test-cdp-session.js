@@ -1599,6 +1599,25 @@ test('readText and extractTable handle bad_ref, scopeOptions, scopeFor failures,
     const dialogError = Object.assign(new Error('dialog open'), { isDialogOpened: true });
     controller.scopeFor = async () => { throw dialogError; };
     await assert.rejects(() => controller[method](4, {}), (err) => err === dialogError);
+
+    const scoped = { target, contextId: 7 };
+    const sourceAllowed = () => true;
+    const seenEvaluateCalls = [];
+    controller.scopeFor = async () => scoped;
+    controller.evaluateScoped = async (evalTarget, evalScopeOptions, _script, evalScoped, evalExtra) => {
+      seenEvaluateCalls.push({ evalTarget, evalScopeOptions, evalScoped, evalExtra });
+      return { ok: false, reason: 'not_found' };
+    };
+    assert.deepStrictEqual(
+      await controller[method](4, { ref: '12', frameId: 'f-1', sessionId: 's-1', sourceAllowed }),
+      { ok: false, reason: 'not_found' },
+    );
+    assert.deepStrictEqual(seenEvaluateCalls, [{
+      evalTarget: target,
+      evalScopeOptions: { sessionId: 's-1', frameId: 'f-1', allowMainWorld: false },
+      evalScoped: scoped,
+      evalExtra: { sourceAllowed },
+    }]);
   }
 });
 

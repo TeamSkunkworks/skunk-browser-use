@@ -87,15 +87,15 @@ async function prepareScopedScript(controller, target, { ref, frameId, sessionId
   try {
     expression = buildScript();
   } catch {
-    return { error: { ok: false, reason: 'bad_ref' } };
+    return { ok: false, result: { ok: false, reason: 'bad_ref' } };
   }
   const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
   try {
     const scoped = await controller.scopeFor(target, scopeOptions);
-    return { expression, scopeOptions, scoped };
+    return { ok: true, expression, scopeOptions, scoped };
   } catch (err) {
     if (err?.isDialogOpened) throw err;
-    return { error: { ok: false, reason: 'not_found' } };
+    return { ok: false, result: { ok: false, reason: 'not_found' } };
   }
 }
 
@@ -123,7 +123,7 @@ export async function readText(controller, tabId, { ref, cursor, maxLength, fram
   return controller.withSession(tabId, async (target) => {
     const hasSecrets = Boolean(controller.storedSecretsByTab.get(tabId)?.size);
     const prepared = await prepareScopedScript(controller, target, { ref, frameId, sessionId, sourceAllowed }, () => buildReadTextScript(ref));
-    if (prepared.error) return prepared.error;
+    if (!prepared.ok) return prepared.result;
     const { expression: baseExpression, scopeOptions, scoped } = prepared;
     let storedSecretValues = [];
     let isolated = false;
@@ -184,7 +184,7 @@ export async function extractTable(controller, tabId, { ref, cursor, maxRows, ma
       { ref, frameId, sessionId, sourceAllowed },
       () => buildExtractTableScript(ref, { start: parsed.start, maxRows: pageRows, maxLength: pageLength }),
     );
-    if (prepared.error) return prepared.error;
+    if (!prepared.ok) return prepared.result;
     const { expression, scopeOptions, scoped } = prepared;
     const hasSecrets = Boolean(controller.storedSecretsByTab.get(tabId)?.size);
     let tableUrl = '';
