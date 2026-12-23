@@ -134,7 +134,3 @@ export async function readWatchedSnapshot({
     await removeCreatedTab();
   }
 }
-
-export async function readWatchedDigest(args) {
-  return (await readWatchedSnapshot(args)).digest;
-}

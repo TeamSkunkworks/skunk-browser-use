@@ -54,7 +54,6 @@ import {
   formatObservation,
   handleMcpPanelRequest,
   HISTORY_JSON_DEPTH,
-  MCP_RUN_SCOPE,
   MCP_TOOL_NAMES as PANEL_TOOL_NAMES,
   missingShortcutMessage,
   mcpRefusalText,
@@ -880,7 +879,6 @@ test('loadSharedToken fails before publishing a token whose permissions cannot b
 test('MCP exposes goal, cancellation, status, shortcuts, history, and observation in order', async () => {
   assert.deepEqual(PANEL_TOOL_NAMES, BRIDGE_TOOL_NAMES);
   assert.deepEqual([...BRIDGE_TOOL_NAMES], ['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
-  assert.equal(MCP_RUN_SCOPE, 'browser');
   assert.equal(incomingQueryScope('full', true), 'browser');
   assert.equal(incomingQueryScope('full', false), 'full');
   const listed = await handleMcpRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });

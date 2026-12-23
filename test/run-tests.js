@@ -13,7 +13,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModelLine, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp/cdp-controller.js';
@@ -65,6 +65,7 @@ isolateTempDir();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const parseModelLines = (output) => output.split('\n').map(parseAvailableModelLine).filter(Boolean);
 
 // Mock Chrome Storage for testing
 class MockChromeStorage {
@@ -2328,18 +2329,18 @@ async function testShortcutOperationsDoNotNestLocks() {
   console.log('OK Shortcut reads, writes, and schedule marks complete without nesting the shortcut lock.');
 }
 
-function testParseAvailableModels() {
-  console.log('\n[TEST] parseAvailableModels parses model outputs and handles edge cases...');
+function testParseAvailableModelLine() {
+  console.log('\n[TEST] parseAvailableModelLine parses model outputs and handles edge cases...');
 
   // Null, undefined, empty string
-  assert.deepStrictEqual(parseAvailableModels(null), []);
-  assert.deepStrictEqual(parseAvailableModels(undefined), []);
-  assert.deepStrictEqual(parseAvailableModels(''), []);
-  assert.deepStrictEqual(parseAvailableModels('   \n  \t\n  '), []);
+  assert.strictEqual(parseAvailableModelLine(null), null);
+  assert.strictEqual(parseAvailableModelLine(undefined), null);
+  assert.strictEqual(parseAvailableModelLine(''), null);
+  assert.deepStrictEqual(parseModelLines('   \n  \t\n  '), []);
 
   // Fetching status lines ignored
-  assert.deepStrictEqual(parseAvailableModels('Fetching available models...'), []);
-  assert.deepStrictEqual(parseAvailableModels('Fetching models from server\n\n'), []);
+  assert.strictEqual(parseAvailableModelLine('Fetching available models...'), null);
+  assert.deepStrictEqual(parseModelLines('Fetching models from server\n\n'), []);
 
   // Valid multi-line output with tabs, spaces, and descriptions
   const sampleModelsOutput = `Fetching available models...
@@ -2351,7 +2352,7 @@ gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
 gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
 gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
-  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  const parsedModels = parseModelLines(sampleModelsOutput);
   assert.strictEqual(parsedModels.length, 8);
   assert.deepStrictEqual(parsedModels, [
     'gemini-3.8-flash-high',
@@ -2374,10 +2375,10 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   123456  No hyphen
   claude-sonnet-4-low
   `;
-  const parsedMessy = parseAvailableModels(messyOutput);
+  const parsedMessy = parseModelLines(messyOutput);
   assert.deepStrictEqual(parsedMessy, ['ab-', 'claude-sonnet-4-low']);
 
-  console.log('OK parseAvailableModels correctly extracts model IDs and filters edge cases.');
+  console.log('OK parseAvailableModelLine correctly extracts model IDs and filters edge cases.');
 }
 
 async function testAgyLoginRequiresModelList() {
@@ -2886,7 +2887,7 @@ async function testBridgeAndBrainLogic() {
   assert.ok(Array.isArray(agyStatus.availableModels) && agyStatus.availableModels.length > 0, 'availableModels must not be empty on logged-in agy');
   assert.strictEqual(typeof agyStatus.availableModels[0], 'string');
 
-  // Verify parseAvailableModels logic with representative agy models output fixture
+  // Verify parseAvailableModelLine logic with representative agy models output fixture
   const sampleModelsOutput = `Fetching available models...
 gemini-3.8-flash-high\tGemini 3.8 Flash (High)
 gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
@@ -2896,7 +2897,7 @@ gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
 gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
 gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
-  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  const parsedModels = parseModelLines(sampleModelsOutput);
   assert.strictEqual(parsedModels.length, 8);
   assert.ok(parsedModels.includes('gemini-3.8-flash-low'));
   assert.ok(parsedModels.includes('gemini-3.7-flash-low'));
@@ -27038,7 +27039,7 @@ const TEST_SUITES = [
     testMissedSchedulePeriodChangeCatchUp,
   ]],
   ['Models and bridge validation', [
-    testParseAvailableModels,
+    testParseAvailableModelLine,
     testAgyLoginRequiresModelList,
     testBridgeAndBrainLogic,
     testExtractAndValidateActionEdgeCases,

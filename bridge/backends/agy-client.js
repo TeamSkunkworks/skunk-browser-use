@@ -236,22 +236,11 @@ export function resolveModelAndEffort(models, requested, effort) {
   return { model, effort: splitModelEffort(model).effort || wanted };
 }
 
-function parseAvailableModelLine(line) {
+export function parseAvailableModelLine(line) {
   const trimmed = stripAnsi(line).trim();
   if (!trimmed || trimmed.startsWith('Fetching')) return null;
   const [modelId] = trimmed.split(/\s+/);
   return modelId && modelId.length > 2 && modelId.includes('-') ? modelId : null;
-}
-
-export function parseAvailableModels(output) {
-  const models = [];
-  for (const line of (output || '').split('\n')) {
-    const modelId = parseAvailableModelLine(line);
-    if (modelId) {
-      models.push(modelId);
-    }
-  }
-  return models;
 }
 
 export const STATUS_CACHE_TTL_MS = 45000;
