@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { appendBoundedText, STDERR_LIMIT } from './cli-output-limits.js';
 
 const TASKKILL_TIMEOUT_MS = 5000;
@@ -65,7 +66,7 @@ export async function waitForProcessGone(pid, timeoutMs = PROCESS_GONE_TIMEOUT_M
   while (true) {
     if (!isProcessAlive(pid)) return true;
     if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await delay(25);
   }
 }
 

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { text as streamText } from 'node:stream/consumers';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getSharedTokenFile, readSharedToken } from '../bridge/core/auth.js';
 import { MCP_RUN_TIMEOUT_MS } from '../bridge/mcp/mcp-hub.js';
 import { TASKS, judgeRun, percentile, startFixtureServer, summarizeRuns } from './evaluate-tasks.js';
@@ -266,7 +267,7 @@ export async function createDriver(chromium, config, backend, token) {
               const stopped = await call('cancel_run', { runId: active.runId });
               if (stopped.status === 'stopped') return;
             }
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await delay(100);
           }
         };
         let cancellation;
