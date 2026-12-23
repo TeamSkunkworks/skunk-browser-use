@@ -2,7 +2,7 @@ import { after, before, describe, mock, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import fs from 'node:fs';

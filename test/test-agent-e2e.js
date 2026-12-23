@@ -1,5 +1,5 @@
 import { after, before, describe, test } from 'node:test';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';

@@ -36,6 +36,10 @@ const bareNodeBuiltins = {
   regex: `^(?:${builtinModules.filter((name) => !name.startsWith('node:')).map((name) => RegExp.escape(name)).join('|')})$`,
   message: 'Node.js built-in imports must use the node: protocol.',
 };
+const legacyNodeAssert = {
+  regex: '^node:assert$',
+  message: 'Use node:assert/strict instead of legacy node:assert.',
+};
 const IMPORT_META_URL = 'MemberExpression[object.type="MetaProperty"][object.meta.name="import"][object.property.name="meta"][property.name="url"]';
 const NEW_URL_IMPORT_META = `NewExpression[callee.name="URL"]:has(> ${IMPORT_META_URL})`;
 const fileUrlToPathImportMeta = {
@@ -117,7 +121,7 @@ export default [
     files: ['test/**/*.js'],
     languageOptions: { globals: { ...globals.browser, ...globals.node, chrome: 'readonly' } },
     rules: {
-      ...restrictImports(bareNodeBuiltins),
+      ...restrictImports(bareNodeBuiltins, legacyNodeAssert),
       'security/detect-eval-with-expression': 'off',
     },
   },
