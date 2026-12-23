@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
-import { buildHoverScript } from '../extension/agent/page-scripts/click.js';
+import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
 import { CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../extension/agent/page-scripts/mcp-activation.js';
 
 test('coordinate validation rejects malformed structured, text and batch actions', () => {
@@ -204,6 +204,58 @@ test('hover hits a target through deeply nested open shadow roots', () => {
 
   const runHover = new Function('document', `return ${buildHoverScript(1)}`);
   assert.deepEqual(runHover(doc), { ok: true, x: 40, y: 40, frameOffsetApplied: false });
+});
+
+test('click and hover project and inverse-project scaled iframe points with negative offsets', () => {
+  const childHits = [];
+  const parentHits = [];
+  const parentView = { getComputedStyle: () => ({}) };
+  parentView.top = parentView;
+  let frame;
+  let el;
+  const parentDoc = {
+    defaultView: parentView,
+    elementFromPoint: (x, y) => {
+      parentHits.push([x, y]);
+      return frame;
+    },
+  };
+  frame = {
+    ownerDocument: parentDoc,
+    offsetWidth: 100,
+    offsetHeight: 100,
+    getBoundingClientRect: () => ({ x: -12.5, y: -8.25, width: 150, height: 150 }),
+  };
+  const doc = {
+    defaultView: { frameElement: frame, top: parentView, getComputedStyle: () => ({}) },
+    visibilityState: 'visible',
+    querySelector: () => el,
+    elementFromPoint: (x, y) => {
+      childHits.push([x, y]);
+      return el;
+    },
+  };
+  el = {
+    tagName: 'BUTTON',
+    ownerDocument: doc,
+    animate: () => ({ cancel() {} }),
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 21, height: 16 }),
+  };
+
+  const runClick = new Function('document', `return ${buildResolveAndClickScript(1, { sessionFrameDepth: 1 })}`);
+  const runHover = new Function('document', `return ${buildHoverScript(1, { sessionFrameDepth: 1 })}`);
+  const expectedLocal = [(33 + 12.5) / 1.5, (19 + 8.25) / 1.5];
+
+  assert.deepEqual(runClick(doc), { ok: true, x: 33, y: 19, frameOffsetApplied: true });
+  assert.deepEqual(runHover(doc), { ok: true, x: 33, y: 19, frameOffsetApplied: true });
+  assert.deepEqual(childHits, [expectedLocal, expectedLocal]);
+  assert.deepEqual(parentHits, [[33, 19], [33, 19]]);
+
+  const runClickMismatch = new Function('document', `return ${buildResolveAndClickScript(1, { sessionFrameDepth: 0 })}`);
+  const runHoverMismatch = new Function('document', `return ${buildHoverScript(1, { sessionFrameDepth: 0 })}`);
+  assert.deepEqual(runClickMismatch(doc), { ok: false, reason: 'frame_coordinates_unavailable' });
+  assert.deepEqual(runHoverMismatch(doc), { ok: false, reason: 'frame_coordinates_unavailable' });
 });
 
 test('nested OOPIF ref clicks use the child session and never fall back to the main tab', async () => {
