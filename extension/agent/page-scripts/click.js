@@ -1,6 +1,27 @@
 import { areaLayoutHelpersSource, controlDisabled } from '../snapshot/dom-snapshot.js';
 import { parentNodeOf } from '../snapshot/snapshot-masking.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
+
+function frameProjectionSource(sessionFrameDepth) {
+  return `
+    const frame = frameOffsetOf(el.ownerDocument);
+    ${sessionFrameDepth === undefined ? '' : `if (frame.depth !== ${sessionFrameDepth}) return { ok: false, reason: 'frame_coordinates_unavailable' };`}
+    function projectPoint(point) {
+      return {
+        x: Math.round(point.x * frame.scaleX + frame.x),
+        y: Math.round(point.y * frame.scaleY + frame.y),
+        frameOffsetApplied: frame.depth > 0,
+      };
+    }
+    function localHitPoint(point, projected = projectPoint(point)) {
+      return {
+        x: frame.scaleX ? (projected.x - frame.x) / frame.scaleX : point.x,
+        y: frame.scaleY ? (projected.y - frame.y) / frame.scaleY : point.y,
+      };
+    }
+  `;
+}
+
 export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false, settled = false, sessionFrameDepth } = {}) {
   const cleanRef = sanitizeRef(ref);
   const disabledGuard = rejectDisabled
@@ -29,8 +50,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       return style?.display !== 'none' && style?.visibility !== 'hidden';
     }
     const targetVisible = boxVisible(target, rect);
-    const frame = frameOffsetOf(el.ownerDocument);
-    ${sessionFrameDepth === undefined ? '' : `if (frame.depth !== ${sessionFrameDepth}) return { ok: false, reason: 'frame_coordinates_unavailable' };`}
+    ${frameProjectionSource(sessionFrameDepth)}
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     function pointOutOfView(px, py, docView) {
       if (px < 0 || py < 0) return true;
@@ -65,23 +85,6 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     function findLabels(input, predicate) {
       const labels = input.labels ? Array.from(input.labels) : [];
       return labels.filter((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label)));
-    }
-    function clickPointOf(point) {
-      return {
-        x: Math.round(point.x * frame.scaleX + frame.x),
-        y: Math.round(point.y * frame.scaleY + frame.y),
-        frameOffsetApplied: frame.depth > 0,
-      };
-    }
-    function aimPoint() {
-      return clickPointOf(aim);
-    }
-    function localHitPoint(point) {
-      const top = clickPointOf(point);
-      return {
-        x: frame.scaleX ? (top.x - frame.x) / frame.scaleX : point.x,
-        y: frame.scaleY ? (top.y - frame.y) / frame.scaleY : point.y,
-      };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     function ancestorsClearAt(p) {
@@ -211,12 +214,12 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           if (uncoveredResult.outOfView) return { ok: false, reason: 'out_of_view' };
           const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
           const unlabeled = toggle && !(el.labels && el.labels.length);
-          return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
+          return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...projectPoint(aim) };
         }
       }
     }
     if (!${settled}) ignoreError(() => el.focus({ preventScroll: ${!scroll} }));
-    return { ok: true, ...aimPoint() };
+    return { ok: true, ...projectPoint(aim) };
   })()`;
 }
 
@@ -235,23 +238,9 @@ export function buildHoverScript(ref, { sessionFrameDepth, searchImageMap = fals
     highlight(target);
     ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });`}
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
-    const frame = frameOffsetOf(el.ownerDocument);
-    ${sessionFrameDepth === undefined ? '' : `if (frame.depth !== ${sessionFrameDepth}) return { ok: false, reason: 'frame_coordinates_unavailable' };`}
+    ${frameProjectionSource(sessionFrameDepth)}
     const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-    function hoverPointOf(point) {
-      return {
-        x: Math.round(point.x * frame.scaleX + frame.x),
-        y: Math.round(point.y * frame.scaleY + frame.y),
-        frameOffsetApplied: frame.depth > 0,
-      };
-    }
-    function localHitPoint(point, outer) {
-      return {
-        x: frame.scaleX ? (outer.x - frame.x) / frame.scaleX : point.x,
-        y: frame.scaleY ? (outer.y - frame.y) / frame.scaleY : point.y,
-      };
-    }
-    let outer = hoverPointOf(center);
+    let outer = projectPoint(center);
     if (document.visibilityState === 'hidden') {
       const { x: clientX, y: clientY } = localHitPoint(center, outer);
       el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX, clientY }));
@@ -260,7 +249,7 @@ export function buildHoverScript(ref, { sessionFrameDepth, searchImageMap = fals
     }
     if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'not_visible' };
     if (!frame.scaleX || !frame.scaleY) return { ok: false, reason: 'covered' };
-    function hitsTargetAt(point, projected = hoverPointOf(point)) {
+    function hitsTargetAt(point, projected = projectPoint(point)) {
       let { x, y } = localHitPoint(point, projected);
       const hit = deepElementFromPoint(el.ownerDocument, x, y);
       if (!(host ? hit === el : hitOwns(hit, el))) return { ok: false };
@@ -274,7 +263,7 @@ export function buildHoverScript(ref, { sessionFrameDepth, searchImageMap = fals
     if (!hitsTargetAt(center, outer).ok) {
       ${searchImageMap ? `const point = host && findUncoveredPoint(rect, center, false, hitsTargetAt, el.ownerDocument.defaultView).point;
       if (!point) return { ok: false, reason: 'covered' };
-      outer = hoverPointOf(point);` : `return host ? { ok: false, reason: 'covered', searchImageMap: true } : { ok: false, reason: 'covered' };`}
+      outer = projectPoint(point);` : `return host ? { ok: false, reason: 'covered', searchImageMap: true } : { ok: false, reason: 'covered' };`}
     }
     const outerView = (frame.frames.at(-1)?.doc || el.ownerDocument).defaultView;
     const result = { ok: true, ...outer };
