@@ -26,6 +26,7 @@ test('npm run lint checks unimported files and the config using their runtime en
     const undefinedFile = path.join(directory, 'extension', 'undefined.js');
     writeFileSync(undefinedFile, 'console.log(window.location, chrome.runtime, Buffer, process);\n');
     writeFileSync(path.join(directory, 'extension', 'bare.js'), "import 'fs';\n");
+    writeFileSync(path.join(directory, 'test', 'bare.js'), "import 'fs';\n");
     writeFileSync(path.join(directory, 'bridge', 'window-typos.js'), 'console.log(process.pid, name, status, event, origin, location);\n');
     writeFileSync(path.join(directory, 'scripts', 'window-typo.js'), 'console.log(location);\n');
     writeFileSync(path.join(directory, 'scripts', 'duplicate.js'), 'console.log({ key: 1, key: 2 });\n');
@@ -38,7 +39,8 @@ test('npm run lint checks unimported files and the config using their runtime en
     assert.match(result.stdout, /syntax-error\.js[\s\S]*Parsing error/);
     assert.match(result.stdout, /unused-binding\.js[\s\S]*unusedRegressionBinding.*no-unused-vars/);
 
-    assert.match(result.stdout, /bare\.js[^\n]*\n[^\n]*no-restricted-imports/);
+    assert.match(result.stdout, /extension[/\\]bare\.js[^\n]*\n[^\n]*no-restricted-imports/);
+    assert.match(result.stdout, /test[/\\]bare\.js[^\n]*\n[^\n]*no-restricted-imports/);
     assert.match(result.stdout, /duplicate\.js[^\n]*\n[^\n]*no-dupe-keys/);
     assert.match(result.stdout, /eslint\.config\.js[^\n]*\n[^\n]*missingConfigBinding.*no-undef/);
     assert.match(result.stdout, /window-typo\.js[^\n]*\n[^\n]*'location' is not defined/);
@@ -136,10 +138,16 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['eslint.config.js', "await import('path');", 'no-restricted-syntax'],
     ['eslint.config.js', "import 'node:module';"],
     ['test/module.js', "import 'fs';", 'no-restricted-imports'],
+    ['test/module.js', "import 'fs/promises';", 'no-restricted-imports'],
+    ['test/module.js', "export * from 'path';", 'no-restricted-imports'],
     ['test/module.js', "await import('path');", 'no-restricted-syntax'],
     ['test/module.js', 'await import(`fs`);', 'no-restricted-syntax'],
     ['test/module.js', "import 'node:fs';"],
     ['test/module.js', "await import('node:path');"],
+    ['test/module.js', "import 'ws';"],
+    ['test/nested/module.js', "import 'fs';", 'no-restricted-imports'],
+    ['test/nested/module.js', "await import('path');", 'no-restricted-syntax'],
+    ['test/nested/module.js', "import 'node:fs';"],
   ];
 
   for (const [filePath, source, rule] of cases) {
