@@ -62,9 +62,6 @@ export function createHistoryEnabledTracker() {
   let observedEnabled;
   let observedSeq = 0;
   return {
-    get observedEnabled() {
-      return observedEnabled;
-    },
     get observedSeq() {
       return observedSeq;
     },
@@ -536,14 +533,6 @@ function cloneTurnMetrics(metrics) {
 }
 
 export class RunHistoryStore {
-  constructor() {
-    this.activeBatchId = null;
-  }
-
-  setActiveBatchId(batchId) {
-    this.activeBatchId = typeof batchId === 'string' && batchId ? batchId : null;
-  }
-
   get storage() {
     return globalThis.chrome?.storage?.local || null;
   }
@@ -778,7 +767,7 @@ export class RunHistoryStore {
   }
 
   async writeThread(thread, others, settings, now, previousSummary = null, child = null, previousChildSummary = null) {
-    const protectedBatchId = thread?.batchMeta?.batchId || child?.batchMeta?.batchId || this.activeBatchId || null;
+    const protectedBatchId = thread?.batchMeta?.batchId || child?.batchMeta?.batchId || null;
     const incoming = child ? [summarizeThread(thread), summarizeThread(child)] : [summarizeThread(thread)];
     const activeBatchIds = await this.activeBatchIds();
     let kept = pruneThreads([...incoming, ...others], settings, now, { protectedBatchId, activeBatchIds });
@@ -1018,7 +1007,7 @@ export class RunHistoryStore {
 
   async buildPrunePlan(settings, now, { protectedBatchId = null, activeBatchIds } = {}) {
     const index = await this.readIndex();
-    const batchId = protectedBatchId || this.activeBatchId || null;
+    const batchId = protectedBatchId || null;
     const observedActiveBatchIds = activeBatchIds || await this.activeBatchIds();
     let kept = pruneThreads(index, settings, now, { protectedBatchId: batchId, activeBatchIds: observedActiveBatchIds });
     let expired = index.filter((entry) => !kept.includes(entry));
