@@ -1232,7 +1232,7 @@ test('RunHistoryStore.remove ignores batch child ids and preserves parent and si
   }
 });
 
-test('RunHistoryStore.prune protects protectedBatchId children when maxEntries is lowered mid-batch', async () => {
+test('RunHistoryStore.prune protects protectedBatchId orphan children when maxEntries is lowered', async () => {
   const prevChrome = globalThis.chrome;
   globalThis.chrome = createMockChromeStorage({ historyMaxEntries: 100, historyMaxDays: 30 });
   try {
@@ -1261,7 +1261,7 @@ test('RunHistoryStore.prune protects protectedBatchId children when maxEntries i
     await store.prune(5000, { protectedBatchId: 'b_running' });
 
     for (const id of childIds) {
-      assert.ok(await store.get(id), `expected active batch child ${id} to survive prune`);
+      assert.ok(await store.get(id), `expected protected batch child ${id} to survive prune`);
     }
 
     await store.prune(6000);

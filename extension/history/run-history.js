@@ -1007,9 +1007,8 @@ export class RunHistoryStore {
 
   async buildPrunePlan(settings, now, { protectedBatchId = null, activeBatchIds } = {}) {
     const index = await this.readIndex();
-    const batchId = protectedBatchId || null;
     const observedActiveBatchIds = activeBatchIds || await this.activeBatchIds();
-    let kept = pruneThreads(index, settings, now, { protectedBatchId: batchId, activeBatchIds: observedActiveBatchIds });
+    let kept = pruneThreads(index, settings, now, { protectedBatchId, activeBatchIds: observedActiveBatchIds });
     let expired = index.filter((entry) => !kept.includes(entry));
     const prunedChildIds = await this.collectBatchChildIds(expired);
     if (prunedChildIds.size) {
