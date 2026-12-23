@@ -28,11 +28,16 @@ async function runCopyFeedback({ button, text, doc, durationMs, initialState, on
   onResult(ok, state);
   announceCopyStatus(button.ownerDocument || doc, ok);
   const timer = setTimeout(() => {
+    if (feedbackStates.get(button) !== state) return;
     onReset(state);
     feedbackTimers.delete(button);
-    if (feedbackStates.get(button) === state) feedbackStates.delete(button);
+    feedbackStates.delete(button);
   }, durationMs);
   feedbackTimers.set(button, timer);
+}
+
+function toResolver(value) {
+  return typeof value === 'function' ? value : () => value;
 }
 
 export async function copyWithFeedback(button, text, size) {
@@ -50,26 +55,33 @@ export async function copyWithFeedback(button, text, size) {
   });
 }
 
-export function createInlineCopyButton(value, { label = () => t('diag.copy'), doc = document } = {}) {
-  const resolveLabel = typeof label === 'function' ? label : () => label;
+export function createInlineCopyButton(value, {
+  label,
+  ariaLabel,
+  copiedLabel = () => t('copyFeedback.done'),
+  failedLabel = () => t('copyFeedback.failed'),
+  doc = document,
+} = {}) {
+  const resolveLabel = toResolver(label);
+  const resolveAriaLabel = ariaLabel === undefined ? resolveLabel : toResolver(ariaLabel);
+  const resolveCopiedLabel = toResolver(copiedLabel);
+  const resolveFailedLabel = toResolver(failedLabel);
   const button = doc.createElement('button');
   button.type = 'button';
   button.className = 'btn btn-secondary btn-sm inline-copy-btn';
   button.textContent = resolveLabel();
-  button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
+  button.setAttribute('aria-label', resolveAriaLabel());
   button.onclick = () => runCopyFeedback({
     button,
     text: value,
     doc,
     durationMs: 1500,
     onResult: (ok) => {
-      const feedback = t(ok ? 'diag.copied' : 'diag.copyFailed');
-      button.textContent = feedback;
-      button.setAttribute('aria-label', feedback);
+      button.textContent = ok ? resolveCopiedLabel() : resolveFailedLabel();
     },
     onReset: () => {
       button.textContent = resolveLabel();
-      button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
+      button.setAttribute('aria-label', resolveAriaLabel());
     },
   });
   return button;

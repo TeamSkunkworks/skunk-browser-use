@@ -146,7 +146,12 @@ export function createConnectionController({
       nodes.push(code);
       if (part.copy && part.code) {
         nodes.push(document.createTextNode(' '));
-        nodes.push(createInlineCopyButton(part.code));
+        nodes.push(createInlineCopyButton(part.code, {
+          label: () => t('diag.copy'),
+          ariaLabel: () => t('diag.copyValueAria', { value: part.code }),
+          copiedLabel: () => t('diag.copied'),
+          failedLabel: () => t('diag.copyFailed'),
+        }));
       }
     }
     target.replaceChildren(...nodes);

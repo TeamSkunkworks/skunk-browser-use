@@ -294,7 +294,13 @@ function appendGuidanceWithCopy(container, text, doc) {
   const actions = doc.createElement('div');
   actions.className = 'diag-copy-actions';
   for (const value of matches) {
-    actions.append(createInlineCopyButton(value, { label: () => t('diag.copyValue', { value }), doc }));
+    actions.append(createInlineCopyButton(value, {
+      label: () => t('diag.copyValue', { value }),
+      ariaLabel: () => t('diag.copyValueAria', { value }),
+      copiedLabel: () => t('diag.copied'),
+      failedLabel: () => t('diag.copyFailed'),
+      doc,
+    }));
   }
   container.append(actions);
 }
