@@ -213,7 +213,7 @@ test('runBatchSequentially cancels all rows before row 0 when already cancelled'
   for (const record of results) {
     assert.equal(Object.hasOwn(record, 'totalTokensPartial'), false);
   }
-  assert.equal(summarizeBatchOutcome(results, stopReason), 'stopped');
+  assert.equal(summarizeBatchOutcome(results), 'stopped');
 });
 
 test('formatBatchRefusalReason maps refusal keys to localized refuse.* messages', () => {
