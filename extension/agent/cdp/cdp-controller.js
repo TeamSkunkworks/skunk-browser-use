@@ -263,7 +263,7 @@ export class CdpController extends CdpSessionManager {
   }
 
   absorbFrameElements(snapshot, inner, offset, meta) {
-    return frameGeometry.absorbFrameElements(this, snapshot, inner, offset, meta);
+    return frameGeometry.absorbFrameElements(snapshot, inner, offset, meta);
   }
 
   async eachChildFrame(target, options = {}, visit) {
@@ -1591,7 +1591,7 @@ export class CdpController extends CdpSessionManager {
   }
 
   guardDocumentExpression(expression, verified) {
-    return input.guardDocumentExpression(this, expression, verified);
+    return input.guardDocumentExpression(expression, verified);
   }
 
   async verifyScopedInputFocus(rootTarget, scoped, verified, ref) {
@@ -1635,7 +1635,7 @@ export class CdpController extends CdpSessionManager {
   }
 
   frameHostChain(frameId, frameParents) {
-    return frameGeometry.frameHostChain(this, frameId, frameParents);
+    return frameGeometry.frameHostChain(frameId, frameParents);
   }
 
   async childFrameHostId(target, cand, commandOptions) {
@@ -1691,7 +1691,7 @@ export class CdpController extends CdpSessionManager {
   }
 
   rememberStoredSecrets(storedSecrets, marker, values, identity = undefined, domains = undefined, entryHost = undefined, entryOrigin = undefined) {
-    return input.rememberStoredSecrets(this, storedSecrets, marker, values, identity, domains, entryHost, entryOrigin);
+    return input.rememberStoredSecrets(storedSecrets, marker, values, identity, domains, entryHost, entryOrigin);
   }
 
   async typeInScope(rootTarget, scoped, options) {

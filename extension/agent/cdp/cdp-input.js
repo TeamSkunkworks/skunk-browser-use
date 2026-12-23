@@ -618,7 +618,7 @@ export async function verifyScopedSource(controller, scoped, { sourceAllowed, ex
   return { ok: true, url: source.url, origin: source.origin };
 }
 
-export function guardDocumentExpression(controller, expression, verified) {
+export function guardDocumentExpression(expression, verified) {
   if (!verified?.url) return expression;
   return `(() => location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin
       ? (${expression})
@@ -794,7 +794,7 @@ export function retainSameOriginStoredSecrets(controller, tabId, frameUrl = '') 
   if (!storedSecrets.size) controller.storedSecretsByTab.delete(tabId);
 }
 
-export function rememberStoredSecrets(controller, storedSecrets, marker, values, identity = null, domains = null, entryHost = '', entryOrigin = '') {
+export function rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null, entryHost = '', entryOrigin = '') {
   const normalizedDomains = Array.isArray(domains) ? [...domains] : [];
   const normalizedEntryHost = typeof entryHost === 'string' ? entryHost : '';
   const normalizedEntryOrigin = parseSecretOrigin(entryOrigin);
