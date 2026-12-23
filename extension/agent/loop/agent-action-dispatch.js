@@ -2,11 +2,49 @@ import { mcpGoalSourceAllowed } from '../../mcp/mcp-policy.js';
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from '../cdp/cdp-controller.js';
 import { invalidUrlReason, normalizeUrl } from './agent-loop-utils.js';
 
+function readControllerLogs(loop, hasMcpHostFilter, logsKey, formatRow, detailMethod) {
+  if (hasMcpHostFilter) {
+    const rows = (loop.cdpController[logsKey] || [])
+      .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, loop.mcpAllowedHosts));
+    return { ok: true, detail: rows.slice(-40).map(formatRow).join('\n') || '(empty)' };
+  }
+  return { ok: true, detail: loop.cdpController[detailMethod]?.() || '(empty)' };
+}
+
+async function readWithDownloadSource(loop, kind, cdpMethod, options, { action, tabId, frame, sourceGuard, signal, document }) {
+  const sourceUrl = await loop.tabs.currentTabUrl(tabId);
+  loop.assertRunTimeRemaining(signal);
+  const result = await loop.cdpController[cdpMethod](tabId, {
+    ...options,
+    ...frame,
+    ...sourceGuard,
+  });
+  loop.assertRunTimeRemaining(signal);
+  loop.downloads.storeDownloadSource(kind, action, tabId, result, sourceUrl, document);
+  return result;
+}
+
+async function stepHistory(loop, tabId, method, detail) {
+  if (!chrome.tabs[method]) return { ok: false, reason: 'tabs_unavailable' };
+  try {
+    await chrome.tabs[method](tabId);
+  } catch (error) {
+    if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
+    return { ok: false, reason: 'no_history' };
+  }
+  loop.downloads.clearDownloadSources();
+  return { ok: true, detail };
+}
+
 export async function dispatchActionSwitch(loop, action, targetElement, actionType, tabId, frame, { enterDestination, activation, sourceOrigin, connectionGeneration }, riskyApproval = null, document = null) {
   const signal = loop.abortController?.signal;
-  const goalGuards = loop.mcpGoal && loop.mcpAllowedHosts.length
+  const hasMcpHostFilter = Boolean(loop.mcpGoal && loop.mcpAllowedHosts.length);
+  const goalGuards = hasMcpHostFilter
     ? loop.actionGuard.goalDispatchOptions(action, targetElement, actionType, tabId, { activation, sourceOrigin })
     : null;
+  const sourceGuard = hasMcpHostFilter
+    ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, loop.mcpAllowedHosts) }
+    : {};
 
   switch (actionType) {
     case 'snapshot':
@@ -52,61 +90,27 @@ export async function dispatchActionSwitch(loop, action, targetElement, actionTy
         code: riskyApproval?.actionType === 'javascript' ? riskyApproval.code : action.code || action.script || action.text || '',
         maxLength: action.maxLength,
       });
-    case 'read_console': {
-      if (loop.mcpGoal && loop.mcpAllowedHosts.length) {
-        const rows = (loop.cdpController.consoleLogs || [])
-          .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, loop.mcpAllowedHosts));
-        return { ok: true, detail: rows.slice(-40).map(formatConsoleRow).join('\n') || '(empty)' };
-      }
-      return { ok: true, detail: loop.cdpController.consoleDetail?.() || '(empty)' };
-    }
+    case 'read_console':
+      return readControllerLogs(loop, hasMcpHostFilter, 'consoleLogs', formatConsoleRow, 'consoleDetail');
 
-    case 'read_network': {
-      if (loop.mcpGoal && loop.mcpAllowedHosts.length) {
-        const rows = (loop.cdpController.networkLogs || [])
-          .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, loop.mcpAllowedHosts));
-        return { ok: true, detail: rows.slice(-40).map(formatNetworkRow).join('\n') || '(empty)' };
-      }
-      return { ok: true, detail: loop.cdpController.networkDetail?.() || '(empty)' };
-    }
+    case 'read_network':
+      return readControllerLogs(loop, hasMcpHostFilter, 'networkLogs', formatNetworkRow, 'networkDetail');
 
-    case 'read': {
-      const sourceTabId = tabId;
-      const sourceUrl = await loop.tabs.currentTabUrl(sourceTabId);
-      loop.assertRunTimeRemaining(signal);
-      const result = await loop.cdpController.readText(sourceTabId, {
+    case 'read':
+      return readWithDownloadSource(loop, 'read', 'readText', {
         ref: action.ref,
         cursor: action.cursor || '',
         maxLength: action.maxLength,
-        ...frame,
-        ...(loop.mcpGoal && loop.mcpAllowedHosts.length
-          ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, loop.mcpAllowedHosts) }
-          : {}),
-      });
-      loop.assertRunTimeRemaining(signal);
-      loop.downloads.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document);
-      return result;
-    }
+      }, { action, tabId, frame, sourceGuard, signal, document });
 
-    case 'extract_table': {
-      const sourceTabId = tabId;
-      const sourceUrl = await loop.tabs.currentTabUrl(sourceTabId);
-      loop.assertRunTimeRemaining(signal);
-      const result = await loop.cdpController.extractTable(sourceTabId, {
+    case 'extract_table':
+      return readWithDownloadSource(loop, 'extract_table', 'extractTable', {
         ref: action.ref,
         cursor: action.cursor || '',
         maxRows: action.maxRows,
         maxLength: action.maxLength,
         format: action.format,
-        ...frame,
-        ...(loop.mcpGoal && loop.mcpAllowedHosts.length
-          ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, loop.mcpAllowedHosts) }
-          : {}),
-      });
-      loop.assertRunTimeRemaining(signal);
-      loop.downloads.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document);
-      return result;
-    }
+      }, { action, tabId, frame, sourceGuard, signal, document });
 
     case 'wait':
       return loop.cdpController.waitFor(tabId, {
@@ -117,16 +121,12 @@ export async function dispatchActionSwitch(loop, action, targetElement, actionTy
         timeoutMs: action.timeoutMs,
         signal: loop.abortController?.signal,
         ...frame,
-        ...(loop.mcpGoal && loop.mcpAllowedHosts.length
-          ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, loop.mcpAllowedHosts) }
-          : {}),
+        ...sourceGuard,
       });
 
     case 'find_search':
       return loop.cdpController.findSearch(tabId, {
-        ...(loop.mcpGoal && loop.mcpAllowedHosts.length
-          ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, loop.mcpAllowedHosts) }
-          : {}),
+        ...sourceGuard,
       });
 
     case 'list_tools':
@@ -167,28 +167,8 @@ export async function dispatchActionSwitch(loop, action, targetElement, actionTy
       const go = String(action.go || '').toLowerCase();
       if (!go) return { ok: false, reason: 'bad_args' };
       if (typeof chrome === 'undefined' || !chrome.tabs) return { ok: false, reason: 'tabs_unavailable' };
-      if (go === 'back') {
-        if (!chrome.tabs.goBack) return { ok: false, reason: 'tabs_unavailable' };
-        try {
-          await chrome.tabs.goBack(tabId);
-        } catch (error) {
-          if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
-          return { ok: false, reason: 'no_history' };
-        }
-        loop.downloads.clearDownloadSources();
-        return { ok: true, detail: 'back' };
-      }
-      if (go === 'forward') {
-        if (!chrome.tabs.goForward) return { ok: false, reason: 'tabs_unavailable' };
-        try {
-          await chrome.tabs.goForward(tabId);
-        } catch (error) {
-          if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
-          return { ok: false, reason: 'no_history' };
-        }
-        loop.downloads.clearDownloadSources();
-        return { ok: true, detail: 'forward' };
-      }
+      if (go === 'back') return stepHistory(loop, tabId, 'goBack', 'back');
+      if (go === 'forward') return stepHistory(loop, tabId, 'goForward', 'forward');
       if (go !== 'reload' || !chrome.tabs.reload) return { ok: false, reason: go === 'reload' ? 'tabs_unavailable' : 'bad_history' };
       await chrome.tabs.reload(tabId);
       loop.downloads.clearDownloadSources();
@@ -239,9 +219,7 @@ export async function dispatchActionSwitch(loop, action, targetElement, actionTy
     case 'find':
       return loop.cdpController.find(tabId, {
         query: loop.secretVault.redact(action.query || action.text || ''),
-        ...(loop.mcpGoal && loop.mcpAllowedHosts.length
-          ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, loop.mcpAllowedHosts) }
-          : {}),
+        ...sourceGuard,
       });
 
     case 'type':
