@@ -433,11 +433,11 @@ test('the background retries the same watch occurrence after a failed settings r
       remove: async (id) => { tabs.delete(id); },
     },
     debugger: {
-      attach: (_target, _version, reply) => reply(),
-      detach: (_target, reply) => reply(),
-      sendCommand: (_target, _method, _params, reply) => {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async () => {
         if (++observations === 1) rejectReload = true;
-        reply({ result: { value: { url, text: 'price: 20' } } });
+        return { result: { value: { url, text: 'price: 20' } } };
       },
     },
     notifications: { create: async (_id, { title }) => { notifications.push(title); } },
@@ -2333,13 +2333,12 @@ test('background watch check does not notify or overwrite baseline and timestamp
       remove: async () => {},
     },
     debugger: {
-      attach: (_target, _version, cb) => cb(),
-      detach: (_target, cb) => cb(),
-      sendCommand: (_target, _method, _params, cb) => {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async () => {
         readStarted();
-        readGate.then(() => {
-          cb({ result: { value: { url: 'https://example.com/news', text: 'header\nprice: 20' } } });
-        });
+        await readGate;
+        return { result: { value: { url: 'https://example.com/news', text: 'header\nprice: 20' } } };
       },
     },
   };

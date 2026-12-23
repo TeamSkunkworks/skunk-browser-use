@@ -120,17 +120,15 @@ function installChromeMock() {
       detached: [],
       commands: [],
       readResult: { url: 'https://example.com/news', text: 'price: 20' },
-      attach(target, version, callback) {
+      async attach(target, version) {
         this.attached.push({ tabId: target.tabId, version });
-        callback();
       },
-      sendCommand(target, method, params, callback) {
+      async sendCommand(target, method, params) {
         this.commands.push({ tabId: target.tabId, method, params });
-        callback({ result: { value: this.readResult } });
+        return { result: { value: this.readResult } };
       },
-      async detach(target, callback) {
+      async detach(target) {
         this.detached.push(target.tabId);
-        callback?.();
       },
     },
     sidePanel,
@@ -488,9 +486,9 @@ test('watch read failures notify with a reason and forget a tab already closed b
   const chromeMock = installChromeMock();
   t.after(() => { globalThis.chrome = previous; });
   chromeMock.tabs.records.set(42, { id: 42, active: true, windowId: 1 });
-  chromeMock.debugger.sendCommand = (_target, _method, _params, callback) => {
+  chromeMock.debugger.sendCommand = async () => {
     chromeMock.tabs.records.delete(900);
-    callback({ exceptionDetails: {} });
+    return { exceptionDetails: {} };
   };
   const notified = Promise.withResolvers();
   const createNotification = chromeMock.notifications.create.bind(chromeMock.notifications);
@@ -514,6 +512,59 @@ test('watch read failures notify with a reason and forget a tab already closed b
   assert.deepEqual(chromeMock.debugger.detached, [900]);
   assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
   assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+});
+
+test('watch read reports unreadable failure and cleans up debugger when attach or sendCommand rejects', async (t) => {
+  for (const [label, configureMock, expectedDetached] of [
+    [
+      'sendCommand-rejects',
+      (chromeMock) => {
+        chromeMock.debugger.sendCommand = async () => {
+          throw new Error('Cannot evaluate on target');
+        };
+      },
+      [900],
+    ],
+    [
+      'attach-rejects',
+      (chromeMock) => {
+        chromeMock.debugger.attach = async () => {
+          throw new Error('Cannot attach to this target');
+        };
+      },
+      [],
+    ],
+  ]) {
+    await t.test(label, async (st) => {
+      const previous = globalThis.chrome;
+      const chromeMock = installChromeMock();
+      st.after(() => { globalThis.chrome = previous; });
+      chromeMock.tabs.records.set(42, { id: 42, active: true, windowId: 1 });
+      configureMock(chromeMock);
+      const notified = Promise.withResolvers();
+      const createNotification = chromeMock.notifications.create.bind(chromeMock.notifications);
+      chromeMock.notifications.create = async (...args) => {
+        const id = await createNotification(...args);
+        notified.resolve();
+        return id;
+      };
+      await import(`${BACKGROUND_URL}?watch-debugger-${label}`);
+      await new SchedulerManager().saveShortcut({
+        command: `/watch-${label}`, title: '가격 감시', prompt: 'price',
+        schedule: { enabled: true, type: 'watch', url: 'https://example.com/news', intervalMinutes: 15, mode: 'notify' },
+      });
+      await new Promise((resolve) => {
+        void chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+      });
+      await notified.promise;
+      await new Promise(setImmediate);
+
+      assert.deepEqual(chromeMock.notifications.created.map(({ options }) => options.message), ['가격 감시 · 페이지 본문 읽기 실패']);
+      assert.deepEqual(chromeMock.debugger.detached, expectedDetached);
+      assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
+      assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+    });
+  }
 });
 
 test('background ignores empty messages and can check schedules without session storage', async (t) => {
