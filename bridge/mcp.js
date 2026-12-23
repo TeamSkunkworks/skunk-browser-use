@@ -229,7 +229,7 @@ export function takeStdioMessages(buffer, {
   let headerScan = null;
   let needBytes = 0;
   let rest = buffer;
-  const skipDeclaredBody = (bodyStart, declared) => {
+  const skipBodyOrExhaust = (bodyStart, declared) => {
     if (declared.trusted) {
       const available = rest.length - bodyStart;
       if (available >= declared.length) {
@@ -289,8 +289,8 @@ export function takeStdioMessages(buffer, {
             rest = rest.subarray(bodyStart);
             continue;
           }
-          if (skipDeclaredBody(bodyStart, declared)) continue;
-          break;
+          if (!skipBodyOrExhaust(bodyStart, declared)) break;
+          continue;
         }
         if (!declared) {
           rest = rest.subarray(bodyStart);
@@ -298,8 +298,8 @@ export function takeStdioMessages(buffer, {
         }
         if (!declared.trusted || declared.length > bodyLimit) {
           errors.push('Request too large');
-          if (skipDeclaredBody(bodyStart, declared)) continue;
-          break;
+          if (!skipBodyOrExhaust(bodyStart, declared)) break;
+          continue;
         }
         if (rest.length < bodyStart + declared.length) {
           needBytes = bodyStart + declared.length;

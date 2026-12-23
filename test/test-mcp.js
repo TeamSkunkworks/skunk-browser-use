@@ -2363,90 +2363,131 @@ test('stdio framing skips header lines that precede Content-Length', () => {
   assert.equal(taken.rest.length, 0);
 });
 
-test('takeStdioMessages recovers after complete and partial body skips for untrusted lengths and oversized frames', () => {
+test('takeStdioMessages recovers after complete and partial body skips for untrusted lengths and oversized frames', async (t) => {
   const limits = { bodyLimit: 16, headerLimit: 32 };
   const next = '{"id":1}';
-
-  const untrustedComplete = takeStdioMessages(
-    Buffer.from(`Content-Length: nope\r\n\r\nignored-body\n${next}\n`),
-    limits,
-  );
-  assert.deepEqual(untrustedComplete.errors, ['Request too large']);
-  assert.deepEqual(untrustedComplete.messages, [next]);
-  assert.equal(untrustedComplete.rest.length, 0);
-  assert.equal(untrustedComplete.skipBytes, 0);
-  assert.equal(untrustedComplete.skipUntilNewline, false);
-
-  const untrustedPartial = takeStdioMessages(
-    Buffer.from('Content-Length: nope\r\n\r\nignored-without-newline'),
-    limits,
-  );
-  assert.deepEqual(untrustedPartial.errors, ['Request too large']);
-  assert.deepEqual(untrustedPartial.messages, []);
-  assert.equal(untrustedPartial.rest.length, 0);
-  assert.equal(untrustedPartial.skipBytes, 0);
-  assert.equal(untrustedPartial.skipUntilNewline, true);
-
-  const oversizedBodyComplete = takeStdioMessages(
-    Buffer.from(`Content-Length: 20\r\n\r\n${'x'.repeat(20)}${next}\n`),
-    limits,
-  );
-  assert.deepEqual(oversizedBodyComplete.errors, ['Request too large']);
-  assert.deepEqual(oversizedBodyComplete.messages, [next]);
-  assert.equal(oversizedBodyComplete.rest.length, 0);
-  assert.equal(oversizedBodyComplete.skipBytes, 0);
-  assert.equal(oversizedBodyComplete.skipUntilNewline, false);
-
-  const oversizedBodyPartial = takeStdioMessages(
-    Buffer.from(`Content-Length: 20\r\n\r\n${'x'.repeat(7)}`),
-    limits,
-  );
-  assert.deepEqual(oversizedBodyPartial.errors, ['Request too large']);
-  assert.deepEqual(oversizedBodyPartial.messages, []);
-  assert.equal(oversizedBodyPartial.rest.length, 0);
-  assert.equal(oversizedBodyPartial.skipBytes, 13);
-  assert.equal(oversizedBodyPartial.skipUntilNewline, false);
-
   const pad = `X-Pad: ${'a'.repeat(32)}\r\n`;
-  const oversizedHeaderTrustedComplete = takeStdioMessages(
-    Buffer.from(`Content-Length: 10\r\n${pad}\r\n${'y'.repeat(10)}${next}\n`),
-    limits,
-  );
-  assert.deepEqual(oversizedHeaderTrustedComplete.errors, ['Header too large']);
-  assert.deepEqual(oversizedHeaderTrustedComplete.messages, [next]);
-  assert.equal(oversizedHeaderTrustedComplete.rest.length, 0);
-  assert.equal(oversizedHeaderTrustedComplete.skipBytes, 0);
-  assert.equal(oversizedHeaderTrustedComplete.skipUntilNewline, false);
 
-  const oversizedHeaderTrustedPartial = takeStdioMessages(
-    Buffer.from(`Content-Length: 10\r\n${pad}\r\n${'y'.repeat(4)}`),
-    limits,
-  );
-  assert.deepEqual(oversizedHeaderTrustedPartial.errors, ['Header too large']);
-  assert.deepEqual(oversizedHeaderTrustedPartial.messages, []);
-  assert.equal(oversizedHeaderTrustedPartial.rest.length, 0);
-  assert.equal(oversizedHeaderTrustedPartial.skipBytes, 6);
-  assert.equal(oversizedHeaderTrustedPartial.skipUntilNewline, false);
+  await t.test('untrusted complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: nope\r\n\r\nignored-body\n${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
 
-  const oversizedHeaderUntrustedComplete = takeStdioMessages(
-    Buffer.from(`Content-Length: bad\r\n${pad}\r\nignored\n${next}\n`),
-    limits,
-  );
-  assert.deepEqual(oversizedHeaderUntrustedComplete.errors, ['Header too large']);
-  assert.deepEqual(oversizedHeaderUntrustedComplete.messages, [next]);
-  assert.equal(oversizedHeaderUntrustedComplete.rest.length, 0);
-  assert.equal(oversizedHeaderUntrustedComplete.skipBytes, 0);
-  assert.equal(oversizedHeaderUntrustedComplete.skipUntilNewline, false);
+  await t.test('untrusted partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from('Content-Length: nope\r\n\r\nignored-without-newline'),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, true);
+  });
 
-  const oversizedHeaderUntrustedPartial = takeStdioMessages(
-    Buffer.from(`Content-Length: bad\r\n${pad}\r\nstill-no-newline`),
-    limits,
-  );
-  assert.deepEqual(oversizedHeaderUntrustedPartial.errors, ['Header too large']);
-  assert.deepEqual(oversizedHeaderUntrustedPartial.messages, []);
-  assert.equal(oversizedHeaderUntrustedPartial.rest.length, 0);
-  assert.equal(oversizedHeaderUntrustedPartial.skipBytes, 0);
-  assert.equal(oversizedHeaderUntrustedPartial.skipUntilNewline, true);
+  await t.test('body at exact bodyLimit is delivered', () => {
+    const exactBody = 'x'.repeat(16);
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 16\r\n\r\n${exactBody}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, []);
+    assert.deepEqual(taken.messages, [exactBody, next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('body at bodyLimit + 1 is rejected', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 17\r\n\r\n${'x'.repeat(17)}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized body complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 20\r\n\r\n${'x'.repeat(20)}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized body partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 20\r\n\r\n${'x'.repeat(7)}`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Request too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 13);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with trusted length complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 10\r\n${pad}\r\n${'y'.repeat(10)}${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with trusted length partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: 10\r\n${pad}\r\n${'y'.repeat(4)}`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 6);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with untrusted length complete', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: bad\r\n${pad}\r\nignored\n${next}\n`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, [next]);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, false);
+  });
+
+  await t.test('oversized header with untrusted length partial', () => {
+    const taken = takeStdioMessages(
+      Buffer.from(`Content-Length: bad\r\n${pad}\r\nstill-no-newline`),
+      limits,
+    );
+    assert.deepEqual(taken.errors, ['Header too large']);
+    assert.deepEqual(taken.messages, []);
+    assert.equal(taken.rest.length, 0);
+    assert.equal(taken.skipBytes, 0);
+    assert.equal(taken.skipUntilNewline, true);
+  });
 });
 
 test('stdio returns the JSON-RPC parse error code for malformed JSON', async () => {
