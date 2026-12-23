@@ -8,6 +8,7 @@ import {
   DRIVE_TYPE_UNCONFIRMED_ERROR,
   linkPointsToRemoteShare,
   POSIX_FS_UNCONFIRMED_ERROR,
+  posixPathAccess,
   posixPathError,
   REMOTE_SHARE_ERROR,
   remoteShareError,
@@ -118,3 +119,143 @@ test('Windows refuses non-drive device paths and symlink targets before probing 
     }
   }
 });
+
+test('loadDriveTypes coalesces concurrent queries and reloads after fulfillment or rejection', async (t) => {
+  const callbacks = [];
+  const execFile = childProcess.execFile;
+  childProcess.execFile = (file, args, options, callback) => {
+    callbacks.push(callback);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.execFile = execFile;
+    syncBuiltinESMExports();
+  });
+  const { readDriveType } = await import('../bridge/local/remote-share.js?test-drive-single-flight');
+  const firstC = readDriveType('C');
+  const firstD = readDriveType('D');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(callbacks.length, 1);
+  callbacks[0](null, { stdout: 'C:3\nD:4\n' });
+  assert.deepEqual(await Promise.all([firstC, firstD]), [3, 4]);
+
+  const second = readDriveType('C');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(callbacks.length, 2);
+  callbacks[1](new Error('powershell failed'));
+  assert.equal(await second, null);
+
+  const third = readDriveType('C');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(callbacks.length, 3);
+  callbacks[2](null, { stdout: 'C:3\n' });
+  assert.equal(await third, 3);
+});
+
+test('loadPosixMounts coalesces concurrent queries and reloads after fulfillment or rejection', async (t) => {
+  const pending = [];
+  if (process.platform === 'linux') {
+    t.mock.method(fs.promises, 'readFile', (filePath) => {
+      assert.equal(filePath, '/proc/mounts');
+      return new Promise((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+    });
+  } else {
+    const execFile = childProcess.execFile;
+    childProcess.execFile = (file, args, options, callback) => {
+      assert.equal(file, 'mount');
+      pending.push({
+        resolve: (stdout) => callback(null, { stdout }),
+        reject: (err) => callback(err),
+      });
+    };
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.execFile = execFile;
+      syncBuiltinESMExports();
+    });
+  }
+  const mod = process.platform === 'linux'
+    ? { posixPathAccess }
+    : await import('../bridge/local/remote-share.js?test-posix-single-flight');
+  const mountText = process.platform === 'linux'
+    ? '/dev/sda1 / ext4 rw,relatime 0 0\n'
+    : '/dev/disk1 on / (apfs, local, journaled)\n';
+
+  const first = mod.posixPathAccess('/tmp/a');
+  const second = mod.posixPathAccess('/tmp/b');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 1);
+  pending[0].resolve(mountText);
+  assert.deepEqual(await Promise.all([first, second]), ['local', 'local']);
+
+  const failed = mod.posixPathAccess('/tmp/c');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 2);
+  pending[1].reject(new Error('mount lookup failed'));
+  assert.equal(await failed, 'unknown');
+
+  const recovered = mod.posixPathAccess('/tmp/d');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 3);
+  pending[2].resolve(mountText);
+  assert.equal(await recovered, 'local');
+});
+
+test('POSIX and Windows lstat handlers ignore missing-path codes and rethrow other errors', async (t) => {
+  let lstatError = null;
+  t.mock.method(fs.promises, 'lstat', async () => {
+    throw lstatError;
+  });
+  t.mock.method(fs.promises, 'readlink', async (target) => {
+    assert.equal(target, 'C:\\entry');
+    return 'C:\\missing\\file.txt';
+  });
+
+  for (const code of ['ENOENT', 'ENOTDIR', 'ENOTFOUND', 'EINVAL']) {
+    lstatError = Object.assign(new Error(`lstat ${code}`), { code });
+    assert.equal(await posixPathError('/missing/file.txt', localMounts), null, `posix ${code}`);
+    assert.equal(await linkPointsToRemoteShare('C:\\entry', fixedDrive), false, `win32 ${code}`);
+  }
+
+  lstatError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  await assert.rejects(posixPathError('/denied/file.txt', localMounts), {
+    code: 'EACCES',
+    message: 'permission denied',
+  });
+  await assert.rejects(linkPointsToRemoteShare('C:\\entry', fixedDrive), {
+    code: 'EACCES',
+    message: 'permission denied',
+  });
+});
+
+test('posixPathError and posixTargetError preserve loopback and remote UNC precedence', async (t) => {
+  let mountCalls = 0;
+  const countingMounts = async () => {
+    mountCalls += 1;
+    return [{ mountPoint: '/', fsType: 'apfs', local: true }];
+  };
+
+  assert.equal(await posixPathError('\\\\server\\share\\file.txt', countingMounts), REMOTE_SHARE_ERROR);
+  assert.equal(await posixPathError('//server/share/file.txt', countingMounts), REMOTE_SHARE_ERROR);
+  assert.equal(mountCalls, 0);
+
+  assert.equal(await posixPathError('\\\\localhost\\share\\file.txt', countingMounts), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(mountCalls, 1);
+  assert.equal(await posixPathError('\\\\127.0.0.1\\share\\file.txt', countingMounts), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(mountCalls, 2);
+
+  mockFilesystem(t, [
+    ['/loopback-unc', '\\\\localhost\\share\\file.txt'],
+    ['/loopback-slash-unc', '//localhost/share/file.txt'],
+    ['/remote-unc', '\\\\server\\share\\file.txt'],
+    ['/remote-slash-unc', '//server/share/file.txt'],
+  ]);
+
+  assert.equal(await posixPathError('/loopback-unc', localMounts), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(await posixPathError('/loopback-slash-unc', localMounts), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(await posixPathError('/remote-unc', localMounts), REMOTE_SHARE_ERROR);
+  assert.equal(await posixPathError('/remote-slash-unc', localMounts), REMOTE_SHARE_ERROR);
+});
+

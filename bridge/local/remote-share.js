@@ -13,6 +13,7 @@ const DRIVE_RAMDISK = 6;
 const CONFIRMED_LOCAL_DRIVE = new Set([DRIVE_NO_ROOT, DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_CDROM, DRIVE_RAMDISK]);
 const DRIVE_TYPE_TIMEOUT_MS = 8000;
 const LINK_DEPTH_LIMIT = 32;
+const MISSING_PATH_ERROR_CODES = new Set(['ENOENT', 'ENOTDIR', 'ENOTFOUND', 'EINVAL']);
 const POSIX_REMOTE_FS_TYPES = new Set([
   '9p',
   'afpfs',
@@ -93,7 +94,21 @@ const DRIVE_TYPE_COMMAND = [
   '}',
 ].join('\n');
 
-let driveQuery = null;
+function createSingleFlightLoader(query) {
+  let inFlight = null;
+  return async () => {
+    if (!inFlight) {
+      inFlight = query().finally(() => {
+        inFlight = null;
+      });
+    }
+    return inFlight;
+  };
+}
+
+function isMissingPathError(err) {
+  return MISSING_PATH_ERROR_CODES.has(err?.code);
+}
 
 function shareCandidates(target) {
   const raw = String(target ?? '');
@@ -185,14 +200,7 @@ async function queryDriveTypes() {
   return parseDriveTypes(stdout);
 }
 
-async function loadDriveTypes() {
-  if (!driveQuery) {
-    driveQuery = queryDriveTypes().finally(() => {
-      driveQuery = null;
-    });
-  }
-  return driveQuery;
-}
+const loadDriveTypes = createSingleFlightLoader(queryDriveTypes);
 
 export function createDriveTypeLookup(loadTypes = loadDriveTypes) {
   let pending = null;
@@ -350,7 +358,7 @@ async function pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen) {
     try {
       stats = await fs.promises.lstat(next);
     } catch (err) {
-      if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return false;
+      if (isMissingPathError(err)) return false;
       throw err;
     }
     if (stats.isSymbolicLink()) {
@@ -428,8 +436,6 @@ export function parsePosixMountOutput(text) {
   return mounts;
 }
 
-let posixMountQuery = null;
-
 async function queryPosixMounts() {
   if (process.platform === 'linux') {
     const text = await fs.promises.readFile('/proc/mounts', 'utf8');
@@ -444,14 +450,7 @@ async function queryPosixMounts() {
   return mounts.length > 0 ? mounts : null;
 }
 
-async function loadPosixMounts() {
-  if (!posixMountQuery) {
-    posixMountQuery = queryPosixMounts().finally(() => {
-      posixMountQuery = null;
-    });
-  }
-  return posixMountQuery;
-}
+const loadPosixMounts = createSingleFlightLoader(queryPosixMounts);
 
 export function createPosixMountLookup(loadMounts = loadPosixMounts) {
   let pending = null;
@@ -504,10 +503,24 @@ export async function posixPathAccess(targetPath, posixMountsOf = readPosixMount
   return posixMountEntryAccess(findPosixMount(targetPath, mounts));
 }
 
+function posixMountError(targetPath, mounts) {
+  const access = posixMountEntryAccess(findPosixMount(targetPath, mounts));
+  if (access === 'remote') return REMOTE_SHARE_ERROR;
+  if (access !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  return null;
+}
+
+function hasRemoteSharePrefix(value) {
+  return value.startsWith('\\\\') || /^\/\/[^/]/.test(value);
+}
+
+function isInvalidPosixPath(value) {
+  return !value.startsWith('/') || /^\/\/[^/]/.test(value);
+}
+
 async function posixComponentsError(value, mounts, depth, seen) {
-  const rootAccess = posixMountEntryAccess(findPosixMount('/', mounts));
-  if (rootAccess === 'remote') return REMOTE_SHARE_ERROR;
-  if (rootAccess !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  const rootErr = posixMountError('/', mounts);
+  if (rootErr) return rootErr;
   const parts = value.split('/').filter(Boolean);
   let current = '/';
   for (let index = 0; index < parts.length; index += 1) {
@@ -518,14 +531,13 @@ async function posixComponentsError(value, mounts, depth, seen) {
       continue;
     }
     const next = current === '/' ? `/${part}` : `${current}/${part}`;
-    const access = posixMountEntryAccess(findPosixMount(next, mounts));
-    if (access === 'remote') return REMOTE_SHARE_ERROR;
-    if (access !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+    const mountErr = posixMountError(next, mounts);
+    if (mountErr) return mountErr;
     let stats;
     try {
       stats = await fs.promises.lstat(next);
     } catch (err) {
-      if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return null;
+      if (isMissingPathError(err)) return null;
       throw err;
     }
     if (stats.isSymbolicLink()) {
@@ -535,9 +547,9 @@ async function posixComponentsError(value, mounts, depth, seen) {
       if (err) return err;
       const rest = parts.slice(index + 1);
       if (rest.length === 0) return null;
-      if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) return REMOTE_SHARE_ERROR;
+      if (hasRemoteSharePrefix(link)) return REMOTE_SHARE_ERROR;
       const resolved = path.posix.resolve(parent, link);
-      if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
+      if (isInvalidPosixPath(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
       return posixTargetError(rest.join('/'), resolved, mounts, depth + 1, seen);
     }
     current = next;
@@ -558,15 +570,14 @@ async function posixTargetComponentsError(target, mounts, depth, seen) {
 async function posixTargetError(link, parent, mounts, depth, seen) {
   if (depth > LINK_DEPTH_LIMIT) return REMOTE_SHARE_ERROR;
   if (typeof link !== 'string' || link.length === 0) return POSIX_FS_UNCONFIRMED_ERROR;
-  if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) {
+  if (hasRemoteSharePrefix(link)) {
     return isDirectRemoteShare(link) ? REMOTE_SHARE_ERROR : POSIX_FS_UNCONFIRMED_ERROR;
   }
   if (!path.posix.isAbsolute(parent)) return POSIX_FS_UNCONFIRMED_ERROR;
   const resolved = path.posix.resolve(parent, link);
-  if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
-  const targetAccess = posixMountEntryAccess(findPosixMount(resolved, mounts));
-  if (targetAccess === 'remote') return REMOTE_SHARE_ERROR;
-  if (targetAccess !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  if (isInvalidPosixPath(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
+  const mountErr = posixMountError(resolved, mounts);
+  if (mountErr) return mountErr;
   const rawTarget = link.startsWith('/') ? link : (parent === '/' ? `/${link}` : `${parent}/${link}`);
   if (rawTarget !== resolved) {
     const rawErr = await posixTargetComponentsError(rawTarget, mounts, depth, seen);
@@ -577,9 +588,7 @@ async function posixTargetError(link, parent, mounts, depth, seen) {
 
 export async function posixPathError(target, posixMountsOf = readPosixMounts) {
   const raw = String(target ?? '');
-  if (raw.startsWith('\\\\') || /^\/\/[^/]/.test(raw)) {
-    if (isDirectRemoteShare(raw)) return REMOTE_SHARE_ERROR;
-  }
+  if (hasRemoteSharePrefix(raw) && isDirectRemoteShare(raw)) return REMOTE_SHARE_ERROR;
   let mounts;
   try {
     mounts = await posixMountsOf();
@@ -588,10 +597,9 @@ export async function posixPathError(target, posixMountsOf = readPosixMounts) {
   }
   if (!Array.isArray(mounts) || mounts.length === 0) return POSIX_FS_UNCONFIRMED_ERROR;
   const normalized = path.posix.normalize(raw);
-  if (!normalized.startsWith('/') || /^\/\/[^/]/.test(normalized)) return POSIX_FS_UNCONFIRMED_ERROR;
-  const access = posixMountEntryAccess(findPosixMount(normalized, mounts));
-  if (access === 'remote') return REMOTE_SHARE_ERROR;
-  if (access !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  if (isInvalidPosixPath(normalized)) return POSIX_FS_UNCONFIRMED_ERROR;
+  const mountErr = posixMountError(normalized, mounts);
+  if (mountErr) return mountErr;
   const seen = new Set();
   const rawErr = await posixComponentsError(raw, mounts, 0, seen);
   if (rawErr) return rawErr;
