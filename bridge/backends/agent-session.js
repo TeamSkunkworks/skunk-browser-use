@@ -625,6 +625,21 @@ export class AgentSession {
     throw spent(error);
   }
 
+  async rollbackFailedStart({ generation, dir = '', closing = null, onStale = null } = {}) {
+    if (generation === undefined || this.lifecycleGeneration === generation) {
+      const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
+      await this.close();
+      if (dirClearedBeforeClose) await cleanupDirAsync(dir);
+      return;
+    }
+    if (closing) await closing;
+    if (onStale) await onStale();
+    if (dir && this.dir !== dir) {
+      activeSessionDirs.delete(dir);
+      await cleanupDirAsync(dir);
+    }
+  }
+
   async close() {
     this.advanceLifecycle();
     this.dead = true;

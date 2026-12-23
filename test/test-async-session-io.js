@@ -732,3 +732,153 @@ test('CliSession.start rejects while close() is in flight without clobbering sta
     );
   }
 });
+
+test('AgySession.start rolls back via close() on pre-generation #pathError and #closing failures', async () => {
+  const prevAgyPath = process.env.AGY_PATH;
+  const missingPath = path.join(os.tmpdir(), `missing-agy-binary-${process.pid}-${Date.now()}`);
+  process.env.AGY_PATH = missingPath;
+  let pathSession;
+  try {
+    pathSession = new AgySession({ goal: 'pre-generation path error', scope: 'browser' });
+    assert.equal(pathSession.lifecycleGeneration, 0);
+    assert.equal(pathSession.dead, false);
+    await assert.rejects(
+      pathSession.start(),
+      (err) => err instanceof Error && err.message.includes(missingPath),
+    );
+    assert.equal(pathSession.dead, true, 'pre-generation #pathError failure must roll back via close()');
+    assert.equal(pathSession.lifecycleGeneration, 2, 'close() during pre-generation rollback must advance lifecycleGeneration');
+    assert.equal(pathSession.dir, '');
+  } finally {
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    await pathSession?.close();
+  }
+
+  const closingSession = new AgySession({
+    goal: 'pre-generation closing race',
+    scope: 'browser',
+    agyPath: process.execPath,
+  });
+  closingSession.args = () => ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'];
+  let closeFinished = false;
+  let startRejectedAfterClose = false;
+  try {
+    await closingSession.start();
+    const createdDir = closingSession.dir;
+    assert.ok(createdDir && fs.existsSync(createdDir));
+
+    const closing = closingSession.close().then(() => {
+      closeFinished = true;
+    });
+    await assert.rejects(
+      closingSession.start().catch((err) => {
+        startRejectedAfterClose = closeFinished;
+        throw err;
+      }),
+      { name: 'AgentSessionError', message: 'agy session ended' },
+    );
+    await closing;
+    assert.equal(startRejectedAfterClose, true, 'pre-generation #closing failure must await in-flight close() before rejecting');
+    assert.equal(closingSession.dead, true);
+    assert.equal(closingSession.dir, '');
+    assert.equal(activeSessionDirs.has(createdDir), false);
+    assert.equal(fs.existsSync(createdDir), false);
+  } finally {
+    await closingSession.close();
+  }
+});
+
+test('CliSession.start closes stale grok probeScope before removing and cleaning up the stale directory', async () => {
+  const cp = await import('node:child_process');
+  const { promise: probeSpawned, resolve: markProbeSpawned } = Promise.withResolvers();
+  const { promise: firstEntered, resolve: markFirstEntered } = Promise.withResolvers();
+  const { promise: firstGate, resolve: releaseFirstTransport } = Promise.withResolvers();
+
+  let firstDir = '';
+  let probeClosed = false;
+  let dirExistsAtProbeClose = false;
+  let dirTrackedAtProbeClose = false;
+  let transportCalls = 0;
+  let firstTransportClosed = false;
+  let secondTransportClosed = false;
+  let probeRunPromise = null;
+
+  const cli = {
+    path: process.execPath,
+    env: process.env,
+    spawn(_args, opts) {
+      const proc = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        cwd: opts.cwd,
+        env: opts.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      proc.once('close', () => {
+        probeClosed = true;
+        dirExistsAtProbeClose = fs.existsSync(firstDir);
+        dirTrackedAtProbeClose = activeSessionDirs.has(firstDir);
+      });
+      markProbeSpawned();
+      return proc;
+    },
+  };
+
+  const adapter = {
+    supportsImages: true,
+    async createTransport({ cwd, run }) {
+      transportCalls += 1;
+      const callIndex = transportCalls;
+      if (callIndex === 1) {
+        firstDir = cwd;
+        probeRunPromise = run(['--version']).catch(() => {});
+        await probeSpawned;
+        markFirstEntered();
+        await firstGate;
+      }
+      return {
+        callIndex,
+        async request() {
+          throw new Error('should not be called');
+        },
+        async close() {
+          if (callIndex === 1) firstTransportClosed = true;
+          else secondTransportClosed = true;
+        },
+      };
+    },
+  };
+
+  const session = new CliSession({ backend: 'grok', scope: 'browser', goal: 'stale probeScope rollback' }, adapter, cli);
+  try {
+    const firstStart = session.start();
+    await firstEntered;
+    await session.start();
+    const secondDir = session.dir;
+    const secondTransport = session.transport;
+    assert.ok(firstDir && secondDir && firstDir !== secondDir);
+    assert.equal(secondTransport?.callIndex, 2);
+    assert.equal(probeClosed, false);
+    assert.equal(activeSessionDirs.has(firstDir), true);
+    assert.equal(fs.existsSync(firstDir), true);
+
+    releaseFirstTransport();
+    await assert.rejects(firstStart, { name: 'AgentSessionError', message: 'grok session ended' });
+    await probeRunPromise;
+
+    assert.equal(probeClosed, true, 'stale probeScope must be closed during rollback');
+    assert.equal(dirExistsAtProbeClose, true, 'stale probeScope must close before cleanupDirAsync removes the stale dir');
+    assert.equal(dirTrackedAtProbeClose, true, 'stale probeScope must close before activeSessionDirs.delete(dir)');
+    assert.equal(firstTransportClosed, true);
+    assert.equal(secondTransportClosed, false);
+    assert.equal(session.dead, false);
+    assert.equal(session.transport, secondTransport);
+    assert.equal(session.dir, secondDir);
+    assert.equal(activeSessionDirs.has(firstDir), false);
+    assert.equal(fs.existsSync(firstDir), false);
+    assert.equal(activeSessionDirs.has(secondDir), true);
+    assert.equal(fs.existsSync(secondDir), true);
+  } finally {
+    await session.close();
+  }
+});

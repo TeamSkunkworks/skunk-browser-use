@@ -1,6 +1,6 @@
 import os from 'node:os';
 import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from './agy-client.js';
-import { AgentSession } from './agent-session.js';
+import { AgentSession, canViewImages } from './agent-session.js';
 import { AgySession } from './agy-session.js';
 import { AgentSessionError } from './agent-session-error.js';
 import { createAgentProcessScope, diagnoseAgentCli, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
@@ -9,7 +9,6 @@ import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
 import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
-import { imageAttachmentsAllowed } from '../../extension/shared/exec-scope.js';
 
 const externalBackends = { claude: claudeBackend, codex: codexBackend, grok: grokBackend };
 const statusCache = new Map();
@@ -215,7 +214,7 @@ export class CliSession extends AgentSession {
       await this.prepareDirectory(generation);
       dir = this.dir;
       if (isStale()) throw new AgentSessionError(`${this.backend} session ended`);
-      this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
+      this.viewsImages = canViewImages(this);
       const { model, effort } = this.modelSettings;
       if (this.backend === 'grok') {
         probeScope = createAgentProcessScope(this.cli, dir, this.backend);
@@ -231,20 +230,16 @@ export class CliSession extends AgentSession {
       }
       this.transport = transport;
     } catch (err) {
-      if (this.lifecycleGeneration === generation) {
-        const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
-        await this.close();
-        if (dirClearedBeforeClose) await cleanupDirAsync(dir);
-      } else {
-        if (this.#closing) await this.#closing;
-        if (probeScope && this.#probeScope !== probeScope) {
-          await probeScope.close(new AgentSessionError(`${this.backend} session ended`)).catch(() => {});
-        }
-        if (dir && this.dir !== dir) {
-          activeSessionDirs.delete(dir);
-          await cleanupDirAsync(dir);
-        }
-      }
+      await this.rollbackFailedStart({
+        generation,
+        dir,
+        closing: this.#closing,
+        onStale: async () => {
+          if (probeScope && this.#probeScope !== probeScope) {
+            await probeScope.close(new AgentSessionError(`${this.backend} session ended`)).catch(() => {});
+          }
+        },
+      });
       throw err;
     }
   }
