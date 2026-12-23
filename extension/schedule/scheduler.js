@@ -988,7 +988,7 @@ export class SchedulerManager {
       const run = item?.watchRun;
       if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
         watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
-      if (mutate({ item, run })) await persistShortcuts(list);
+      if (await mutate({ item, run })) await persistShortcuts(list);
       return true;
     });
   }
