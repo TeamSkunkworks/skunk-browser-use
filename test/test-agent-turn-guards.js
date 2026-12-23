@@ -566,3 +566,163 @@ test('prepareTurnQuery delegates stall limit stop to loop.stopForLimit', async (
     ['stop', expectedReason, LIMIT_OUTCOME.STALL],
   ]);
 });
+
+test('AgentLoop.stopForTokenBudget uses scheduled budget reason when isScheduled is true', () => {
+  const { loop, events } = createLimitTestLoop({ isScheduled: true, maxTokens: 1000 });
+  loop.currentStep = 2;
+
+  const reason = loop.tokenBudgetReason(true);
+  const expectedReason = t('agent.budgetReachedScheduled', { max: 1000 });
+  const result = loop.stopForTokenBudget({ url: 'https://example.com/budget' }, reason);
+
+  assert.equal(reason, expectedReason);
+  assert.deepEqual(result, {
+    success: false,
+    outcome: LIMIT_OUTCOME.BUDGET,
+    reason: expectedReason,
+  });
+  assert.deepEqual(events, [
+    ['stepLog', {
+      step: 2,
+      url: 'https://example.com/budget',
+      action: 'budget',
+      reason: expectedReason,
+      badge: 'blocked',
+      status: t('step.status.tokens'),
+    }],
+    ['statusChange', { status: 'error', text: expectedReason }],
+    ['stop', expectedReason, LIMIT_OUTCOME.BUDGET],
+  ]);
+});
+
+test('AgentLoop.stopForReadChunkLimit uses scheduled reason when isScheduled is true', () => {
+  const { loop, events } = createLimitTestLoop({ isScheduled: true });
+  loop.currentStep = 3;
+  loop.consecutiveReadChunks = 5;
+  loop.lastReadChunkPartial = false;
+
+  const result = loop.stopForReadChunkLimit({ url: 'https://example.com/read' });
+  const expectedReason = t('agent.readChunksReachedScheduled', { count: 5 });
+
+  assert.deepEqual(result, {
+    aborted: true,
+    outcome: LIMIT_OUTCOME.READ_CHUNKS,
+    reason: expectedReason,
+  });
+  assert.deepEqual(events, [
+    ['stepLog', {
+      step: 3,
+      url: 'https://example.com/read',
+      action: 'read_limit',
+      reason: expectedReason,
+      badge: 'blocked',
+      status: t('step.status.read'),
+    }],
+    ['statusChange', { status: 'error', text: expectedReason }],
+    ['stop', expectedReason, LIMIT_OUTCOME.READ_CHUNKS],
+  ]);
+});
+
+test('AgentLoop.stopForRunTimeLimit uses scheduled reason when isScheduled is true', () => {
+  const { loop, events } = createLimitTestLoop({ isScheduled: true, maxDurationMs: 60000 });
+  loop.currentStep = 6;
+
+  const result = loop.stopForRunTimeLimit();
+  const expectedReason = t('agent.timeReachedScheduled', { seconds: 60 });
+
+  assert.deepEqual(result, {
+    success: false,
+    outcome: LIMIT_OUTCOME.TIME,
+    reason: expectedReason,
+  });
+  assert.deepEqual(events, [
+    ['stepLog', {
+      step: 6,
+      url: '',
+      action: 'timeout',
+      reason: expectedReason,
+      badge: 'blocked',
+      status: t('step.status.time'),
+    }],
+    ['statusChange', { status: 'error', text: expectedReason }],
+    ['stop', expectedReason, LIMIT_OUTCOME.TIME],
+  ]);
+});
+
+test('observeTurn uses scheduled step limit reason when isScheduled is true', async () => {
+  const { loop, events } = createLimitTestLoop({ isScheduled: true, maxSteps: 5 });
+  loop.currentStep = 5;
+  loop.stepOffset = 0;
+  loop.refreshSecretVault = async () => {};
+
+  const observation = await observeTurn(loop, {}, {
+    abortController: new AbortController(),
+    discardObservation: async () => false,
+    checkReadContinuation: () => {},
+    restoreReadContinuation: () => {},
+  });
+  const expectedReason = '예약 실행 최대 스텝(5)에 도달하여 작업을 중단했습니다.';
+
+  assert.deepEqual(observation, {
+    result: {
+      success: false,
+      outcome: LIMIT_OUTCOME.STEPS,
+      reason: expectedReason,
+    },
+  });
+  assert.deepEqual(events, [
+    ['stepLog', {
+      step: 5,
+      url: '',
+      action: 'timeout',
+      reason: expectedReason,
+      badge: 'blocked',
+      status: '스텝 초과',
+    }],
+    ['statusChange', { status: 'error', text: expectedReason }],
+    ['stop', expectedReason, LIMIT_OUTCOME.STEPS],
+  ]);
+});
+
+test('prepareTurnQuery uses scheduled stall limit reason when isScheduled is true', async () => {
+  const { loop, events } = createLimitTestLoop({ isScheduled: true, maxUnchangedSteps: 2 });
+  const snapshot = {
+    url: 'https://example.com/stalled',
+    title: 'Stalled',
+    visibleText: 'same content',
+    interactiveElements: [],
+  };
+  loop.currentStep = 7;
+  loop.consecutiveUnchangedSignatures = 1;
+  loop.lastSignature = stallSignature(snapshot);
+  loop.lastExactSignature = pageSignature(snapshot);
+  loop.repeatState = { lastActionType: 'click', lastActionRef: '1', lastActionYielded: false };
+
+  const prepared = await prepareTurnQuery(
+    loop,
+    {},
+    { snapshot, document: null, stepBackup: {} },
+    { replayInputs: {}, discardObservation: async () => false },
+  );
+  const expectedReason = '페이지 변화 없는 상태가 2스텝 연속 지속되어 작업을 중단했습니다.';
+
+  assert.deepEqual(prepared, {
+    result: {
+      success: false,
+      outcome: LIMIT_OUTCOME.STALL,
+      reason: expectedReason,
+    },
+  });
+  assert.deepEqual(events, [
+    ['stepLog', {
+      step: 7,
+      url: 'https://example.com/stalled',
+      action: 'stall',
+      reason: expectedReason,
+      badge: 'blocked',
+      status: '진전 없음',
+    }],
+    ['statusChange', { status: 'error', text: expectedReason }],
+    ['stop', expectedReason, LIMIT_OUTCOME.STALL],
+  ]);
+});
