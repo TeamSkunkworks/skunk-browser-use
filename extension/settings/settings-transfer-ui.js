@@ -134,6 +134,17 @@ function renderImportChoices(group, items, idPrefix, labelForItem, renderDetails
   return choices;
 }
 
+function buildRetryReviewOptions(reviewed, previous, overrides = {}) {
+  return {
+    selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+    selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+    enableSchedules: reviewed.enableSchedules,
+    siteNotesChanged: previous?.siteNotesChanged === true,
+    historyImpactChanged: previous?.historyImpactChanged === true,
+    ...overrides,
+  };
+}
+
 export function createSettingsTransferUi({
   elements,
   scheduler,
@@ -339,13 +350,7 @@ export function createSettingsTransferUi({
             ),
           );
           if (result.reviewRequired) {
-            reviewOptions = {
-              selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-              selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-              enableSchedules: reviewed.enableSchedules,
-              siteNotesChanged: reviewOptions?.siteNotesChanged === true,
-              historyImpactChanged: true,
-            };
+            reviewOptions = buildRetryReviewOptions(reviewed, reviewOptions, { historyImpactChanged: true });
             continue;
           }
           added = result.result;
@@ -354,23 +359,11 @@ export function createSettingsTransferUi({
           break;
         } catch (err) {
           if (err instanceof ScheduleImportReviewStaleError) {
-            reviewOptions = {
-              selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-              selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-              enableSchedules: reviewed.enableSchedules,
-              siteNotesChanged: reviewOptions?.siteNotesChanged === true,
-              historyImpactChanged: reviewOptions?.historyImpactChanged === true,
-            };
+            reviewOptions = buildRetryReviewOptions(reviewed, reviewOptions);
             continue;
           }
           if (!(err instanceof SettingsImportReviewStaleError)) throw err;
-          reviewOptions = {
-            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-            enableSchedules: reviewed.enableSchedules,
-            siteNotesChanged: true,
-            historyImpactChanged: reviewOptions?.historyImpactChanged === true,
-          };
+          reviewOptions = buildRetryReviewOptions(reviewed, reviewOptions, { siteNotesChanged: true });
         }
       }
       const renamed = added.filter((item, index) => item.command !== withSlash(shortcuts[index].command)).length;
