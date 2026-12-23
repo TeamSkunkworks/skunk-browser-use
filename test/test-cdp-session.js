@@ -832,10 +832,83 @@ test('saved PDFs and files redact the tab URL before truncation', async (t) => {
   controller.secretVault = createSecretVault([{ name: 'route', value: registered }]);
 
   const pdf = await controller.savePdf(target.tabId, { filename: 'report.pdf' });
+  assert.equal(pdf.ok, true);
+  assert.equal(pdf.downloadState, 'unconfirmed');
   assert.equal(pdf.detail, `unconfirmed report.pdf (1 page) ${safeURL}`);
   const md = await controller.saveDownload(target.tabId, { filename: 'report.md', content: '# Report', format: 'md' });
+  assert.equal(md.ok, true);
+  assert.equal(md.downloadState, 'unconfirmed');
   assert.equal(md.detail, `unconfirmed report.md ${safeURL}`);
   assert.equal(controller.downloadDetail(), `${pdf.detail}\n${md.detail}`);
+
+  assert.equal(controller.downloads.length, 2);
+  assert.match(controller.downloads[0].guid, /^pdf-\d+$/);
+  assert.equal(controller.downloads[0].received, 0);
+  assert.equal(controller.downloads[0].total, Buffer.byteLength('%PDF-1.7\n'));
+  assert.match(controller.downloads[1].guid, /^download-\d+$/);
+  assert.equal(controller.downloads[1].received, 0);
+  assert.equal(controller.downloads[1].total, Buffer.byteLength('# Report'));
+});
+
+test('saved PDFs and files record empty URL without calling secretVault.redact', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  globalThis.chrome = {
+    runtime: {},
+    tabs: { get: async () => ({ url: '', title: 'Blank' }) },
+    debugger: {
+      sendCommand: (_target, method, _params, callback) => callback(
+        method === 'Page.printToPDF' ? { stream: 'pdf' }
+          : method === 'IO.read' ? { data: '%PDF-1.7\n', eof: true }
+            : method === 'Target.getTargetInfo' ? { targetInfo: { url: '', title: 'Blank' } } : {},
+      ),
+    },
+  };
+  globalThis.document = {
+    createElement: () => ({ click() {}, remove() {} }),
+    body: { appendChild() {} },
+  };
+  t.after(() => {
+    t.mock.timers.tick(10000);
+    globalThis.chrome = previousChrome;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+
+  const controller = new CdpController();
+  const target = { tabId: 42 };
+  controller.withSession = (_tabId, work) => work(target);
+  let redactCalls = 0;
+  controller.secretVault = {
+    redact(text) {
+      redactCalls += 1;
+      return text;
+    },
+  };
+
+  const pdf = await controller.savePdf(target.tabId, { filename: 'blank.pdf' });
+  assert.deepEqual(pdf, {
+    ok: true,
+    downloadState: 'unconfirmed',
+    detail: 'unconfirmed blank.pdf (1 page)',
+  });
+  const md = await controller.saveDownload(target.tabId, { filename: 'blank.md', content: 'hello', format: 'md' });
+  assert.deepEqual(md, {
+    ok: true,
+    downloadState: 'unconfirmed',
+    detail: 'unconfirmed blank.md',
+  });
+  assert.equal(redactCalls, 0);
+  assert.equal(controller.downloads.length, 2);
+  assert.match(controller.downloads[0].guid, /^pdf-\d+$/);
+  assert.equal(controller.downloads[0].url, '');
+  assert.equal(controller.downloads[0].received, 0);
+  assert.equal(controller.downloads[0].total, Buffer.byteLength('%PDF-1.7\n'));
+  assert.match(controller.downloads[1].guid, /^download-\d+$/);
+  assert.equal(controller.downloads[1].url, '');
+  assert.equal(controller.downloads[1].received, 0);
+  assert.equal(controller.downloads[1].total, Buffer.byteLength('hello'));
 });
 
 test('savePdf writes mixed binary chunks at the byte limit and closes an oversized stream', async (t) => {
