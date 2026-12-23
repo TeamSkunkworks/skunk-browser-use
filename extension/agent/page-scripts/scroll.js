@@ -8,7 +8,7 @@ function sanitizeDelta(delta) {
   return Number.isFinite(value) ? Math.trunc(value) : 0;
 }
 
-function scrollHelpersSource(viewport) {
+function scrollHelpersSource() {
   return `
     const canMoveHorizontally = (left, extent, direction) => direction === 'rtl'
       ? (dx < 0 ? left > 1 - extent : dx > 0 && left < 0)
@@ -28,7 +28,7 @@ function scrollHelpersSource(viewport) {
       return canMoveHorizontally(node.scrollLeft, node.scrollWidth - node.clientWidth, style.direction);
     };
     const scroll = (target, kind) => {
-      const position = () => kind === 'window' ? [${viewport}.scrollX, ${viewport}.scrollY] : [target.scrollLeft, target.scrollTop];
+      const position = () => kind === 'window' ? [target.scrollX, target.scrollY] : [target.scrollLeft, target.scrollTop];
       const [beforeX, beforeY] = position();
       target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
       const [afterX, afterY] = position();
@@ -43,7 +43,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
   return `(() => {
     const dx = ${x};
     const dy = ${y};
-    ${scrollHelpersSource('window')}
+    ${scrollHelpersSource()}
     ${pageModalHelpersSource()}
     const modals = activeModalsIn(document);
     const modalOpen = modals.length > 0;
@@ -100,7 +100,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
     const doc = el.ownerDocument;
     const view = doc.defaultView;
     const page = doc.scrollingElement;
-    ${scrollHelpersSource('view')}
+    ${scrollHelpersSource()}
     ${hasAriaModal}
     ${nativeModalNode}
     ${openDialogNode}
