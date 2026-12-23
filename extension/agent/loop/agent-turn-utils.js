@@ -38,11 +38,13 @@ export function failureDetail(outcome) {
 }
 
 export const TURN_STOPPED = Symbol('turn stopped');
+export const TURN_HANDLED = null;
+export const GUARD_PASSED = undefined;
 
 export function pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions) {
   skip('paused');
   loop.restoreStepState(stepBackup, restoreOptions);
-  return null;
+  return TURN_HANDLED;
 }
 
 export async function guardUnmeteredContinuation(loop, snapshot, unavailable, { skip, stepBackup, lastResults, skipOnDecline }) {
@@ -54,7 +56,7 @@ export async function guardUnmeteredContinuation(loop, snapshot, unavailable, { 
   if (loop.pendingUserNote) {
     return pauseAndRestoreTurn(loop, skip, stepBackup, { lastResults });
   }
-  return undefined;
+  return GUARD_PASSED;
 }
 
 export function handleQueryError(loop, error) {
@@ -66,14 +68,14 @@ export function handleQueryError(loop, error) {
 }
 
 export async function discardStaleDocument(loop, document, snapshot, { skip, discardObservation, stepBackup, restoreOptions, beforeDiscard }) {
-  if (!document || await loop.observationDocumentMatches(document)) return undefined;
+  if (!document || await loop.observationDocumentMatches(document)) return GUARD_PASSED;
   skip('stale_document');
   if (beforeDiscard) {
     const preDiscard = await beforeDiscard();
-    if (preDiscard !== undefined) return preDiscard;
+    if (preDiscard !== GUARD_PASSED) return preDiscard;
   }
   if (await discardObservation()) return { result: loop.failStepQuery(snapshot, DOCUMENT_CHANGE_LIMIT_REASON) };
   if (loop.isStopped) return TURN_STOPPED;
   loop.restoreStepState(stepBackup, restoreOptions);
-  return null;
+  return TURN_HANDLED;
 }

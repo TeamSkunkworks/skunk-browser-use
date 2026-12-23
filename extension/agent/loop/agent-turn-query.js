@@ -1,6 +1,6 @@
 import { formatConsoleRow, formatNetworkRow } from '../cdp/cdp-controller.js';
 import { pageSignature, stallSignature } from '../snapshot/page-fingerprint.js';
-import { DOCUMENT_CHANGE_LIMIT_REASON, READ_CHUNK_ACTIONS, READ_ONLY_ACTIONS, TURN_STOPPED, discardStaleDocument, guardUnmeteredContinuation, handleQueryError, pauseAndRestoreTurn } from './agent-turn-utils.js';
+import { DOCUMENT_CHANGE_LIMIT_REASON, GUARD_PASSED, READ_CHUNK_ACTIONS, READ_ONLY_ACTIONS, TURN_STOPPED, discardStaleDocument, guardUnmeteredContinuation, handleQueryError, pauseAndRestoreTurn } from './agent-turn-utils.js';
 import { RunTimeLimitError, applyUnchangedStallStep, nextRepeatState } from './agent-loop-utils.js';
 import { LIMIT_OUTCOME } from '../../shared/limit-outcomes.js';
 import { replayGuard, resolveReplayAction, sameReplayGuard } from '../replay.js';
@@ -207,7 +207,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
     }
     if (queryAbortController.signal.aborted && queryAbortController.signal.reason === 'paused') {
       shotPromise.discard();
-      loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+      loop.restoreStepState(stepBackup, restoreOptions);
       const unavailable = await loop.pauseAfterQuery(snapshot, query);
       if (loop.isStopped) return TURN_STOPPED;
       if (unavailable) return { result: loop.failStepQuery(snapshot, unavailable) };
@@ -238,7 +238,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
   }
   if (!bridgeResponse.success) {
     if (bridgeResponse.paused) {
-      loop.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+      loop.restoreStepState(stepBackup, restoreOptions);
       await loop.enterPause(bridgeResponse.error);
       return null;
     }
@@ -276,7 +276,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
 
   if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
     const unmeteredResult = await guardUnmeteredContinuation(loop, snapshot, unavailable, { skip, stepBackup, lastResults: currentLastResults, skipOnDecline: 'needs_confirm' });
-    if (unmeteredResult !== undefined) return unmeteredResult;
+    if (unmeteredResult !== GUARD_PASSED) return unmeteredResult;
   }
 
   const staleQuery = await discardStaleDocument(loop, document, snapshot, {
@@ -286,11 +286,11 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
         if (!await loop.confirmUnmeteredContinuation(unavailable)) {
           return loop.isStopped ? TURN_STOPPED : { result: loop.failStepQuery(snapshot, unavailable) };
         }
-        return undefined;
+        return GUARD_PASSED;
       }
       : undefined,
   });
-  if (staleQuery !== undefined) return staleQuery;
+  if (staleQuery !== GUARD_PASSED) return staleQuery;
   if (loop.isStopped) return TURN_STOPPED;
   loop.assertRunTimeRemaining();
   const action = rawBridgeResponse.action;

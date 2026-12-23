@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   DOCUMENT_CHANGE_LIMIT_REASON,
+  GUARD_PASSED,
+  TURN_HANDLED,
   TURN_STOPPED,
   discardStaleDocument,
   guardUnmeteredContinuation,
@@ -12,7 +14,7 @@ import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { agentCliName } from '../extension/shared/agent-backend.js';
 import { t } from '../extension/shared/i18n.js';
 
-test('pauseAndRestoreTurn skips with paused, restores step state, and returns null', () => {
+test('pauseAndRestoreTurn skips with paused, restores step state, and returns TURN_HANDLED (null) to end the current turn', () => {
   const events = [];
   const stepBackup = { currentStep: 2 };
   const restoreOptions = { lastResults: ['ok'], attachments: ['a'], userNote: 'note' };
@@ -25,6 +27,7 @@ test('pauseAndRestoreTurn skips with paused, restores step state, and returns nu
 
   const result = pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
 
+  assert.equal(result, TURN_HANDLED);
   assert.equal(result, null);
   assert.deepEqual(events, [
     ['skip', 'paused'],
@@ -32,7 +35,7 @@ test('pauseAndRestoreTurn skips with paused, restores step state, and returns nu
   ]);
 });
 
-test('guardUnmeteredContinuation calls skipOnDecline before isStopped check on decline', async () => {
+test('guardUnmeteredContinuation calls skipOnDecline before isStopped check and returns TURN_STOPPED when stopped on decline', async () => {
   const events = [];
   const snapshot = { url: 'https://example.com' };
   const loop = {
@@ -66,7 +69,7 @@ test('guardUnmeteredContinuation calls skipOnDecline before isStopped check on d
   ]);
 });
 
-test('guardUnmeteredContinuation omits skip when skipOnDecline is not set and fails step query when not stopped', async () => {
+test('guardUnmeteredContinuation omits skip when skipOnDecline is not set and returns { result } via failStepQuery when not stopped', async () => {
   const events = [];
   const snapshot = { url: 'https://example.com' };
   const loop = {
@@ -95,7 +98,7 @@ test('guardUnmeteredContinuation omits skip when skipOnDecline is not set and fa
   ]);
 });
 
-test('guardUnmeteredContinuation pauses and restores lastResults when pendingUserNote is set after confirmation', async () => {
+test('guardUnmeteredContinuation pauses, restores lastResults, and returns TURN_HANDLED (null) when pendingUserNote is set after confirmation', async () => {
   const events = [];
   const stepBackup = { currentStep: 3 };
   const lastResults = [{ action: 'click' }];
@@ -119,7 +122,7 @@ test('guardUnmeteredContinuation pauses and restores lastResults when pendingUse
     skipOnDecline: 'needs_confirm',
   });
 
-  assert.equal(result, null);
+  assert.equal(result, TURN_HANDLED);
   assert.deepEqual(events, [
     ['confirm'],
     ['skip', 'paused'],
@@ -127,7 +130,7 @@ test('guardUnmeteredContinuation pauses and restores lastResults when pendingUse
   ]);
 });
 
-test('guardUnmeteredContinuation returns undefined when confirmed without pendingUserNote', async () => {
+test('guardUnmeteredContinuation returns GUARD_PASSED (undefined) to continue the turn when confirmed without pendingUserNote', async () => {
   const loop = {
     isStopped: false,
     pendingUserNote: '',
@@ -143,6 +146,7 @@ test('guardUnmeteredContinuation returns undefined when confirmed without pendin
     skipOnDecline: 'needs_confirm',
   });
 
+  assert.equal(result, GUARD_PASSED);
   assert.equal(result, undefined);
 });
 
@@ -177,7 +181,7 @@ test('handleQueryError throws localized queryFailed error for non-stopped errors
   );
 });
 
-test('discardStaleDocument returns undefined when document is missing or matches', async () => {
+test('discardStaleDocument returns GUARD_PASSED (undefined) to continue the turn when document is missing or matches', async () => {
   let skipCalls = 0;
   let discardCalls = 0;
   const loop = {
@@ -192,13 +196,13 @@ test('discardStaleDocument returns undefined when document is missing or matches
     restoreOptions: {},
   };
 
-  assert.equal(await discardStaleDocument(loop, null, {}, opts), undefined);
-  assert.equal(await discardStaleDocument(loop, { id: 'doc-1' }, {}, opts), undefined);
+  assert.equal(await discardStaleDocument(loop, null, {}, opts), GUARD_PASSED);
+  assert.equal(await discardStaleDocument(loop, { id: 'doc-1' }, {}, opts), GUARD_PASSED);
   assert.equal(skipCalls, 0);
   assert.equal(discardCalls, 0);
 });
 
-test('discardStaleDocument runs beforeDiscard for unmetered done confirmation before discarding observation', async () => {
+test('discardStaleDocument runs beforeDiscard for unmetered done confirmation and returns { result } before discarding observation', async () => {
   const events = [];
   const snapshot = { url: 'https://example.com' };
   const loop = {
@@ -229,7 +233,7 @@ test('discardStaleDocument runs beforeDiscard for unmetered done confirmation be
         if (loop.isStopped) return TURN_STOPPED;
         return { result: loop.failStepQuery(snapshot, 'unmetered_done') };
       }
-      return undefined;
+      return GUARD_PASSED;
     },
   });
 
@@ -241,7 +245,52 @@ test('discardStaleDocument runs beforeDiscard for unmetered done confirmation be
   ]);
 });
 
-test('discardStaleDocument handles discard limit, stop after discard, and normal step restoration', async () => {
+test('discardStaleDocument short-circuits with TURN_STOPPED when beforeDiscard returns TURN_STOPPED', async () => {
+  const events = [];
+  const snapshot = { url: 'https://example.com' };
+  const loop = {
+    isStopped: false,
+    async observationDocumentMatches() {
+      return false;
+    },
+    async confirmUnmeteredContinuation(reason) {
+      events.push(['confirm', reason]);
+      loop.isStopped = true;
+      return false;
+    },
+    failStepQuery() {
+      events.push(['failStepQuery']);
+      return { success: false };
+    },
+    restoreStepState() {
+      events.push(['restoreStepState']);
+    },
+  };
+
+  const result = await discardStaleDocument(loop, { id: 'doc-1' }, snapshot, {
+    skip: (code) => events.push(['skip', code]),
+    discardObservation: async () => {
+      events.push(['discardObservation']);
+      return false;
+    },
+    stepBackup: {},
+    restoreOptions: {},
+    beforeDiscard: async () => {
+      if (!await loop.confirmUnmeteredContinuation('unmetered_done')) {
+        return loop.isStopped ? TURN_STOPPED : { result: loop.failStepQuery(snapshot, 'unmetered_done') };
+      }
+      return GUARD_PASSED;
+    },
+  });
+
+  assert.equal(result, TURN_STOPPED);
+  assert.deepEqual(events, [
+    ['skip', 'stale_document'],
+    ['confirm', 'unmetered_done'],
+  ]);
+});
+
+test('discardStaleDocument returns { result } on discard limit, TURN_STOPPED when stopped after discard, and TURN_HANDLED (null) after step restoration', async () => {
   const snapshot = { url: 'https://example.com' };
   const stepBackup = { currentStep: 4 };
   const restoreOptions = { lastResults: ['r'], attachments: undefined, userNote: '' };
@@ -287,6 +336,7 @@ test('discardStaleDocument handles discard limit, stop after discard, and normal
     stepBackup,
     restoreOptions,
   });
+  assert.equal(restoreResult, TURN_HANDLED);
   assert.equal(restoreResult, null);
   assert.deepEqual(restored, [[stepBackup, restoreOptions]]);
 });
