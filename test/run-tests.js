@@ -64,7 +64,7 @@ isolateTempDir();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const parseModelLines = (output) => output.split('\n').map(parseAvailableModelLine).filter(Boolean);
+const parseModelLines = (output) => (output || '').split('\n').map(parseAvailableModelLine).filter(Boolean);
 
 // Mock Chrome Storage for testing
 class MockChromeStorage {
