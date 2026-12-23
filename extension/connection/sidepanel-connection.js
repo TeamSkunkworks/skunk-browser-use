@@ -1,5 +1,5 @@
 import { readBridgeTokenFile } from './bridge-token-file.js';
-import { renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
+import { createInlineCopyButton, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { modelScreenAllowed } from '../agent/media/screen-capture.js';
 import { positiveTokenBudget } from '../schedule/scheduler.js';
@@ -131,27 +131,6 @@ export function createConnectionController({
         banner: { icon: 'alert', title: t('conn.error.bannerTitle', params), text: [t('conn.error.text')], retry: retryCheck },
       },
     };
-  }
-
-  function createInlineCopyButton(value, doc = document) {
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-secondary btn-sm inline-copy-btn';
-    button.textContent = t('diag.copy');
-    button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
-    button.onclick = async () => {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
-        await navigator.clipboard.writeText(value);
-        button.textContent = t('diag.copied');
-      } catch {
-        button.textContent = t('diag.copyFailed');
-      }
-      setTimeout(() => {
-        button.textContent = t('diag.copy');
-      }, 1500);
-    };
-    return button;
   }
 
   function renderBannerText(target, parts) {

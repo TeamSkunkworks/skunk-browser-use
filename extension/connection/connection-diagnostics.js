@@ -283,6 +283,27 @@ export async function runConnectionDiagnostics({
 
 const COPYABLE_TOKEN_PATTERN = /\b(?:npm start|bridge\/secret\.token|[a-p]{32})\b/g;
 
+export function createInlineCopyButton(value, { label = t('diag.copy'), doc = document } = {}) {
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-secondary btn-sm inline-copy-btn';
+  button.textContent = label;
+  button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
+  button.onclick = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
+      await navigator.clipboard.writeText(value);
+      button.textContent = t('diag.copied');
+    } catch {
+      button.textContent = t('diag.copyFailed');
+    }
+    setTimeout(() => {
+      button.textContent = label;
+    }, 1500);
+  };
+  return button;
+}
+
 function appendGuidanceWithCopy(container, text, doc) {
   const hint = doc.createElement('div');
   hint.className = 'row-hint';
@@ -293,24 +314,7 @@ function appendGuidanceWithCopy(container, text, doc) {
   const actions = doc.createElement('div');
   actions.className = 'diag-copy-actions';
   for (const value of matches) {
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-secondary btn-sm inline-copy-btn';
-    button.textContent = t('diag.copyValue', { value });
-    button.setAttribute('aria-label', t('diag.copyValueAria', { value }));
-    button.onclick = async () => {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
-        await navigator.clipboard.writeText(value);
-        button.textContent = t('diag.copied');
-      } catch {
-        button.textContent = t('diag.copyFailed');
-      }
-      setTimeout(() => {
-        button.textContent = t('diag.copyValue', { value });
-      }, 1500);
-    };
-    actions.append(button);
+    actions.append(createInlineCopyButton(value, { label: t('diag.copyValue', { value }), doc }));
   }
   container.append(actions);
 }

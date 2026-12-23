@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runConnectionDiagnostics } from '../extension/connection/connection-diagnostics.js';
+import { createInlineCopyButton, runConnectionDiagnostics } from '../extension/connection/connection-diagnostics.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { chooseBridgeTokenFile } from '../extension/connection/bridge-token-file.js';
 import { createStatusVerifier } from '../extension/connection/status-verifier.js';
@@ -749,3 +749,88 @@ test('reports no budget as ok when no token budget is configured', async () => {
   }));
   assert.equal(rows.budget.state, 'ok');
 });
+
+function mockButtonDocument() {
+  return {
+    createElement(tag) {
+      const attributes = {};
+      return {
+        tagName: tag.toUpperCase(),
+        type: '',
+        className: '',
+        textContent: '',
+        onclick: null,
+        attributes,
+        setAttribute(name, value) {
+          attributes[name] = String(value);
+        },
+      };
+    },
+  };
+}
+
+function stubNavigator(context, value) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  context.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
+    else delete globalThis.navigator;
+  });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value });
+}
+
+test('createInlineCopyButton renders default and custom labels with expected attributes and resets after copying', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const copied = [];
+  stubNavigator(context, {
+    clipboard: {
+      writeText: async (text) => { copied.push(text); },
+    },
+  });
+  const doc = mockButtonDocument();
+
+  const defaultButton = createInlineCopyButton('npm start', { doc });
+  assert.equal(defaultButton.tagName, 'BUTTON');
+  assert.equal(defaultButton.type, 'button');
+  assert.equal(defaultButton.className, 'btn btn-secondary btn-sm inline-copy-btn');
+  assert.equal(defaultButton.textContent, t('diag.copy'));
+  assert.equal(defaultButton.attributes['aria-label'], t('diag.copyValueAria', { value: 'npm start' }));
+
+  await defaultButton.onclick();
+  assert.deepEqual(copied, ['npm start']);
+  assert.equal(defaultButton.textContent, t('diag.copied'));
+  context.mock.timers.tick(1499);
+  assert.equal(defaultButton.textContent, t('diag.copied'));
+  context.mock.timers.tick(1);
+  assert.equal(defaultButton.textContent, t('diag.copy'));
+
+  const customLabel = t('diag.copyValue', { value: 'bridge/secret.token' });
+  const customButton = createInlineCopyButton('bridge/secret.token', { label: customLabel, doc });
+  assert.equal(customButton.textContent, customLabel);
+  assert.equal(customButton.attributes['aria-label'], t('diag.copyValueAria', { value: 'bridge/secret.token' }));
+
+  await customButton.onclick();
+  assert.deepEqual(copied, ['npm start', 'bridge/secret.token']);
+  assert.equal(customButton.textContent, t('diag.copied'));
+  context.mock.timers.tick(1500);
+  assert.equal(customButton.textContent, customLabel);
+});
+
+for (const [name, navigatorValue] of [
+  ['clipboard rejection', { clipboard: { writeText: async () => { throw new Error('denied'); } } }],
+  ['unavailable clipboard', {}],
+]) {
+  test(`createInlineCopyButton shows copyFailed and resets after 1500ms on ${name}`, async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    stubNavigator(context, navigatorValue);
+    const doc = mockButtonDocument();
+    const customLabel = t('diag.copyValue', { value: 'npm start' });
+
+    const button = createInlineCopyButton('npm start', { label: customLabel, doc });
+    await button.onclick();
+    assert.equal(button.textContent, t('diag.copyFailed'));
+    context.mock.timers.tick(1499);
+    assert.equal(button.textContent, t('diag.copyFailed'));
+    context.mock.timers.tick(1);
+    assert.equal(button.textContent, customLabel);
+  });
+}
