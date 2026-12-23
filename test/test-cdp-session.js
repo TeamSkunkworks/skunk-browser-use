@@ -1565,6 +1565,89 @@ test('AgentLoop skips automatic observePage retry after a CDP command timeout wh
   assert.equal(transientObservations, 2);
 });
 
+test('readText and extractTable handle bad_ref, scopeOptions, scopeFor failures, and dialog rethrows', async () => {
+  const target = { tabId: 4 };
+  for (const method of ['readText', 'extractTable']) {
+    const controller = new CdpController();
+    controller.withSession = async (_tabId, run) => run(target);
+    let scopeCalls = 0;
+    controller.scopeFor = async () => {
+      scopeCalls += 1;
+      return { target, contextId: 1 };
+    };
+    assert.deepStrictEqual(await controller[method](4, { ref: 'bad-ref' }), { ok: false, reason: 'bad_ref' });
+    assert.equal(scopeCalls, 0);
+
+    const seenScopeOptions = [];
+    controller.scopeFor = async (_target, options) => {
+      seenScopeOptions.push(options);
+      throw new Error('frame detached');
+    };
+    assert.deepStrictEqual(
+      await controller[method](4, { ref: '12', frameId: 'f-1', sessionId: 's-1', sourceAllowed: () => true }),
+      { ok: false, reason: 'not_found' },
+    );
+    assert.deepStrictEqual(
+      await controller[method](4, { frameId: 'f-1', sessionId: 's-1' }),
+      { ok: false, reason: 'not_found' },
+    );
+    assert.deepStrictEqual(seenScopeOptions, [
+      { sessionId: 's-1', frameId: 'f-1', allowMainWorld: false },
+      { allowMainWorld: true },
+    ]);
+
+    const dialogError = Object.assign(new Error('dialog open'), { isDialogOpened: true });
+    controller.scopeFor = async () => { throw dialogError; };
+    await assert.rejects(() => controller[method](4, {}), (err) => err === dialogError);
+  }
+});
+
+test('findSearch and find merge child-frame failure metadata and apply default failure reasons', async () => {
+  const target = { tabId: 5 };
+  const cases = [
+    { method: 'findSearch', args: {}, defaultReason: 'search_failed' },
+    { method: 'find', args: { query: 'missing' }, defaultReason: 'not_found' },
+  ];
+
+  for (const { method, args, defaultReason } of cases) {
+    const controller = new CdpController();
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeFor = async () => ({ target, contextId: 1 });
+
+    controller.evaluateScoped = async () => ({ ok: false });
+    controller.findInChildFrames = async () => null;
+    assert.deepStrictEqual(await controller[method](5, args), { ok: false, reason: defaultReason });
+
+    controller.evaluateScoped = async () => ({ ok: false, detail: 'main note' });
+    controller.findInChildFrames = async () => ({
+      ok: false,
+      unreadFrames: ['https://a.example'],
+      uncertainBlankCount: 2,
+      detail: 'child note',
+    });
+    assert.deepStrictEqual(await controller[method](5, args), {
+      ok: false,
+      reason: defaultReason,
+      unreadFrames: ['https://a.example'],
+      uncertainBlankCount: 2,
+      detail: 'main note\nchild note',
+    });
+
+    controller.evaluateScoped = async () => ({ ok: false, reason: 'custom_reason', unreadFrames: [], uncertainBlankCount: 0 });
+    controller.findInChildFrames = async () => ({
+      ok: false,
+      unreadFrames: [],
+      uncertainBlankCount: 0,
+      detail: 'only child detail',
+    });
+    assert.deepStrictEqual(await controller[method](5, args), {
+      ok: false,
+      reason: 'custom_reason',
+      detail: 'only child detail',
+    });
+  }
+});
+
 test('snapshotWithMatches resolves custom-role nodes with bounded concurrency, preserves order, and marks partial failures', async () => {
   const controller = new CdpController();
   const matches = Array.from({ length: 10 }, (_, index) => ({
