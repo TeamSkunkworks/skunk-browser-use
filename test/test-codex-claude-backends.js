@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
-import { cleanupError, CLI_PROCESS_ENV, cliGroupCleanup, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
+import { cleanupError, CLI_PROCESS_ENV, cliGroupCleanup, isCliProcessEnv, spawnCliProcess } from '../bridge/backends/cli-process-group.js';
 import { CliSession, getAgentStatus, invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
 import { agyProcessEnvironment, extractAndValidateAction, strictActionSchemaFor, strictPlanSchema } from '../bridge/backends/agy-client.js';
@@ -1589,7 +1589,10 @@ test('shared CLI_PROCESS_ENV allowlist filters agyProcessEnvironment and runAgen
     'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
   ];
-  assert.deepEqual([...CLI_PROCESS_ENV], expectedAllowlist);
+  assert.equal(Object.isFrozen(CLI_PROCESS_ENV), true);
+  assert.deepEqual(new Set(CLI_PROCESS_ENV), new Set(expectedAllowlist));
+  assert.equal(isCliProcessEnv('PATH'), true);
+  assert.equal(isCliProcessEnv('AGY_BRIDGE_TOKEN'), false);
 
   const windows = process.platform === 'win32';
   const saved = new Map();
@@ -1605,8 +1608,10 @@ test('shared CLI_PROCESS_ENV allowlist filters agyProcessEnvironment and runAgen
     XDG_CONFIG_HOME: undefined,
     Xdg_Config_Home: '/tmp/xdg-config',
   };
-  for (const [key, value] of Object.entries(overrides)) {
+  for (const key of Object.keys(overrides)) {
     saved.set(key, Object.hasOwn(process.env, key) ? process.env[key] : undefined);
+  }
+  for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
@@ -1629,7 +1634,7 @@ test('shared CLI_PROCESS_ENV allowlist filters agyProcessEnvironment and runAgen
       assert.equal(Object.hasOwn(agyEnv, 'XDG_CONFIG_HOME'), false);
     }
   } finally {
-    for (const [key, value] of saved.entries()) {
+    for (const [key, value] of [...saved.entries()].reverse()) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }

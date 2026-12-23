@@ -7,7 +7,7 @@ import { clipText } from '../../extension/agent/page-tools.js';
 import { EFFORT_LEVELS, pickDefaultModel } from '../../extension/shared/model-options.js';
 import { stripAnsi } from './action-parser.js';
 import { isAgyLoginFailure } from './agy-login.js';
-import { CLI_PROCESS_ENV, cliGroupCleanup, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree, waitForCliClose } from './cli-process-group.js';
+import { cliGroupCleanup, isCliProcessEnv, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree, waitForCliClose } from './cli-process-group.js';
 import {
   appendBoundedText,
   STATUS_DIAGNOSTIC_LIMIT,
@@ -154,7 +154,7 @@ export function agyProcessEnvironment() {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
     const name = process.platform === 'win32' ? key.toUpperCase() : key;
-    if (CLI_PROCESS_ENV.has(name)) env[name] = value;
+    if (isCliProcessEnv(name)) env[name] = value;
   }
   return env;
 }

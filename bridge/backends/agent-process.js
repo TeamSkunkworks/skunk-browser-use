@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanupError, CLI_PROCESS_ENV, cliGroupCleanup, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup, isCliProcessEnv, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree } from './cli-process-group.js';
 import { createBoundedLineReader, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 
 const WINDOWS = process.platform === 'win32';
@@ -18,7 +18,7 @@ const BACKEND_ENV = {
 function childEnvironment(source, backend) {
   return Object.fromEntries(Object.entries(source).filter(([key]) => {
     const name = WINDOWS ? key.toUpperCase() : key;
-    return CLI_PROCESS_ENV.has(name) || BACKEND_ENV[backend]?.has(name);
+    return isCliProcessEnv(name) || BACKEND_ENV[backend]?.has(name);
   }));
 }
 
