@@ -1924,6 +1924,14 @@ test('buildActionQuery slices history before redaction, projects elements, and s
   assert.deepEqual(queryRedactInput.screenshot, { mimeType: 'image/jpeg', caption: `Caption ${SECRET}` });
   assert.equal('data' in queryRedactInput.screenshot, false);
 
+  const svgImageQuery = loop.buildActionQuery(
+    { url: LOGIN, title: 'Title', visibleText: 'Body', interactiveElements: [] },
+    { consoleText: '', networkText: '' },
+    '',
+    { screenshot: { mimeType: 'image/svg+xml', data: `<svg><text>${SECRET}</text></svg>` } },
+  );
+  assert.deepEqual(svgImageQuery.screenshot, { mimeType: 'image/svg+xml', data: '<svg><text>{{secret:pw}}</text></svg>' });
+
   const nonImageQuery = loop.buildActionQuery(
     { url: LOGIN, title: 'Title', visibleText: 'Body', interactiveElements: [] },
     { consoleText: '', networkText: '' },
@@ -2296,7 +2304,7 @@ test('CdpController snapshot freezing clones log rows so subsequent network even
   assert.equal(freshSnapshot.networkLogs[0].status, '', 'frozen snapshot log copy stays immutable');
 });
 
-test('freezeSnapshotTree deeply freezes unfrozen subtrees and skips already-frozen nodes', () => {
+test('freezeSnapshotTree deeply freezes unfrozen subtrees including children of shallow-frozen nodes', () => {
   const freshTree = {
     title: 'Root',
     nested: [{ value: 'a' }],
@@ -2306,11 +2314,16 @@ test('freezeSnapshotTree deeply freezes unfrozen subtrees and skips already-froz
   assert.equal(Object.isFrozen(freshTree.nested), true);
   assert.equal(Object.isFrozen(freshTree.nested[0]), true);
 
-  const mutableChild = { value: 'still-mutable' };
+  const mutableChild = { value: 'becomes-frozen' };
   const preFrozenParent = Object.freeze({ child: mutableChild });
   const wrapper = { preFrozenParent };
   freezeSnapshotTree(wrapper);
   assert.equal(Object.isFrozen(wrapper), true);
   assert.equal(Object.isFrozen(preFrozenParent), true);
-  assert.equal(Object.isFrozen(mutableChild), false);
+  assert.equal(Object.isFrozen(mutableChild), true);
+
+  const cyclic = { name: 'cycle' };
+  cyclic.self = cyclic;
+  freezeSnapshotTree(cyclic);
+  assert.equal(Object.isFrozen(cyclic), true);
 });

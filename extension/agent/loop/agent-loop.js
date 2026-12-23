@@ -30,6 +30,8 @@ const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 
 const STABLE_DOCUMENT_POLLS = 10;
 
+const RASTER_SCREENSHOT_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
 function hashRouteOf(url) {
   const index = url.indexOf('#');
   return index >= 0 && (url.startsWith('#/', index) || url.startsWith('#!', index)) ? url.slice(index) : '';
@@ -1977,7 +1979,7 @@ export class AgentLoop {
       && typeof screenshot === 'object'
       && typeof screenshot.data === 'string'
       && typeof screenshot.mimeType === 'string'
-      && screenshot.mimeType.startsWith('image/')
+      && RASTER_SCREENSHOT_MIME_TYPES.has(screenshot.mimeType.toLowerCase())
       ? screenshot.data
       : undefined;
     const screenshotMeta = screenshotData !== undefined

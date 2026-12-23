@@ -391,11 +391,20 @@ function observationKeyOf(item) {
 
 const OBSERVATION_ENTRY_KEYS = new Set(['ref', 'region', 'line']);
 
-export function freezeSnapshotTree(value) {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  Object.freeze(value);
-  for (const entry of Object.values(value)) freezeSnapshotTree(entry);
+const deeplyFrozenTrees = new WeakSet();
+
+function freezeSnapshotNode(value, seen) {
+  if (!value || typeof value !== 'object' || deeplyFrozenTrees.has(value) || seen.has(value)) return value;
+  seen.add(value);
+  if (!Object.isFrozen(value)) Object.freeze(value);
+  for (const entry of Object.values(value)) freezeSnapshotNode(entry, seen);
+  deeplyFrozenTrees.add(value);
   return value;
+}
+
+export function freezeSnapshotTree(value) {
+  if (!value || typeof value !== 'object' || deeplyFrozenTrees.has(value)) return value;
+  return freezeSnapshotNode(value, new Set());
 }
 
 export function isObservationEntry(item) {
