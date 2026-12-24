@@ -8632,7 +8632,7 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/parent-first', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
-  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped child duplicate does not decrement inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped child duplicate does not decrement pendingRequests.size');
   listener({ tabId: 12 }, 'Network.responseReceived', {
     requestId: 'doc-parent-first',
     type: 'Document',
@@ -8668,7 +8668,7 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/child-first', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
-  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped parent duplicate does not decrement inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped parent duplicate does not decrement pendingRequests.size');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'doc-child-first',
     type: 'Document',
@@ -8804,7 +8804,7 @@ async function testObservationGaps() {
     errorText: 'net::ERR_FAILED',
   });
   assert.strictEqual(cdp.networkLogs.length, logsBeforeOopifScope, 'OOPIF image/script/beacon requests are excluded from networkLogs');
-  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF image/script/beacon requests do not change inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF image/script/beacon requests do not change pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 0, 'OOPIF image/script/beacon requests do not block settle');
   assert.strictEqual(cdp.lastNetAt, 0, 'OOPIF ignored requests and their completions do not update lastNetAt');
 
@@ -8819,7 +8819,7 @@ async function testObservationGaps() {
       request: { method: 'GET', url },
     });
   }
-  assert.strictEqual(cdp.pendingRequests.size, 3, 'OOPIF Document/XHR/Fetch requests count toward inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 3, 'OOPIF Document/XHR/Fetch requests count toward pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 3, 'OOPIF Document/XHR/Fetch requests count toward settle');
   assert.ok(cdp.lastNetAt > 0, 'OOPIF Document/XHR/Fetch requests update lastNetAt');
   for (const [requestId, type, url] of [
@@ -8834,7 +8834,7 @@ async function testObservationGaps() {
     });
     listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId });
   }
-  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF Document/XHR/Fetch completions restore inflight to 0');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF Document/XHR/Fetch completions restore pendingRequests.size to 0');
   for (const url of ['https://widget.example/page', 'https://widget.example/xhr', 'https://widget.example/fetch']) {
     assert.ok(cdp.networkLogs.some((row) => row.url === url && row.status === 200), `OOPIF ${url} recorded in networkLogs`);
   }
@@ -8862,7 +8862,7 @@ async function testObservationGaps() {
     type: 'Image',
     request: { method: 'GET', url: 'https://example.com/hero.png' },
   });
-  assert.strictEqual(cdp.pendingRequests.size, 1, 'top-frame Image request still counts toward inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'top-frame Image request still counts toward pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'top-frame Image request still counts toward settle');
   listener({ tabId: 12 }, 'Network.responseReceived', {
     requestId: 'top-img',
