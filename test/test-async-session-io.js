@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { AgentSession } from '../bridge/backends/agent-session.js';
 import { BRIDGE_AGENT_NAME } from '../bridge/backends/agy-client.js';
 import { AgySession, activeSessionDirs, cleanupDirAsync, retryPendingCleanupAsync } from '../bridge/backends/agy-session.js';
@@ -122,7 +122,7 @@ test('AgentSession.writeAttachments writes multiple attachments concurrently via
   fs.promises.writeFile = async (...args) => {
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
-    await delay(25);
+    await timersPromises.setTimeout(25);
     try {
       return await originalWriteFile(...args);
     } finally {
@@ -264,7 +264,7 @@ test('claimStandbySession awaits async writeAttachments and closes standby on wr
     viewsImages: true,
     async start() {},
     async writeAttachments() {
-      await delay(20);
+      await timersPromises.setTimeout(20);
       writeFinished = true;
     },
     async close() {

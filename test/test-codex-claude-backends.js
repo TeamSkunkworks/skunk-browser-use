@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
@@ -982,7 +982,7 @@ test('a same-group CLI child is reaped after success and an outsider is left run
   assert.equal(processAlive(outsider), true);
   const deadline = Date.now() + 3000;
   while (processAlive(insider) && Date.now() < deadline) {
-    await delay(25);
+    await timersPromises.setTimeout(25);
   }
   assert.equal(processAlive(insider), false);
   assert.equal(processAlive(outsider), true);

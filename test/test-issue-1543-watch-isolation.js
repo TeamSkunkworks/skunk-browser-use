@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { createScheduledRunner, runDueScheduleItems } from '../extension/schedule/scheduled-runner.js';
 import { readWatchedSnapshot } from '../extension/schedule/scheduled-watch.js';
 
@@ -228,7 +228,7 @@ test('slow tab creation counts toward the watch deadline and the late tab is rem
     readWatchedSnapshot({
       url: 'https://example.com/watch',
       tabs: isolationTabs(removed, async () => {
-        await delay(80);
+        await timersPromises.setTimeout(80);
         return { id: 7 };
       }),
       timeoutMs: 40,
@@ -241,7 +241,7 @@ test('slow tab creation counts toward the watch deadline and the late tab is rem
     { watchReason: 'timeout' },
   );
   assert.equal(readCalls, 0);
-  for (let i = 0; i < 200 && removed.length === 0; i += 1) await delay(5);
+  for (let i = 0; i < 200 && removed.length === 0; i += 1) await timersPromises.setTimeout(5);
   assert.deepEqual(removed, [7]);
   assert.equal(readCalls, 0);
 });

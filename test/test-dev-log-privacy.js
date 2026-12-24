@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { CliSession } from '../bridge/backends/agent-backends.js';
 import { AgySession, logRejected } from '../bridge/backends/agy-session.js';
@@ -2355,7 +2355,7 @@ test('server error and run.end events keep backend, model, and effort after fail
       steps: 1,
       outcome: 'error',
     }));
-    await delay(100);
+    await timersPromises.setTimeout(100);
     await flushDevLog();
 
     const text = fileText(logPath);
@@ -2515,7 +2515,7 @@ test('server error and run.end events keep resolved modelSettings when first ste
       outcome: 'error',
     }));
 
-    await delay(100);
+    await timersPromises.setTimeout(100);
     await flushDevLog();
 
     const text = fileText(logPath);

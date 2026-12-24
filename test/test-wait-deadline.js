@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { runInNewContext } from 'node:vm';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { buildClearRefsScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
@@ -195,12 +195,12 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
     assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
     const sent = calls.length;
     reply(blocked);
-    await delay(20);
+    await timersPromises.setTimeout(20);
     assert.equal(calls.length, sent, 'late success must not trigger another probe or scope refresh');
     chrome.runtime.lastError = { message: 'late failure' };
     blocked.callback();
     delete chrome.runtime.lastError;
-    await delay(0);
+    await timersPromises.setTimeout(0);
     assert.equal(ctl._dialogWaiters.size, 0);
   });
 }
@@ -238,7 +238,7 @@ for (const frame of ['main', 'child']) {
       const policyChecks = checked.length;
       const lateUrl = reason === 'aborted' ? mainUrl : 'https://outside.test';
       blocked.callback({ result: { value: lateUrl } });
-      await delay(0);
+      await timersPromises.setTimeout(0);
       assert.equal(calls.length, sent, 'late URL must not trigger another command');
       assert.equal(checked.length, policyChecks, 'late URL must not reach the host policy');
     });
@@ -249,7 +249,7 @@ test('wait polling stops without sending a probe at the deadline', { timeout: 20
   const { ctl, calls } = harness(t, reply);
   assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
   const sent = calls.length;
-  await delay(200);
+  await timersPromises.setTimeout(200);
   assert.equal(calls.length, sent, 'no command may be sent after the wait times out');
 });
 
@@ -269,14 +269,14 @@ for (const phase of ['scope', 'probe', 'child probe', 'sleep']) {
     });
     const abort = new AbortController();
     const pending = ctl.waitFor(1, { text: 'missing', timeoutMs: 1000, signal: abort.signal });
-    await delay(20);
+    await timersPromises.setTimeout(20);
     abort.abort();
     assert.deepEqual(await pending, { ok: false, reason: 'aborted' });
     assert.equal(ctl._dialogWaiters.size, 0);
     assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
     const sent = calls.length;
     if (blocked) reply(blocked);
-    await delay(20);
+    await timersPromises.setTimeout(20);
     assert.equal(calls.length, sent);
   });
 }
@@ -385,7 +385,7 @@ test('deadline clears all concurrent child probes before returning', { timeout: 
   assert.equal(ctl._dialogWaiters.size, 0);
   const sent = calls.length;
   for (const call of blocked) reply(call);
-  await delay(20);
+  await timersPromises.setTimeout(20);
   assert.equal(calls.length, sent);
 });
 
@@ -452,7 +452,7 @@ for (const phase of ['attach', 'detach']) {
         ? { ok: true, detail: 'matched' }
         : { ok: false, reason: outcome });
       release();
-      await delay(0);
+      await timersPromises.setTimeout(0);
       assert.equal(detached, 1);
       assert.equal(calls.length, 0);
       assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
@@ -740,7 +740,7 @@ for (const [label, frames, scope, hiddenHost] of [
     assert.deepEqual(await ctl.waitFor(1, { ...args, url: '/not-here', state: 'hidden' }), { ok: false, reason: 'timeout' });
 
     const visibleWait = ctl.waitFor(1, { ...args, timeoutMs: 1000 });
-    await delay(50);
+    await timersPromises.setTimeout(50);
     hosts[hiddenHost].style.visibility = 'visible';
     assert.deepEqual(await visibleWait, { ok: true, detail: 'visible' });
   });

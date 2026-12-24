@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { runLocalAction } from '../bridge/local/local-actions.js';
 
 const LIST_ENTRY_LIMIT = 200;
@@ -386,7 +386,7 @@ test('list_dir abort does not start stats beyond the in-flight window', async ()
     const started = Date.now();
     while (!controller.signal.aborted || linkStats < 3) {
       if (Date.now() - started > 2000) throw new Error('timed out waiting for list_dir to stat');
-      await delay(10);
+      await timersPromises.setTimeout(10);
     }
     await new Promise((resolve) => setImmediate(resolve));
     release();

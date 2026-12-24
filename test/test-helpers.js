@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { toMillis } from '../extension/schedule/scheduler.js';
 
 const SYSTEM_TMPDIR = os.tmpdir();
@@ -65,7 +65,7 @@ async function acquireDirectoryLock(lockDir, { timeoutMs, pollMs = 25 }) {
       if (remaining <= 0) {
         throw new Error(`Timed out after ${timeoutMs}ms waiting for lock ${lockDir} (held by ${pid ? `pid ${pid}` : 'unknown owner'})`);
       }
-      await delay(Math.min(pollMs, remaining));
+      await timersPromises.setTimeout(Math.min(pollMs, remaining));
     }
   } finally {
     fs.rmSync(candidate, { recursive: true, force: true });

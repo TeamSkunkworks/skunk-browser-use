@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { pageIdentities } from '../bridge/backends/agy-client.js';
@@ -1046,7 +1046,7 @@ async function waitUntil(predicate, message, timeoutMs = COMMAND_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error(message);
-    await delay(50);
+    await timersPromises.setTimeout(50);
   }
 }
 
@@ -1303,7 +1303,7 @@ async function assertPdfViewerObservation(pdfUrl) {
         let snapshot = await ctl.takeSnapshot(tab.id);
         const deadline = Date.now() + 2000;
         while (!snapshot.overflowNote?.includes("Chrome's viewer") && Date.now() < deadline) {
-          await delay(50);
+          await timersPromises.setTimeout(50);
           snapshot = await ctl.takeSnapshot(tab.id);
         }
         return {
@@ -1704,7 +1704,7 @@ run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before
     const setContentLink = snapshot.interactiveElements.find((el) => el.id === 'setcontent-link');
     assert.deepEqual(await loop.executeAction({ action: 'click', ref: setContentLink.ref }, setContentLink),
       { ok: false, reason: 'mcp_host_not_allowed' });
-    await delay(150);
+    await timersPromises.setTimeout(150);
     await waitUntil(() => page.context().pages().length === pagesBefore, '차단된 팝업 페이지가 닫히지 않았습니다');
     assert.deepEqual(outsideRequests, []);
   }), { serial: true });
@@ -2955,7 +2955,7 @@ run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환
     await setDocumentVisibility(page, 'hidden');
     const started = Date.now();
     const pending = ctl.waitForSettle(TAB_ID);
-    await delay(120);
+    await timersPromises.setTimeout(120);
     await page.evaluate(() => document.body.appendChild(document.createElement('p')));
     await pending;
     const elapsed = Date.now() - started;
@@ -6263,7 +6263,7 @@ run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visib
 run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
   withController('/iframe-cross-host', async ({ ctl, page }) => {
     const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });
-    await delay(400);
+    await timersPromises.setTimeout(400);
     await page.goto(base + '/wait-scopes');
     const result = await pending;
     assert.equal(result.ok, true, JSON.stringify(result));
@@ -10658,7 +10658,7 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
         childReadCalls += 1;
         if (childReadCalls === 1) {
           delayedRead = (async () => {
-            await delay(FRAME_READ_TIMEOUT_MS + 300);
+            await timersPromises.setTimeout(FRAME_READ_TIMEOUT_MS + 300);
             return readDomSnapshot(scope, options, known);
           })();
           return delayedRead;
@@ -10888,13 +10888,13 @@ run('읽지 못한 교차 출처 iframe의 overflowNote와 페이지 지문에 �
     await page.waitForFunction(() => Boolean(document.getElementById('secret-frame')));
     const deadline = Date.now() + 5000;
     while (page.frames().length < 2 && Date.now() < deadline) {
-      await delay(50);
+      await timersPromises.setTimeout(50);
     }
 
     const readDomSnapshot = ctl.readDomSnapshot.bind(ctl);
     ctl.readDomSnapshot = async (scope, options, known) => {
       if (options?.refBases) {
-        await delay(FRAME_READ_TIMEOUT_MS + 300);
+        await timersPromises.setTimeout(FRAME_READ_TIMEOUT_MS + 300);
       }
       return readDomSnapshot(scope, options, known);
     };
