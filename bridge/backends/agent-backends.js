@@ -8,10 +8,18 @@ import { cleanupError } from './cli-process-group.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
+import { metaBackend } from './meta-backend.js';
+import { opencodeBackend } from './opencode-backend.js';
 import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 import { imageAttachmentsAllowed } from '../../extension/shared/exec-scope.js';
 
-const externalBackends = { claude: claudeBackend, codex: codexBackend, grok: grokBackend };
+const externalBackends = {
+  claude: claudeBackend,
+  codex: codexBackend,
+  grok: grokBackend,
+  opencode: opencodeBackend,
+  meta: metaBackend,
+};
 const statusCache = new Map();
 const activeStatusChecks = new Set();
 const STATUS_SHUTDOWN_TIMEOUT_MS = 5000;
@@ -20,7 +28,7 @@ let statusShuttingDown = false;
 export function resolveAgentBackend(value, env = process.env) {
   const backend = value == null || value === '' ? env.AGENT_BACKEND?.trim() || 'agy' : value;
   if (typeof backend === 'string' && (backend === 'agy' || Object.hasOwn(externalBackends, backend))) return backend;
-  throw new Error('Agent backend must be agy, codex, claude, or grok.');
+  throw new Error('Agent backend must be agy, codex, claude, grok, opencode, or meta.');
 }
 
 export function agentSupportsImages(backend) {

@@ -13,6 +13,8 @@ const EXIT_TIMEOUT_MS = 5_000;
 const BACKEND_ENV = {
   codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
   claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
+  opencode: new Set(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY']),
+  meta: new Set(['META_API_KEY', 'MODEL_API_KEY', 'MUSE_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME']),
 };
 
 function childEnvironment(source, backend) {
@@ -53,6 +55,16 @@ function executable(file) {
 
 function inspectCliFile(name, file) {
   if (WINDOWS && /\.(cmd|bat|ps1)$/i.test(file)) {
+    if (name === 'opencode' && !/\.ps1$/i.test(file)) {
+      const entry = path.join(path.dirname(file), 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe');
+      if (!fs.existsSync(entry)) {
+        return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing opencode.exe entry): ${file}` };
+      }
+      if (!executable(entry)) {
+        return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
+      }
+      return { ok: true, command: entry, prefix: [] };
+    }
     if (name !== 'codex' || /\.ps1$/i.test(file)) {
       return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script: ${file}` };
     }
@@ -118,15 +130,19 @@ export function diagnoseAgentCli(name, env = process.env) {
 export function findAgentCli(name, env = process.env) {
   const configured = env[`${name.toUpperCase()}_PATH`]?.trim();
   if (configured) return cliAt(name, path.resolve(configured), env);
-  const basename = WINDOWS ? `${name}.exe` : name;
+  const binName = name === 'meta' ? 'muse' : name;
+  const basename = WINDOWS ? `${binName}.exe` : binName;
   const home = os.homedir();
   const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   if (name === 'claude') dirs.push(path.join(home, '.local', 'bin'));
   if (name === 'grok') dirs.push(path.join(home, '.grok', 'bin'), path.join(home, '.local', 'bin'));
+  if (name === 'opencode') dirs.push(path.join(home, '.opencode', 'bin'), path.join(home, '.local', 'bin'));
+  if (name === 'meta') dirs.push(path.join(home, '.muse', 'bin'), path.join(home, '.local', 'bin'));
   for (const dir of dirs) {
     const base = path.resolve(dir.replace(/^"(.*)"$/, '$1'));
     const cli = cliAt(name, path.join(base, basename), env)
-      || (WINDOWS && name === 'codex' ? cliAt(name, path.join(base, 'codex.cmd'), env) : null);
+      || (WINDOWS && name === 'codex' ? cliAt(name, path.join(base, 'codex.cmd'), env) : null)
+      || (WINDOWS && name === 'opencode' ? cliAt(name, path.join(base, 'opencode.cmd'), env) : null);
     if (cli) return cli;
   }
   return null;

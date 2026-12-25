@@ -95,6 +95,7 @@
     "test/test-issue-1547-build-identity.js",
     "test/test-issue-1648-token-retry-usage.js",
     "test/test-grok-backend.js",
+    "test/test-opencode-meta-backends.js",
     "test/test-issue-1643-covered-toggle.js",
     "test/test-issue-1542-edit-shortcut.js",
     "test/test-issue-1550-paused-agy-usage.js",

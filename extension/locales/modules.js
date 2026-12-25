@@ -373,6 +373,11 @@ export const messages = {
     'bridge.status.grok.toolsUnreported': 'Grok이 세션의 유효 도구 목록을 보고하지 않았습니다. README.md의 "Grok 지원 조건"을 참고하세요.',
     'bridge.status.grok.toolsNotEmpty': 'Grok이 도구를 비활성화하지 못했습니다 (활성 도구 {count}개). README.md의 "Grok 지원 조건"을 참고하세요.',
     'bridge.status.grok.unsupportedFlag': '설치된 Grok CLI가 브리지가 사용하는 실행 옵션을 지원하지 않습니다. README.md의 "Grok 지원 조건"을 참고하세요.',
+    'bridge.status.opencode.notInstalled': 'OpenCode CLI를 설치하거나 OPENCODE_PATH를 설정하세요.',
+    'bridge.status.opencode.notLoggedIn': 'opencode auth login을 실행하거나 공급자 API 키를 설정하세요.',
+    'bridge.status.opencode.launchFailed': 'OpenCode CLI를 실행할 수 없습니다.',
+    'bridge.status.meta.notInstalled': 'Meta Muse Code CLI(muse)를 설치하거나 META_PATH를 설정하세요.',
+    'bridge.status.meta.launchFailed': 'Meta Muse Code CLI를 실행할 수 없습니다.',
 
     'mcp.error.allowedHosts.notArray': 'allowedHosts는 호스트 이름 배열이어야 합니다.',
     'mcp.error.allowedHosts.exactOnly': 'allowedHosts에는 정확한 호스트 이름만 사용할 수 있습니다.',
@@ -878,6 +883,11 @@ export const messages = {
     'bridge.status.grok.toolsUnreported': 'Grok did not report an effective tool list for the session. See “Grok 지원 조건” in README.md.',
     'bridge.status.grok.toolsNotEmpty': 'Grok did not disable all tools ({count} active). See “Grok 지원 조건” in README.md.',
     'bridge.status.grok.unsupportedFlag': 'The installed Grok CLI does not support a launch flag required by the bridge. See “Grok 지원 조건” in README.md.',
+    'bridge.status.opencode.notInstalled': 'Install OpenCode CLI or set OPENCODE_PATH.',
+    'bridge.status.opencode.notLoggedIn': 'Run opencode auth login or configure a provider API key.',
+    'bridge.status.opencode.launchFailed': 'OpenCode CLI could not be launched.',
+    'bridge.status.meta.notInstalled': 'Install Meta Muse Code CLI (`muse`) or set META_PATH.',
+    'bridge.status.meta.launchFailed': 'Meta Muse Code CLI could not be launched.',
 
     'mcp.error.allowedHosts.notArray': 'allowedHosts must be an array of hostnames.',
     'mcp.error.allowedHosts.exactOnly': 'allowedHosts only accepts exact hostnames.',
