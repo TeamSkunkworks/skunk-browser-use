@@ -371,3 +371,58 @@ test('a denied post-press MCP click cancels activation in the main tab, child se
     if (event === 'cancel') assert.strictEqual(stopTargets.get(contextId), target);
   }
 });
+
+test('nested OOPIF hover reuses its fetched frameTree without calling verifyScopedSource', async () => {
+  const controller = new CdpController();
+  const main = { tabId: 7 };
+  const child = { ...main, sessionId: 'oopif' };
+  const action = { ref: 1, frameId: 'inner', sessionId: child.sessionId };
+  const events = [];
+  let frameTreeCalls = 0;
+  let childFrames = [{ frame: { id: action.frameId, parentId: 'oopif-root' } }];
+  controller.withSession = async (_tabId, work) => work(main);
+  controller.verifyScopedSource = async () => {
+    assert.fail('hover must not call verifyScopedSource');
+  };
+  controller.sendCommand = async (target, method, params) => {
+    assert.deepEqual(target, child);
+    switch (method) {
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: params.frameId === action.frameId ? 11 : 12 };
+      case 'Page.getFrameTree':
+        frameTreeCalls += 1;
+        return { frameTree: { frame: { id: 'oopif-root' }, childFrames } };
+      case 'Runtime.evaluate':
+        assert.equal(params.contextId, 11);
+        return { result: { value: { ok: true, x: 10, y: 20, outerFrameDepth: 0 } } };
+      case 'DOM.getFrameOwner':
+        assert.equal(params.frameId, action.frameId);
+        return { backendNodeId: 42 };
+      case 'DOM.resolveNode':
+        assert.equal(params.backendNodeId, 42);
+        assert.equal(params.executionContextId, 12);
+        return { object: { objectId: 'iframe-owner' } };
+      case 'Runtime.callFunctionOn':
+        assert.equal(params.objectId, 'iframe-owner');
+        return { result: { value: { x: 30, y: 40, depth: 0, atTop: true } } };
+      case 'Runtime.releaseObject':
+        assert.equal(params.objectId, 'iframe-owner');
+        return {};
+      case 'Input.dispatchMouseEvent':
+        events.push([params.type, params.x, params.y]);
+        return {};
+      default:
+        assert.fail(`Unexpected CDP command: ${method}`);
+    }
+  };
+
+  assert.deepEqual(await controller.hover(main.tabId, action), { ok: true, x: 10, y: 20 });
+  assert.equal(frameTreeCalls, 1);
+  assert.deepEqual(events, [['mouseMoved', 10, 20]]);
+
+  events.length = 0;
+  childFrames = [];
+  assert.deepEqual(await controller.hover(main.tabId, action), { ok: false, reason: 'frame_coordinates_unavailable' });
+  assert.equal(frameTreeCalls, 2);
+  assert.deepEqual(events, []);
+});
