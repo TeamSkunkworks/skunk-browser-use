@@ -8612,21 +8612,21 @@ async function testObservationGaps() {
     'parent-reported frame document request is not duplicated by the iframe child session',
   );
   assert.strictEqual(cdp.documentRequestSessions.get('doc-1'), '');
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'doc-parent-first',
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/parent-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
     requestId: 'doc-parent-first',
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/parent-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'doc-parent-first',
@@ -8634,15 +8634,13 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/parent-first', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
-  assert.strictEqual(cdp.inflight, 1, 'finishing dropped child duplicate does not decrement inflight');
-  assert.strictEqual(cdp.pendingRequests.size, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped child duplicate does not decrement pendingRequests.size');
   listener({ tabId: 12 }, 'Network.responseReceived', {
     requestId: 'doc-parent-first',
     type: 'Document',
     response: { url: 'https://nested.example/parent-first', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
-  assert.strictEqual(cdp.inflight, 0);
   assert.strictEqual(cdp.pendingRequests.size, 0);
   const parentFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/parent-first');
   assert.strictEqual(parentFirstRows.length, 1);
@@ -8653,14 +8651,14 @@ async function testObservationGaps() {
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/child-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'doc-child-first',
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/child-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(
     cdp.documentRequestSessions.get('doc-child-first'),
     'grand-child',
@@ -8672,15 +8670,13 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/child-first', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
-  assert.strictEqual(cdp.inflight, 1, 'finishing dropped parent duplicate does not decrement inflight');
-  assert.strictEqual(cdp.pendingRequests.size, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped parent duplicate does not decrement pendingRequests.size');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'doc-child-first',
     type: 'Document',
     response: { url: 'https://nested.example/child-first', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
-  assert.strictEqual(cdp.inflight, 0);
   assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
   const childFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/child-first');
@@ -8696,7 +8692,7 @@ async function testObservationGaps() {
     type: 'Fetch',
     request: { method: 'GET', url: 'https://nested.example/frame-api?token=frame-secret' },
   });
-  assert.strictEqual(cdp.inflight, 1, 'iframe subrequest counts as in-flight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'iframe subrequest counts as in-flight');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'iframe subrequest counts toward settle');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'sub-1',
@@ -8704,7 +8700,7 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/frame-api?token=frame-secret', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'sub-1' });
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.ok(cdp.networkDetail().includes('GET 200 https://nested.example/frame-api'));
   assert.doesNotMatch(cdp.networkDetail(), /token=/);
 
@@ -8713,9 +8709,9 @@ async function testObservationGaps() {
     type: 'Fetch',
     request: { method: 'GET', url: 'https://nested.example/pending' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   listener({ tabId: 12 }, 'Target.detachedFromTarget', { sessionId: 'grand-child' });
-  assert.strictEqual(cdp.inflight, 0, 'detaching an iframe child session clears its pending requests');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'detaching an iframe child session clears its pending requests');
 
   for (const [sessionId, requestId, url] of [
     ['iframe-same-1', 'same-doc-1', 'https://nested.example/same'],
@@ -8810,7 +8806,7 @@ async function testObservationGaps() {
     errorText: 'net::ERR_FAILED',
   });
   assert.strictEqual(cdp.networkLogs.length, logsBeforeOopifScope, 'OOPIF image/script/beacon requests are excluded from networkLogs');
-  assert.strictEqual(cdp.inflight, 0, 'OOPIF image/script/beacon requests do not change inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF image/script/beacon requests do not change pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 0, 'OOPIF image/script/beacon requests do not block settle');
   assert.strictEqual(cdp.lastNetAt, 0, 'OOPIF ignored requests and their completions do not update lastNetAt');
 
@@ -8825,7 +8821,7 @@ async function testObservationGaps() {
       request: { method: 'GET', url },
     });
   }
-  assert.strictEqual(cdp.inflight, 3, 'OOPIF Document/XHR/Fetch requests count toward inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 3, 'OOPIF Document/XHR/Fetch requests count toward pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 3, 'OOPIF Document/XHR/Fetch requests count toward settle');
   assert.ok(cdp.lastNetAt > 0, 'OOPIF Document/XHR/Fetch requests update lastNetAt');
   for (const [requestId, type, url] of [
@@ -8840,7 +8836,7 @@ async function testObservationGaps() {
     });
     listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId });
   }
-  assert.strictEqual(cdp.inflight, 0, 'OOPIF Document/XHR/Fetch completions restore inflight to 0');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF Document/XHR/Fetch completions restore pendingRequests.size to 0');
   for (const url of ['https://widget.example/page', 'https://widget.example/xhr', 'https://widget.example/fetch']) {
     assert.ok(cdp.networkLogs.some((row) => row.url === url && row.status === 200), `OOPIF ${url} recorded in networkLogs`);
   }
@@ -8861,14 +8857,14 @@ async function testObservationGaps() {
   assert.ok(cdp.networkLogs.some((row) => row.url === 'wss://widget.example/ws' && !row.sourceOrigin), 'ordinary logs retain unattributed OOPIF WebSockets');
   listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId: 'oopif-sse' });
   listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.webSocketClosed', { requestId: 'oopif-ws' });
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'top-img',
     type: 'Image',
     request: { method: 'GET', url: 'https://example.com/hero.png' },
   });
-  assert.strictEqual(cdp.inflight, 1, 'top-frame Image request still counts toward inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'top-frame Image request still counts toward pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'top-frame Image request still counts toward settle');
   listener({ tabId: 12 }, 'Network.responseReceived', {
     requestId: 'top-img',
@@ -8876,14 +8872,14 @@ async function testObservationGaps() {
     response: { url: 'https://example.com/hero.png', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'top-img' });
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.ok(cdp.networkLogs.some((row) => row.url === 'https://example.com/hero.png' && row.status === 200), 'top-frame Image still recorded in networkLogs');
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'req-1',
     request: { method: 'GET', url: 'https://example.com/save' },
   });
-  assert.strictEqual(cdp.inflight, 1, 'in-flight requests count before settle starts watching');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'in-flight requests count before settle starts watching');
   const beforeSettle = calls.length;
   let settled = false;
   const pending = cdp.waitForSettle(12, { timeoutMs: 800, quietMs: 40 }).then((value) => {
@@ -8892,11 +8888,11 @@ async function testObservationGaps() {
   });
   await new Promise((resolve) => setTimeout(resolve, 140));
   assert.strictEqual(settled, false, 'settle waits for the click request');
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'req-1' });
   await pending;
   assert.strictEqual(settled, true);
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.ok(!calls.slice(beforeSettle).some((call) => call.method === 'Network.enable'), 'settle does not re-enable Network');
 
   const beforeUpload = calls.length;
@@ -21432,7 +21428,7 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   let started = Date.now();
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
   assert.ok(Date.now() - started < 400, 'requests opened before the action do not block settle');
-  assert.strictEqual(cdp.inflight, 3);
+  assert.strictEqual(cdp.pendingRequests.size, 3);
 
   started = Date.now();
   cdp.noteRequestStart('save', 'XHR');
@@ -26278,13 +26274,11 @@ async function testWorkerSessionDetachClearsFetch() {
     });
 
     assert.strictEqual(ctl.pendingRequests.size, 1);
-    assert.strictEqual(ctl.inflight, 1);
     assert.ok(ctl.networkLogs.some((row) => row.method === 'WS' && row.status === 101 && !row.sourceOrigin));
 
     listener({ tabId: 103 }, 'Target.detachedFromTarget', { sessionId: 'worker-1' });
 
     assert.strictEqual(ctl.pendingRequests.size, 0);
-    assert.strictEqual(ctl.inflight, 0);
   } finally {
     await ctl.endSession().catch(() => {});
     if (hadChrome) globalThis.chrome = previousChrome;

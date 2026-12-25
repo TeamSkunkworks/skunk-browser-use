@@ -199,7 +199,6 @@ test('network responses stay with their request IDs', async (t) => {
       assert.equal(controller.networkDetail(), '(empty)');
       assert.equal(controller.blockingRequestCount(), 0);
       assert.equal(controller.pendingRequests.size, 0);
-      assert.equal(controller.inflight, 0);
 
       emit('loadingFinished', { requestId: 'old-redir' });
       assert.equal(controller.discardedRequestIds.has('old-redir'), false);
@@ -214,7 +213,7 @@ test('network responses stay with their request IDs', async (t) => {
       }
       navigate('bounded');
       assert.ok(controller.discardedRequestIds.size <= 1024);
-      assert.equal(controller.inflight, 0);
+      assert.equal(controller.pendingRequests.size, 0);
       assert.equal(controller.discardedRequestIds.has('stale-0-0'), false);
       assert.equal(controller.discardedRequestIds.has('stale-5-255'), true);
 
@@ -222,7 +221,7 @@ test('network responses stay with their request IDs', async (t) => {
       assert.equal(controller.networkDetail(), '(empty)');
       assert.equal(controller.discardedRequestIds.has('stale-5-255'), false);
       start('stale-5-255', 'new');
-      assert.equal(controller.inflight, 1);
+      assert.equal(controller.pendingRequests.size, 1);
       emit('loadingFinished', { requestId: 'stale-5-255' });
     });
     await t.test('discarded child request IDs are cleaned on detach without removing other sessions', () => {
@@ -246,7 +245,7 @@ test('network responses stay with their request IDs', async (t) => {
       assert.equal(controller.discardedRequestIds.has('second-child:ignored'), true);
       attach('first-child');
       startChild('first-child', 'ignored', 'Fetch');
-      assert.equal(controller.inflight, 1);
+      assert.equal(controller.pendingRequests.size, 1);
       listener(root, 'Target.detachedFromTarget', { sessionId: 'first-child' });
       listener(root, 'Target.detachedFromTarget', { sessionId: 'second-child' });
     });
