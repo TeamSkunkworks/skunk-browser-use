@@ -1,78 +1,72 @@
+import { randomUUID } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
-import { createReasoningBuffer } from './cli-output-limits.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
+import { addUsage, normalizeUsage } from './session-usage.js';
 
-const META_AUTH_FAILURE = /\b(?:not logged in|please (?:run )?(?:\/login|muse auth)|unauthorized|invalid api key|missing api key|authentication failed|meta_api_key)\b/i;
-const MISSING_SESSION = /session(?:\s+id)?\s+not found|no (?:saved )?session found/i;
-const META_DEFAULT_MODELS = ['muse-spark-1.3', 'muse-spark-1.2'];
-const META_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{3,127}$/;
+const AUTH_FAILURE = /\b(?:not logged in|missing meta credentials|unauthorized|invalid api key|missing api key|authentication failed)\b/i;
+const MISSING_SESSION = /session\s+not found|session id\s+not found|no (?:saved )?session found/i;
+const LOGIN_HINT = 'Run muse login or set META_API_KEY.';
+const UNSUPPORTED = 'The browser bridge requires Muse Code 1.5.5 or later in the 1.x series.';
+const ISOLATION_ARGS = [
+  '--preset', 'empty', '-c', 'run.toolset=[]', '--disable-shell', '--disable-write',
+  '--disable-web-tools', '--disable-reminders', '--disable-request-user-input', '--no-foreign-personal-context',
+];
 
-function isMetaSessionId(id) {
-  return isCliSessionId(id) || (typeof id === 'string' && META_SESSION_ID.test(id));
+function supportedVersion({ code, stdout }) {
+  const match = /^Muse Code (1)\.(\d+)\.(\d+)(?:\s|$)/i.exec(stdout.trim());
+  return code === 0 && match && (Number(match[2]) > 5 || (Number(match[2]) === 5 && Number(match[3]) >= 5))
+    ? match.slice(1).join('.')
+    : undefined;
 }
 
-function tokenCount(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-function normalizeUsage(raw) {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const input = tokenCount(raw.input_tokens);
-  const output = tokenCount(raw.output_tokens);
-  const cacheRead = tokenCount(raw.cache_read_tokens ?? raw.cached_tokens);
-  const cacheWrite = tokenCount(raw.cache_write_tokens);
-  const reasoning = tokenCount(raw.reasoning_tokens);
-  const usage = {};
-  if (input !== undefined) usage.inputTokens = input;
-  if (output !== undefined) usage.outputTokens = output;
-  if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
-  if (cacheWrite !== undefined) usage.cacheWriteTokens = cacheWrite;
-  if (reasoning !== undefined) usage.thinkingTokens = reasoning;
-  if (input !== undefined && output !== undefined) {
-    const total = input + output;
-    if (Number.isSafeInteger(total)) usage.totalTokens = total;
-  }
-  return Object.keys(usage).length ? usage : undefined;
-}
-
-function extractTextContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((block) => (typeof block === 'string' ? block : typeof block?.text === 'string' ? block.text : ''))
-    .join('');
+function statusError(message, errorKey) {
+  return {
+    installed: true, loggedIn: false, reason: 'exited', error: message, errorKey,
+  };
 }
 
 async function checkStatus({ cli, signal, run }) {
   if (!cli) {
     return cliNotInstalledStatus({
-      error: 'Install Meta Muse Code CLI (`muse`) or set META_PATH.',
+      error: 'Install Meta Muse Code CLI (muse) or set META_PATH.',
       errorKey: 'bridge.status.meta.notInstalled',
     });
   }
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'meta' }));
   try {
+    signal?.throwIfAborted();
     const version = await exec(['--version'], { signal, timeoutMs: 5_000 });
+    signal?.throwIfAborted();
     if (version.code !== 0) {
+      return statusError(version.stderr.trim() || 'Meta Muse Code CLI could not be launched.', 'bridge.status.meta.launchFailed');
+    }
+    const cliVersion = supportedVersion(version);
+    if (!cliVersion) {
       return {
-        installed: true,
-        loggedIn: false,
-        reason: 'exited',
-        error: version.stderr?.trim() || 'Meta Muse Code CLI could not be launched.',
-        errorKey: 'bridge.status.meta.launchFailed',
+        installed: true, loggedIn: false, reason: 'incompatible', error: UNSUPPORTED,
+        errorKey: 'bridge.status.meta.incompatible',
       };
     }
-    const versionMatch = /\bv?(\d+\.\d+\.\d+)\b/.exec(String(version.stdout ?? '').trim());
-    const cliVersion = versionMatch ? versionMatch[1] : undefined;
-    return {
-      installed: true,
-      loggedIn: true,
-      ...(cliVersion ? { cliVersion } : {}),
-      availableModels: [...META_DEFAULT_MODELS],
-      defaultModel: META_DEFAULT_MODELS[0],
-    };
+    const catalog = await exec(['exec', '--provider', 'meta', '--list-models'], { signal, timeoutMs: 10_000 });
+    signal?.throwIfAborted();
+    if (catalog.code !== 0) {
+      if (isCliAuthFailure(catalog.stderr, AUTH_FAILURE)) {
+        return {
+          installed: true, loggedIn: false, cliVersion, reason: 'notLoggedIn', error: LOGIN_HINT,
+          errorKey: 'bridge.status.meta.notLoggedIn',
+        };
+      }
+      return statusError(catalog.stderr.trim() || 'Muse Code could not list models.', 'bridge.status.meta.launchFailed');
+    }
+    const availableModels = [...new Set(catalog.stdout.match(/\bmuse-[a-z0-9.-]+\b/gi))];
+    return { installed: true, loggedIn: true, cliVersion, availableModels };
   } catch (err) {
+    signal?.throwIfAborted();
+    if (err?.name === 'AbortError' || err?.code === 'cliCleanupFailed') throw err;
     return classifyCliStatusError(err, {
       error: 'Meta Muse Code CLI could not be launched.',
       errorKey: 'bridge.status.meta.launchFailed',
@@ -80,90 +74,128 @@ async function checkStatus({ cli, signal, run }) {
   }
 }
 
-function createTransport({ cli, cwd, model }) {
-  const processScope = createAgentProcessScope(cli, cwd, 'meta');
-  const baseArgs = ['exec', '--json', '--no-session-log'];
-  if (cwd) baseArgs.push('--workspace', cwd);
+async function isolatedCli(cli, root) {
+  const source = Object.fromEntries(Object.entries(cli.env).map(([key, value]) => [
+    process.platform === 'win32' ? key.toUpperCase() : key, value,
+  ]));
+  const config = path.join(root, 'config');
+  const authDirectory = path.join(config, 'muse');
+  if (!source.META_API_KEY?.trim()) {
+    const originalConfig = source.XDG_CONFIG_HOME || path.join(
+      (process.platform === 'win32' ? source.USERPROFILE : source.HOME) || os.homedir(), '.config',
+    );
+    await mkdir(authDirectory, { recursive: true, mode: 0o700 });
+    await copyFile(path.join(originalConfig, 'muse', 'auth.json'), path.join(authDirectory, 'auth.json')).catch((err) => {
+      if (err?.code !== 'ENOENT') throw err;
+    });
+  }
+  return { ...cli, env: { ...source, XDG_CONFIG_HOME: config, XDG_DATA_HOME: path.join(root, 'data') } };
+}
+
+function runUsage(models) {
+  let usage;
+  if (!Array.isArray(models)) return usage;
+  for (const model of models) {
+    if (!model) continue;
+    const total = model.input_tokens + model.output_tokens;
+    const entry = normalizeUsage({
+      input_tokens: model.input_tokens,
+      output_tokens: model.output_tokens,
+      thinking_tokens: model.reasoning_tokens,
+      cache_read_tokens: model.cached_tokens,
+      total_tokens: total,
+    });
+    if (!entry) continue;
+    if (entry.totalTokens === undefined) entry.incomplete = true;
+    usage = addUsage(usage, entry);
+  }
+  return usage;
+}
+
+async function createTransport({ cli, cwd = os.tmpdir(), model }) {
+  const root = await mkdtemp(path.join(cwd, 'muse-'));
+  let processScope;
+  try {
+    processScope = createAgentProcessScope(await isolatedCli(cli, root), cwd, 'meta');
+  } catch (err) {
+    await rm(root, { recursive: true, force: true });
+    throw err;
+  }
+  const baseArgs = ['exec', '--json', '--provider', 'meta', '--workspace', cwd, ...ISOLATION_ARGS];
   if (model) baseArgs.push('--model', model);
   let sessionId;
-
-  function rejectIsolation(message) {
-    sessionId = undefined;
-    throw new Error(`Meta Muse Code ${message}`);
-  }
-
+  let versionChecked = false;
   return {
     async request(prompt, { signal, onActivity, onReady, onPromptAccepted } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
-      const args = [...baseArgs];
+      if (!versionChecked) {
+        const version = await processScope.run(['--version'], { signal: requestSignal, timeoutMs: 5_000 });
+        if (!supportedVersion(version)) throw Object.assign(new Error(UNSUPPORTED), { code: 'unsupported' });
+        versionChecked = true;
+      }
+      const promptFile = path.join(root, `${randomUUID()}.txt`);
+      const args = [...baseArgs, '--prompt-file', promptFile];
       if (sessionId) args.push('--session-id', sessionId);
-      const reasoning = createReasoningBuffer();
-      let text = '';
       let usage;
+      let completion;
       let failure;
-      let promptAccepted = false;
-      const acceptPrompt = () => {
-        if (promptAccepted) return;
-        promptAccepted = true;
-        onPromptAccepted?.();
-      };
-      const { code, stderr } = await processScope.run(args, {
-        signal: requestSignal,
-        input: prompt,
-        onLine(line) {
-          let event;
-          try { event = JSON.parse(line); } catch { return; }
-          if (!event || typeof event !== 'object') return;
-          onActivity?.();
-          const reportedSession = event.stream?.kind === 'session'
-            ? event.stream.id
-            : (event.session_id ?? event.sessionId);
-          if (isMetaSessionId(reportedSession)) {
-            if (sessionId && sessionId !== reportedSession) {
-              rejectIsolation('reported a different session ID after resume.');
+      let reportedSessionId = false;
+      let accepted = false;
+      try {
+        await writeFile(promptFile, prompt, { mode: 0o600, flag: 'wx' });
+        const { code, stderr } = await processScope.run(args, {
+          signal: requestSignal,
+          onLine(line) {
+            let record;
+            try { record = JSON.parse(line); } catch { return; }
+            if (record?.schema_version !== 1) return;
+            onActivity?.();
+            if (record.stream?.kind === 'session' && isCliSessionId(record.stream.id)) {
+              if (sessionId && record.stream.id !== sessionId) {
+                sessionId = undefined;
+                throw new Error('Muse Code reported a different session ID after resume.');
+              }
+              sessionId = record.stream.id;
+              if (!reportedSessionId) onReady?.();
+              reportedSessionId = true;
             }
-            sessionId = reportedSession;
-            onReady?.();
-          }
-          const payload = event.payload?.event ?? event;
-          const kind = payload?.kind ?? payload?.type;
-          if (kind === 'tool_call' || kind === 'tool_use' || kind === 'tool_result') {
-            rejectIsolation('emitted a tool event in the isolated session.');
-          }
-          if (kind === 'model_completed' || kind === 'assistant_message_committed') {
-            acceptPrompt();
-            const content = extractTextContent(payload.assistant_message?.content ?? payload.content ?? payload.text);
-            if (content) text = content;
-            const parsedUsage = normalizeUsage(payload.usage);
-            if (parsedUsage) usage = parsedUsage;
-          } else if (kind === 'reasoning' || kind === 'thinking') {
-            const thought = extractTextContent(payload.content ?? payload.text);
-            if (thought) {
-              acceptPrompt();
-              reasoning.push(thought);
+            const { payload, payload_type: type } = record;
+            if (type?.startsWith('tool.') ||
+                (type === 'task.lifecycle.proposed' && payload?.event?.task_kind?.startsWith('tool.'))) {
+              sessionId = undefined;
+              throw new Error('Muse Code emitted a tool event in the isolated session.');
             }
-          } else if (kind === 'error') {
-            failure = payload.error?.message || payload.message || 'Meta Muse Code turn failed.';
-          }
-        },
-      });
-      if (code !== 0 || failure) {
-        const message = failure || stderr.trim() || 'Meta Muse Code exited before completing the turn.';
+            if (type === 'turn.input.user' && !accepted) {
+              accepted = true;
+              onPromptAccepted?.();
+            } else if (type === 'run.usage') {
+              usage = runUsage(payload?.models);
+            } else if (type === 'run.terminal.completed') {
+              completion = payload?.text;
+            } else if (type?.startsWith('run.terminal.')) {
+              failure = typeof payload?.reason === 'string' ? payload.reason : 'Muse Code turn failed.';
+            }
+          },
+        });
+        if (code === 0 && !failure && reportedSessionId && typeof completion === 'string' && completion.trim()) {
+          return { text: completion, usage };
+        }
+        const message = failure || (code !== 0
+          ? stderr.trim() || 'Muse Code exited before completing the turn.'
+          : !reportedSessionId ? 'Muse Code did not report a session ID.' : 'Muse Code returned an empty response.');
         const error = new Error(message);
         if (usage) error.usage = usage;
-        if (isCliAuthFailure(message, META_AUTH_FAILURE)) error.code = 'notLoggedIn';
+        if (isCliAuthFailure(message, AUTH_FAILURE)) error.code = 'notLoggedIn';
         else if (MISSING_SESSION.test(message)) error.code = 'sessionEnded';
         throw error;
+      } finally {
+        await rm(promptFile, { force: true });
       }
-      return {
-        text,
-        usage,
-        reasoning: reasoning.flush() || undefined,
-      };
     },
-    close() {
-      return processScope.close(Object.assign(new Error('Meta Muse Code transport is closed.'), { code: 'sessionEnded' }));
+    async close() {
+      await processScope.close(Object.assign(new Error('Muse Code transport is closed.'), { code: 'sessionEnded' }));
+      await rm(root, { recursive: true, force: true });
     },
   };
 }

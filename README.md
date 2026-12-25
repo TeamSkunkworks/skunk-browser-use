@@ -20,8 +20,8 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
 | `grok` | [Grok 지원 조건](#grok-지원-조건) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
-| `opencode` | [OpenCode](https://opencode.ai) | `opencode auth login`, `opencode auth list` |
-| `meta` | [Muse Code](https://meta.ai) (`muse` CLI) | `muse` 첫 실행 로그인 또는 `META_API_KEY` 환경 변수 |
+| `opencode` | [OpenCode](https://opencode.ai) 2.5.1 이상인 2.x | `opencode auth login`, `opencode auth list` |
+| `meta` | [Muse Code](https://dev.meta.ai/docs/muse-code) 1.5.5 이상인 1.x | `muse login` 또는 `META_API_KEY` 환경 변수 |
 
 Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 재개 모두에서 지원하는 최신 버전을, Claude Code는
@@ -151,7 +151,7 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 먼저 씁니다. |
 | `AGY_BRIDGE_TOKEN_FILE` | `bridge/secret.token` | 공유 토큰 파일의 절대 경로. 상대 경로는 거부합니다. |
 | `XAI_API_KEY` | 비어 있음 | `grok` 백엔드 API 키. `grok login` 대신 사용할 수 있으며 `GROK_DISABLE_API_KEY_AUTH`로 API 키 인증을 끄면 무시합니다. |
-| `META_API_KEY`, `MODEL_API_KEY` | 비어 있음 | `meta`(Muse Code) 백엔드 API 키. 브라우저 로그인 대신 사용할 수 있습니다. |
+| `META_API_KEY` | 비어 있음 | `meta`(Muse Code) 백엔드 API 키. 브라우저 로그인 대신 사용할 수 있습니다. |
 | `AGY_EXTENSION_ID` | (내장 확장 ID) | 브리지에서 허용할 확장 ID 목록(쉼표 구분). 포크한 빌드를 로드했을 때 그 빌드의 ID를 넣으세요. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1`이면 지원용 dev 로그를 남깁니다. `npm run dev`가 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | 지원용 JSONL 경로. 지정하지 않으면 파일로 저장하지 않습니다. |

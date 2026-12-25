@@ -14,7 +14,12 @@ const BACKEND_ENV = {
   codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
   claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
   opencode: new Set(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY']),
-  meta: new Set(['META_API_KEY', 'MODEL_API_KEY', 'MUSE_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME']),
+  meta: new Set(['META_API_KEY', 'MUSE_SAFETY_IDENTIFIER']),
+};
+
+const WINDOWS_WRAPPER_ENTRIES = {
+  codex: ['@openai', 'codex', 'bin', 'codex.js'],
+  opencode: ['@opencode', 'cli', 'bin', 'opencode.exe'],
 };
 
 function childEnvironment(source, backend) {
@@ -55,27 +60,17 @@ function executable(file) {
 
 function inspectCliFile(name, file) {
   if (WINDOWS && /\.(cmd|bat|ps1)$/i.test(file)) {
-    if (name === 'opencode' && !/\.ps1$/i.test(file)) {
-      const entry = path.join(path.dirname(file), 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe');
-      if (!fs.existsSync(entry)) {
-        return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing opencode.exe entry): ${file}` };
-      }
-      if (!executable(entry)) {
-        return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
-      }
-      return { ok: true, command: entry, prefix: [] };
-    }
-    if (name !== 'codex' || /\.ps1$/i.test(file)) {
+    if (!Object.hasOwn(WINDOWS_WRAPPER_ENTRIES, name) || /\.ps1$/i.test(file)) {
       return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script: ${file}` };
     }
-    const entry = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    const entry = path.join(path.dirname(file), 'node_modules', ...WINDOWS_WRAPPER_ENTRIES[name]);
     if (!fs.existsSync(entry)) {
-      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing codex.js entry): ${file}` };
+      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing ${path.basename(entry)} entry): ${file}` };
     }
     if (!executable(entry)) {
       return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
     }
-    return { ok: true, command: process.execPath, prefix: [entry] };
+    return name === 'codex' ? { ok: true, command: process.execPath, prefix: [entry] } : { ok: true, command: entry, prefix: [] };
   }
   let stats;
   try {
@@ -141,8 +136,7 @@ export function findAgentCli(name, env = process.env) {
   for (const dir of dirs) {
     const base = path.resolve(dir.replace(/^"(.*)"$/, '$1'));
     const cli = cliAt(name, path.join(base, basename), env)
-      || (WINDOWS && name === 'codex' ? cliAt(name, path.join(base, 'codex.cmd'), env) : null)
-      || (WINDOWS && name === 'opencode' ? cliAt(name, path.join(base, 'opencode.cmd'), env) : null);
+      || (WINDOWS && Object.hasOwn(WINDOWS_WRAPPER_ENTRIES, name) ? cliAt(name, path.join(base, `${binName}.cmd`), env) : null);
     if (cli) return cli;
   }
   return null;
