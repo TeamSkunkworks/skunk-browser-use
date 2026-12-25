@@ -9,6 +9,7 @@ import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
 import { metaBackend } from './meta-backend.js';
+import { ompBackend } from './omp-backend.js';
 import { opencodeBackend } from './opencode-backend.js';
 import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 
@@ -18,6 +19,7 @@ const externalBackends = {
   grok: grokBackend,
   opencode: opencodeBackend,
   meta: metaBackend,
+  omp: ompBackend,
 };
 const statusCache = new Map();
 const activeStatusChecks = new Set();
@@ -27,7 +29,7 @@ let statusShuttingDown = false;
 export function resolveAgentBackend(value, env = process.env) {
   const backend = value == null || value === '' ? env.AGENT_BACKEND?.trim() || 'agy' : value;
   if (typeof backend === 'string' && (backend === 'agy' || Object.hasOwn(externalBackends, backend))) return backend;
-  throw new Error('Agent backend must be agy, codex, claude, grok, opencode, or meta.');
+  throw new Error('Agent backend must be agy, codex, claude, grok, opencode, meta, or omp.');
 }
 
 export function agentSupportsImages(backend) {

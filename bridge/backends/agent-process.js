@@ -15,6 +15,16 @@ const BACKEND_ENV = {
   claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
   opencode: new Set(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY']),
   meta: new Set(['META_API_KEY', 'MUSE_SAFETY_IDENTIFIER']),
+  omp: new Set([
+    'OMP_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_PACKAGE_DIR', 'PI_NO_PTY',
+    'ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY',
+    'XAI_API_KEY', 'OPENROUTER_API_KEY', 'COPILOT_GITHUB_TOKEN', 'GROQ_API_KEY',
+    'MISTRAL_API_KEY', 'AZURE_OPENAI_API_KEY', 'AWS_PROFILE', 'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
+    'GOOGLE_APPLICATION_CREDENTIALS', 'OLLAMA_HOST', 'OPENCODE_API_KEY', 'ZAI_API_KEY',
+    'CEREBRAS_API_KEY', 'MINIMAX_API_KEY', 'CURSOR_ACCESS_TOKEN', 'AI_GATEWAY_API_KEY',
+    'KILO_API_KEY',
+  ]),
 };
 
 const WINDOWS_WRAPPER_ENTRIES = {
@@ -133,6 +143,10 @@ export function findAgentCli(name, env = process.env) {
   if (name === 'grok') dirs.push(path.join(home, '.grok', 'bin'), path.join(home, '.local', 'bin'));
   if (name === 'opencode') dirs.push(path.join(home, '.opencode', 'bin'), path.join(home, '.local', 'bin'));
   if (name === 'meta') dirs.push(path.join(home, '.muse', 'bin'), path.join(home, '.local', 'bin'));
+  if (name === 'omp') {
+    dirs.push(path.join(home, '.omp', 'bin'), path.join(home, '.local', 'bin'));
+    if (WINDOWS) dirs.push(path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'omp'));
+  }
   for (const dir of dirs) {
     const base = path.resolve(dir.replace(/^"(.*)"$/, '$1'));
     const cli = cliAt(name, path.join(base, basename), env)

@@ -4,7 +4,7 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 함께 동작합니다. 패널에 목표를 입력하면 브리지가 선택한
 로컬 CLI에 묻고, CLI가 돌려준 액션을 확장 프로그램이
 실행합니다. 기본 백엔드는 `agy`이며 `codex`, `claude`, `grok`,
-`opencode`, `meta`로 바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
+`opencode`, `meta`, `omp`로 바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
 
 ## 빠른 시작
 
@@ -22,6 +22,7 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 | `grok` | [Grok 지원 조건](#grok-지원-조건) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
 | `opencode` | [OpenCode](https://opencode.ai) 2.5.1 이상인 2.x | `opencode auth login`, `opencode auth list` |
 | `meta` | [Muse Code](https://dev.meta.ai/docs/muse-code) 1.5.5 이상인 1.x | `muse login` 또는 `META_API_KEY` 환경 변수 |
+| `omp` | OMP (Oh My Pi) CLI | `omp login` 또는 공급자 API 키, `omp models` |
 
 Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 재개 모두에서 지원하는 최신 버전을, Claude Code는
@@ -147,9 +148,9 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
-| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`, `opencode`, `meta`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
+| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`, `opencode`, `meta`, `omp`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
 | `AGY_PATH` | 자동 탐색 | `agy` 실행 파일 경로 |
-| `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH`, `OPENCODE_PATH`, `META_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. `meta`는 기본적으로 `muse` 실행 파일을 찾습니다. |
+| `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH`, `OPENCODE_PATH`, `META_PATH`, `OMP_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. `meta`는 기본적으로 `muse` 실행 파일을 찾습니다. |
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
 | `AGY_BRIDGE_PORT` | `8765` | 브리지가 바인딩하는 포트 |
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 먼저 씁니다. |
