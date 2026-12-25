@@ -93,7 +93,21 @@ test('omp checkStatus reports notInstalled, incompatible, notLoggedIn, and logge
   assert.equal(incompatible.reason, 'incompatible');
   assert.equal(incompatible.errorKey, 'bridge.status.omp.incompatible');
 
-  for (const stdout of ['{"models":[]}', 'not-json', '{"models":[{"kind":"embedding","id":"embed-1"}]}']) {
+  const invalidModels = await ompBackend.checkStatus({
+    cli: { path: '/fake/omp', env: {} },
+    run: async ([command]) => ({
+      code: 0,
+      stdout: command === '--version' ? 'omp/19.6.1\n' : 'not-json',
+      stderr: '',
+    }),
+  });
+  assert.equal(invalidModels.installed, true);
+  assert.equal(invalidModels.loggedIn, false);
+  assert.equal(invalidModels.cliVersion, '19.6.1');
+  assert.equal(invalidModels.reason, 'exited');
+  assert.match(invalidModels.error, /invalid JSON/i);
+
+  for (const stdout of ['{"models":[]}', '{"models":[{"kind":"embedding","id":"embed-1"}]}']) {
     const loggedOut = await ompBackend.checkStatus({
       cli: { path: '/fake/omp', env: {} },
       run: async ([command]) => ({
@@ -162,7 +176,8 @@ test('omp transport streams text, reasoning, usage without double counting, and 
   const { cli, calls } = makeOmpCli((run) => fakeProcess([
     { type: 'session', version: 3, id: OMP_SESSION_ID },
     { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } },
-    { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'step 1' } },
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'step ' } },
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '1' } },
     { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ok' } },
     {
       type: 'message_end',
@@ -236,4 +251,46 @@ test('omp transport rejects tool events, turn errors, auth failures, and missing
     t.after(() => transport.close());
     await assert.rejects(transport.request('hello'), expected);
   }
+});
+
+test('omp transport falls back to turn_end thinking blocks without thinking_delta', async (t) => {
+  const { cli } = makeOmpCli(() => fakeProcess([
+    { type: 'session', version: 3, id: OMP_SESSION_ID },
+    {
+      type: 'turn_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'first thought' },
+          { type: 'thinking', thinking: 'second thought' },
+          { type: 'text', text: '{"action":"done","message":"ok"}' },
+        ],
+        stopReason: 'stop',
+      },
+      toolResults: [],
+    },
+  ]));
+  const transport = await ompBackend.createTransport({ cli, cwd: os.tmpdir() });
+  t.after(() => transport.close());
+  const result = await transport.request('hello');
+  assert.equal(result.reasoning, 'first thought\nsecond thought');
+});
+
+test('omp transport rejects a different session ID after resume', async (t) => {
+  const { cli } = makeOmpCli((run) => fakeProcess([
+    { type: 'session', version: 3, id: run === 1 ? OMP_SESSION_ID : '11111111-2222-3333-4444-555555555555' },
+    {
+      type: 'turn_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: '{"action":"done","message":"ok"}' }],
+        stopReason: 'stop',
+      },
+      toolResults: [],
+    },
+  ]));
+  const transport = await ompBackend.createTransport({ cli, cwd: os.tmpdir() });
+  t.after(() => transport.close());
+  await transport.request('first');
+  await assert.rejects(transport.request('second'), /different session ID after resume/i);
 });

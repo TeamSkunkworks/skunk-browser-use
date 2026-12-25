@@ -58,7 +58,7 @@ function supportedVersion({ code, stdout }) {
 
 function parseModels(stdout) {
   let parsed;
-  try { parsed = JSON.parse(String(stdout ?? '')); } catch { return []; }
+  try { parsed = JSON.parse(String(stdout ?? '')); } catch { return undefined; }
   const items = Array.isArray(parsed?.models) ? parsed.models : [];
   const seen = new Set();
   for (const item of items) {
@@ -133,6 +133,15 @@ async function checkStatus({ cli, signal, run }) {
       throw new Error(modelsResult.stderr.trim() || 'OMP could not list models.');
     }
     const availableModels = parseModels(modelsResult.stdout);
+    if (!availableModels) {
+      return {
+        installed: true,
+        loggedIn: false,
+        cliVersion,
+        reason: 'exited',
+        error: 'OMP returned invalid JSON while listing models.',
+      };
+    }
     if (!availableModels.length) {
       return {
         installed: true,
@@ -185,7 +194,7 @@ async function createTransport({ cli, cwd = os.tmpdir(), model, effort }) {
       }
       const args = [...baseArgs];
       if (sessionId) args.push('--resume', sessionId);
-      const reasoning = createReasoningBuffer();
+      const reasoning = createReasoningBuffer(undefined, '');
       let text = '';
       let usage;
       let failure;
@@ -254,11 +263,14 @@ async function createTransport({ cli, cwd = os.tmpdir(), model, effort }) {
                   : 'OMP turn failed.';
               }
               if (Array.isArray(message.content)) {
+                let wroteFallbackThinking = false;
                 for (const block of message.content) {
                   if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
                     text += block.text;
                   } else if (!sawThinkingDelta && block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking) {
+                    if (wroteFallbackThinking) reasoning.push('\n');
                     reasoning.push(block.thinking);
+                    wroteFallbackThinking = true;
                   }
                 }
               }
