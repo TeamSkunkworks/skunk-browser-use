@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import timersPromises from 'node:timers/promises';
 import { accumulateBridgeMetrics, createStepMetric, describeTokenSuffix, formatTokenCount, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
 import { buildTurnRecord, RunHistoryStore, summarizeThread } from '../extension/history/run-history.js';
 import { setLocale, t } from '../extension/shared/i18n.js';
@@ -269,7 +270,7 @@ test('aborted query delivers late action_result usage once without delaying abor
       },
     );
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await timersPromises.setTimeout(10);
     ac.abort('paused');
     await assert.rejects(queryPromise, (err) => err?.aborted === true);
 

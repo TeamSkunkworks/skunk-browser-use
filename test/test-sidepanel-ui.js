@@ -6,6 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import timersPromises from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { USER_IMAGE_MAX_BYTES } from '../extension/settings/user-images.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
@@ -431,7 +432,7 @@ async function waitForThreadId(page) {
       return key ? data[key].id : null;
     });
     if (id) return id;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await timersPromises.setTimeout(25);
   }
   throw new Error(`Timed out after ${WAIT_MS}ms waiting for thread id`);
 }
@@ -2618,7 +2619,7 @@ run('실행 중인 대화를 기록에서 지워도 끝난 턴은 새 스레드�
 
     await submitGoal(page, '두 번째 질문');
     await waitForCount(page, '.agent-turn.is-running', 1);
-    while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (!finishTurn) await timersPromises.setTimeout(10);
 
     await page.click('#btnOpenHistory');
     await waitForText(page, '#historyList', '첫 번째 질문');
@@ -4613,7 +4614,7 @@ run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로
     await waitForText(page, '#savedShortcutsList', '09:00');
     await daily.click();
     for (let i = 0; i < 100 && !(await read())[0].schedule.enabled; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await timersPromises.setTimeout(25);
     }
     const after = await read();
     assert.deepEqual(after.map(({ id, prompt, schedule }) => [id, prompt, schedule.time, schedule.enabled]), [
@@ -4622,7 +4623,7 @@ run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로
     ]);
     await daily.click();
     for (let i = 0; i < 100 && (await read())[0].schedule.enabled; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await timersPromises.setTimeout(25);
     }
     assert.strictEqual((await read())[0].schedule.enabled, false);
   }),
@@ -5410,7 +5411,7 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await isHidden(page, 'btnSend'), false);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
-    while (!messages.some((m) => m.type === 'query_action')) await new Promise((r) => setTimeout(r, 10));
+    while (!messages.some((m) => m.type === 'query_action')) await timersPromises.setTimeout(10);
 
     await page.click('#btnPause');
     await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
@@ -5498,7 +5499,7 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
     await page.waitForFunction(() => !document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
-    while (!releaseScheduled) await new Promise((r) => setTimeout(r, 10));
+    while (!releaseScheduled) await timersPromises.setTimeout(10);
     releaseScheduled();
     await waitForText(page, '.turn-answer', '예약 완료');
 

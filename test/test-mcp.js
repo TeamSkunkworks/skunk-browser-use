@@ -10,6 +10,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import timersPromises from 'node:timers/promises';
 import WebSocket from 'ws';
 import { wsAuth } from './test-helpers.js';
 import { getSharedTokenFile, readSharedToken, TOKEN_LOCK_WAIT_MS, TOKEN_READY_WAIT_MS } from '../bridge/core/auth.js';
@@ -2553,7 +2554,7 @@ test('stdio proxy does not block later calls or answer notifications', async () 
   });
   const deadline = Date.now() + 2000;
   while (!writes.some((message) => message.id === 2) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await timersPromises.setTimeout(10);
   }
   assert.equal(writes.some((message) => message.id === 2), true);
   assert.equal(writes.some((message) => message.id === 1), false);
@@ -2584,7 +2585,7 @@ test('stdio writes no error for a notification when the bridge is down', async (
   child.stdin.end();
   const deadline = Date.now() + 8000;
   while (!stdout.includes('"id":9') && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await timersPromises.setTimeout(20);
   }
   child.kill();
   assert.match(stdout, /"id":9/);
@@ -2701,7 +2702,7 @@ test('stdio MCP proxies initialize to the running bridge', async () => {
     })}\n`);
     const deadline = Date.now() + 5000;
     while (!stdout.includes('\n') && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await timersPromises.setTimeout(20);
     }
     const response = JSON.parse(stdout.split('\n')[0]);
     assert.equal(response.id, 1);
@@ -4290,7 +4291,7 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     })}\n`);
     const deadline = Date.now() + 8000;
     while (!stdout.includes('\n') && child.exitCode === null && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await timersPromises.setTimeout(20);
     }
     assert.equal(child.exitCode, null, `stdout: ${stdout}\nstderr: ${stderr}`);
     assert.ok(stdout.includes('\n'), `stdout: ${stdout}\nstderr: ${stderr}`);
@@ -4560,7 +4561,7 @@ test('bridge server starts when launched through a symlink entry', { timeout: 10
   try {
     const deadline = Date.now() + 8000;
     while (!/Listening on:/.test(output) && child.exitCode === null && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await timersPromises.setTimeout(20);
     }
     assert.equal(child.exitCode, null, `stdout: ${output}\nstderr: ${stderr}`);
     assert.ok(/Listening on: ws:\/\/127\.0\.0\.1:\d+/.test(output), `stdout: ${output}\nstderr: ${stderr}`);
@@ -5111,7 +5112,7 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
       const winner = bridges.find(isListening);
       const loser = bridges.find((b) => b !== winner && b.child.exitCode !== null);
       if (winner && loser) break;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await timersPromises.setTimeout(25);
     }
 
     const winner = bridges.find(isListening);
@@ -5150,7 +5151,7 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
 
     const mcpDeadline = Date.now() + 8000;
     while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < mcpDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await timersPromises.setTimeout(20);
     }
 
     assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
@@ -5263,7 +5264,7 @@ test('simultaneous bridge and stdio MCP startup recovers a truncated token file'
 
     const deadline = Date.now() + 12000;
     while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await timersPromises.setTimeout(20);
     }
 
     const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
@@ -5344,7 +5345,7 @@ test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS wh
 
     const deadline = Date.now() + TOKEN_READY_WAIT_MS + 5000;
     while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await timersPromises.setTimeout(20);
     }
 
     const elapsedMs = Date.now() - start;
