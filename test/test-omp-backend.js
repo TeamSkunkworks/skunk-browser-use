@@ -93,19 +93,22 @@ test('omp checkStatus reports notInstalled, incompatible, notLoggedIn, and logge
   assert.equal(incompatible.reason, 'incompatible');
   assert.equal(incompatible.errorKey, 'bridge.status.omp.incompatible');
 
-  const invalidModels = await ompBackend.checkStatus({
-    cli: { path: '/fake/omp', env: {} },
-    run: async ([command]) => ({
-      code: 0,
-      stdout: command === '--version' ? 'omp/19.6.1\n' : 'not-json',
-      stderr: '',
-    }),
-  });
-  assert.equal(invalidModels.installed, true);
-  assert.equal(invalidModels.loggedIn, false);
-  assert.equal(invalidModels.cliVersion, '19.6.1');
-  assert.equal(invalidModels.reason, 'exited');
-  assert.match(invalidModels.error, /invalid JSON/i);
+  for (const stdout of ['not-json', '{}', '[]', '{"data":[]}']) {
+    const invalidModels = await ompBackend.checkStatus({
+      cli: { path: '/fake/omp', env: {} },
+      run: async ([command]) => ({
+        code: 0,
+        stdout: command === '--version' ? 'omp/19.6.1\n' : stdout,
+        stderr: '',
+      }),
+    });
+    assert.equal(invalidModels.installed, true);
+    assert.equal(invalidModels.loggedIn, false);
+    assert.equal(invalidModels.cliVersion, '19.6.1');
+    assert.equal(invalidModels.reason, 'exited');
+    assert.equal(invalidModels.errorKey, 'bridge.status.omp.launchFailed');
+    assert.match(invalidModels.error, /invalid JSON/i);
+  }
 
   for (const stdout of ['{"models":[]}', '{"models":[{"kind":"embedding","id":"embed-1"}]}']) {
     const loggedOut = await ompBackend.checkStatus({

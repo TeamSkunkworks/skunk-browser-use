@@ -59,7 +59,8 @@ function supportedVersion({ code, stdout }) {
 function parseModels(stdout) {
   let parsed;
   try { parsed = JSON.parse(String(stdout ?? '')); } catch { return undefined; }
-  const items = Array.isArray(parsed?.models) ? parsed.models : [];
+  if (!Array.isArray(parsed?.models)) return undefined;
+  const items = parsed.models;
   const seen = new Set();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -140,6 +141,7 @@ async function checkStatus({ cli, signal, run }) {
         cliVersion,
         reason: 'exited',
         error: 'OMP returned invalid JSON while listing models.',
+        errorKey: 'bridge.status.omp.launchFailed',
       };
     }
     if (!availableModels.length) {
@@ -170,7 +172,13 @@ async function checkStatus({ cli, signal, run }) {
 
 async function createTransport({ cli, cwd = os.tmpdir(), model, effort }) {
   const sessionDir = await mkdtemp(path.join(cwd, 'omp-sessions-'));
-  const processScope = createAgentProcessScope(cli, cwd, 'omp');
+  let processScope;
+  try {
+    processScope = createAgentProcessScope(cli, cwd, 'omp');
+  } catch (err) {
+    await rm(sessionDir, { recursive: true, force: true });
+    throw err;
+  }
   const baseArgs = ['-p', '--mode=json', '--session-dir', sessionDir, '--cwd', cwd, ...ISOLATION_ARGS];
   if (model) baseArgs.push('--model', model);
   const thinking = thinkingArg(effort);
