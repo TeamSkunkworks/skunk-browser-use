@@ -1314,6 +1314,9 @@ export class AgentLoop {
     try {
       if (this.tabs.tracksScheduledActivation) await this.tabs.startWatchingActivation();
       await this.tabs.rememberOpenTabs();
+      if (Number.isInteger(targetTabId)) {
+        await this.tabs.ensureAgentTabGroup(targetTabId, { preserveExistingGroup: true });
+      }
       this.onStatusChange({ status: 'running', text: t('agent.status.running') });
       if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
         this.activeReplay = null;
