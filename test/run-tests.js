@@ -20405,6 +20405,87 @@ async function testAgentTabGroupFollowsTabWindow() {
   console.log('OK AgentLoop tab group follows each tab into its own window.');
 }
 
+async function testAgentRunGroupsInitialTabUnlessInUserGroup() {
+  console.log('\n[TEST] AgentLoop groups the initial tab on run start unless it belongs to a user tab group...');
+  const previousChrome = globalThis.chrome;
+  const tabById = new Map([
+    [1, { id: 1, windowId: 7, groupId: -1 }],
+    [2, { id: 2, windowId: 7, groupId: 200 }],
+    [3, { id: 3, windowId: 7, groupId: -1 }],
+  ]);
+  const groups = [{ id: 200, windowId: 7, title: '업무', color: 'blue' }];
+  const groupCalls = [];
+  let nextGroupId = 300;
+  globalThis.chrome = {
+    tabs: {
+      get: async (id) => {
+        const tab = tabById.get(id);
+        if (!tab) throw new Error('No tab with id');
+        return tab;
+      },
+      query: async () => [...tabById.values()],
+      group: async ({ tabIds, groupId }) => {
+        groupCalls.push({ tabIds, groupId });
+        if (groupId !== undefined) {
+          for (const id of tabIds) tabById.get(id).groupId = groupId;
+          return groupId;
+        }
+        const created = { id: nextGroupId++, windowId: tabById.get(tabIds[0]).windowId, title: '', color: '' };
+        groups.push(created);
+        for (const id of tabIds) tabById.get(id).groupId = created.id;
+        return created.id;
+      },
+    },
+    windows: {
+      get: async (windowId) => ({ id: windowId, type: 'normal' }),
+    },
+    tabGroups: {
+      TAB_GROUP_ID_NONE: -1,
+      get: async (id) => {
+        const group = groups.find((item) => item.id === id);
+        if (!group) throw new Error('No group with id');
+        return group;
+      },
+      query: async ({ windowId, title }) => groups.filter((item) => item.windowId === windowId && item.title === title),
+      update: async (id, props) => Object.assign(groups.find((item) => item.id === id), props),
+    },
+  };
+
+  try {
+    const manager = new AgentLoop({}).tabs;
+    assert.strictEqual(await manager.ensureAgentTabGroup(2, { preserveExistingGroup: true }), null);
+    assert.strictEqual(tabById.get(2).groupId, 200);
+    assert.strictEqual(groupCalls.length, 0);
+
+    const createdId = await manager.ensureAgentTabGroup(1, { preserveExistingGroup: true });
+    assert.strictEqual(createdId, 300);
+    assert.strictEqual(tabById.get(1).groupId, 300);
+    assert.strictEqual(groups.find((item) => item.id === 300).title, 'agy-browser-use');
+
+    const freshManager = new AgentLoop({}).tabs;
+    assert.strictEqual(await freshManager.ensureAgentTabGroup(1, { preserveExistingGroup: true }), 300);
+    assert.strictEqual(freshManager.agentGroupId, 300);
+
+    const loop = new AgentLoop({ cdpController: { detach: async () => {} } });
+    loop.abortController = new AbortController();
+    const runGroupCalls = [];
+    loop.tabs.ensureAgentTabGroup = async (tabId, options) => {
+      runGroupCalls.push({ tabId, options });
+      return 300;
+    };
+    loop.isStopped = false;
+    loop.pauseRequested = false;
+    loop.onStatusChange = ({ status }) => {
+      if (status === 'running') loop.isStopped = true;
+    };
+    await loop.runLoop({ goal: 'check initial tab group', targetTabId: 3 });
+    assert.deepStrictEqual(runGroupCalls, [{ tabId: 3, options: { preserveExistingGroup: true } }]);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('OK AgentLoop groups the initial tab on run start unless it belongs to a user tab group.');
+}
+
 async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
   console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
   const bridge = await startBridge(0);
@@ -27454,6 +27535,7 @@ const TEST_SUITES = [
     testAgentTabGroupReusesWindowGroup,
     testAgentTabActionsStayInTargetWindow,
     testAgentTabGroupFollowsTabWindow,
+    testAgentRunGroupsInitialTabUnlessInUserGroup,
     testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout,
     testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth,
     testForcedStatusCheckOutlivesDefaultTimeout,

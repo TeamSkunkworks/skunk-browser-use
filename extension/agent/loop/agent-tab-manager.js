@@ -50,7 +50,7 @@ export class AgentTabManager {
     this.detachScheduledActivation = null;
   }
 
-  async ensureAgentTabGroup(tabId) {
+  async ensureAgentTabGroup(tabId, { preserveExistingGroup = false } = {}) {
     if (typeof chrome === 'undefined' || !chrome.tabGroups || !chrome.tabs) {
       return null;
     }
@@ -59,6 +59,14 @@ export class AgentTabManager {
     try {
       this.assertRunTimeRemaining(signal);
       const tab = await chrome.tabs.get(tabId);
+      const noneGroupId = chrome.tabGroups.TAB_GROUP_ID_NONE ?? -1;
+      if (preserveExistingGroup && Number.isInteger(tab.groupId) && tab.groupId !== noneGroupId) {
+        const existingGroup = await ignoreErrorAsync(() => chrome.tabGroups.get(tab.groupId), null);
+        this.assertRunTimeRemaining(signal);
+        if (existingGroup && existingGroup.title !== AGENT_TAB_GROUP_TITLE) {
+          return null;
+        }
+      }
       if (chrome.windows?.get && Number.isInteger(tab.windowId)) {
         this.assertRunTimeRemaining(signal);
         const window = await chrome.windows.get(tab.windowId);
