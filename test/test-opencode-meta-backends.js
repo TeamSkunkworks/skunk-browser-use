@@ -143,12 +143,32 @@ test('opencode status propagates aborts during version and model probes', async 
   }
 });
 
-test('opencode refuses to send a turn to an unsupported runtime', async () => {
-  const { cli, calls } = makeFakeCli(() => fakeProcess(['opencode v2.5.0']));
-  const transport = opencodeBackend.createTransport({ cli, cwd: os.tmpdir() });
-  await assert.rejects(transport.request('hello'), { code: 'unsupported' });
-  assert.deepEqual(calls.map(({ args }) => args), [['--version']]);
-  await transport.close();
+test('opencode checkStatus accepts any version when --version exits cleanly', async () => {
+  for (const [stdout, expectedVersion] of [
+    ['1.19.3\n', '1.19.3'],
+    ['opencode v2.5.0\n', '2.5.0'],
+  ]) {
+    const status = await opencodeBackend.checkStatus({
+      cli: { path: '/fake/opencode', env: {} },
+      run: async (args) => {
+        if (args[0] === '--version') return { code: 0, stdout, stderr: '' };
+        if (args[0] === 'auth') return { code: 0, stdout: OPEN_CODE_CREDENTIALS, stderr: '' };
+        return { code: 0, stdout: 'openai/gpt-6-sol\n', stderr: '' };
+      },
+    });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, true);
+    assert.equal(status.cliVersion, expectedVersion);
+  }
+
+  const failed = await opencodeBackend.checkStatus({
+    cli: { path: '/fake/opencode', env: {} },
+    run: async () => ({ code: 1, stdout: '', stderr: 'broken binary' }),
+  });
+  assert.equal(failed.installed, true);
+  assert.equal(failed.loggedIn, false);
+  assert.equal(failed.reason, 'exited');
+  assert.match(failed.error, /broken binary/);
 });
 
 test('opencode transport streams text, reasoning, usage, and resumes session ID', async () => {
@@ -174,7 +194,7 @@ test('opencode transport streams text, reasoning, usage, and resumes session ID'
     cacheWriteTokens: 6,
     totalTokens: 157,
   });
-  const [, firstRun] = calls;
+  const [firstRun] = calls;
   const config = JSON.parse(firstRun.options.env.OPENCODE_CONFIG_CONTENT);
   assert.ok(firstRun.args.includes('--standalone'));
   assert.ok(firstRun.args.includes('--thinking'));
@@ -188,8 +208,8 @@ test('opencode transport streams text, reasoning, usage, and resumes session ID'
 
   const second = await transport.request('next');
   assert.equal(second.text, '{"action":"done","message":"second"}');
-  assert.ok(calls[2].args.includes('--session'));
-  assert.ok(calls[2].args.includes('ses_abc123def456'));
+  assert.ok(calls[1].args.includes('--session'));
+  assert.ok(calls[1].args.includes('ses_abc123def456'));
   await transport.close();
 });
 
@@ -242,7 +262,7 @@ test('opencode rejects an empty response and a resumed turn that omits its sessi
   await transport.close();
 });
 
-test('meta checkStatus uses the model catalog to detect credentials and rejects incompatible versions', async () => {
+test('meta checkStatus uses the model catalog to detect credentials and accepts any version', async () => {
   const missing = await metaBackend.checkStatus({ cli: null });
   assert.equal(missing.installed, false);
   assert.equal(missing.reason, 'notInstalled');
@@ -260,9 +280,12 @@ test('meta checkStatus uses the model catalog to detect credentials and rejects 
   const version = { code: 0, stdout: 'Muse Code 1.5.5 (1.5.5-R11585.1)\n', stderr: '' };
   const old = await metaBackend.checkStatus({
     cli,
-    run: async () => ({ ...version, stdout: 'Muse Code 1.5.4' }),
+    run: async (args) => args[0] === '--version'
+      ? { ...version, stdout: 'Muse Code 1.5.4' }
+      : { code: 0, stdout: 'muse-spark-1.3\n', stderr: '' },
   });
-  assert.equal(old.reason, 'incompatible');
+  assert.equal(old.loggedIn, true);
+  assert.equal(old.cliVersion, '1.5.4');
 
   for (const [catalog, loggedIn] of [
     [{ code: 1, stdout: '', stderr: 'missing meta credentials: run muse login or set META_API_KEY' }, false],
@@ -325,7 +348,7 @@ test('meta transport consumes the terminal text and totals usage without double 
     thinkingTokens: 4,
     totalTokens: 95,
   });
-  const [, { args: firstArgs, options: firstOptions }] = calls;
+  const [{ args: firstArgs, options: firstOptions }] = calls;
   const workspace = firstArgs[firstArgs.indexOf('--workspace') + 1];
   assert.notEqual(workspace, path.dirname(firstOptions.env.XDG_CONFIG_HOME));
   assert.equal(path.basename(workspace), 'workspace');
@@ -339,7 +362,7 @@ test('meta transport consumes the terminal text and totals usage without double 
 
   assert.equal((await transport.request('again')).text, 'answer 2');
   assert.deepEqual(prompts, ['hello', 'again']);
-  assert.deepEqual(calls[2].args.slice(-2), ['--session-id', MUSE_SESSION_ID]);
+  assert.deepEqual(calls[1].args.slice(-2), ['--session-id', MUSE_SESSION_ID]);
 });
 
 test('meta rejects tool events, auth failures and incomplete successful exits', async (t) => {

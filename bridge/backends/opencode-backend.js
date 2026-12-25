@@ -9,7 +9,6 @@ const MISSING_SESSION = /session\s+not found|session id\s+not found|no (?:saved 
 const MODEL_LINE_PATTERN = /^[A-Za-z0-9._:/#-]+$/;
 const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9_-]{6,128}$/;
 const BRIDGE_AGENT = 'browser-bridge-text';
-const UNSUPPORTED = 'The browser bridge requires OpenCode 2.5.1 or later in the 2.x series.';
 const ISOLATION_CONFIG = JSON.stringify({
   agents: {
     [BRIDGE_AGENT]: {
@@ -70,11 +69,10 @@ function hasCredential(stdout) {
       connection?.type === 'credential' || connection?.type === 'env'));
 }
 
-function supportedVersion({ code, stdout }) {
-  const match = /^v?(2)\.(\d+)\.(\d+)$/.exec(stdout.trim().replace(/^opencode /, ''));
-  return code === 0 && match && (Number(match[2]) > 5 || (Number(match[2]) === 5 && Number(match[3]) >= 1))
-    ? match.slice(1).join('.')
-    : undefined;
+function parseVersion(stdout) {
+  const trimmed = String(stdout ?? '').trim().replace(/^opencode\s+/i, '');
+  const match = /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)/.exec(trimmed);
+  return match ? match[1] : (trimmed || undefined);
 }
 
 function modelArg(model, effort) {
@@ -93,17 +91,12 @@ async function checkStatus({ cli, signal, run }) {
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'opencode' }));
   try {
     signal?.throwIfAborted();
-    const cliVersion = supportedVersion(await exec(['--version'], { signal, timeoutMs: 5_000 }));
+    const version = await exec(['--version'], { signal, timeoutMs: 5_000 });
     signal?.throwIfAborted();
-    if (!cliVersion) {
-      return {
-        installed: true,
-        loggedIn: false,
-        reason: 'incompatible',
-        error: UNSUPPORTED,
-        errorKey: 'bridge.status.opencode.incompatible',
-      };
+    if (version.code !== 0) {
+      throw new Error(version.stderr.trim() || 'OpenCode CLI could not be launched.');
     }
+    const cliVersion = parseVersion(version.stdout);
     const auth = await exec(['auth', 'list', '--format', 'json', '--standalone'], { signal, timeoutMs: 10_000 });
     signal?.throwIfAborted();
     if (auth.code !== 0 && !isCliAuthFailure(auth.stderr, OPENCODE_AUTH_FAILURE)) {
@@ -152,7 +145,6 @@ function createTransport({ cli, cwd, model, effort }) {
   const selectedModel = modelArg(model, effort);
   if (selectedModel) baseArgs.push('--model', selectedModel);
   let sessionId;
-  let versionChecked = false;
 
   function rejectIsolation(message) {
     sessionId = undefined;
@@ -163,11 +155,6 @@ function createTransport({ cli, cwd, model, effort }) {
     async request(prompt, { signal, onActivity, onReady, onPromptAccepted } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
-      if (!versionChecked) {
-        const version = await processScope.run(['--version'], { signal: requestSignal, timeoutMs: 5_000 });
-        if (!supportedVersion(version)) throw Object.assign(new Error(UNSUPPORTED), { code: 'unsupported' });
-        versionChecked = true;
-      }
       const args = [...baseArgs];
       if (sessionId) args.push('--session', sessionId);
       const reasoning = createReasoningBuffer();
