@@ -264,7 +264,7 @@ async function readInputViewport(controller, target) {
     && Number.isFinite(viewport?.height) && viewport.height > 0 ? viewport : null;
 }
 
-function pointInViewport(controller, x, y, { width, height }) {
+function pointInViewport(x, y, { width, height }) {
   return x >= 0 && y >= 0 && Math.round(x) < width && Math.round(y) < height;
 }
 
@@ -292,7 +292,7 @@ export async function dispatchClickInView(controller, tabId, target, x, y, optio
   if (!point) return { ok: false, reason: 'bad_point' };
   const viewport = await readInputViewport(controller, target);
   if (!viewport) return { ok: false, reason: 'viewport_unavailable' };
-  if (!pointInViewport(controller, point.rawX, point.rawY, viewport)) return { ok: false, reason: 'out_of_view' };
+  if (!pointInViewport(point.rawX, point.rawY, viewport)) return { ok: false, reason: 'out_of_view' };
   const { cssX: px, cssY: py } = point;
   const result = await controller.dispatchClick(target, px, py, options);
   if (!result?.ok) return result;
@@ -394,8 +394,8 @@ export async function drag(controller, tabId, params) {
     }
     const viewport = await readInputViewport(controller, target);
     if (!viewport) return { ok: false, reason: 'viewport_unavailable' };
-    if ((startPoint && !pointInViewport(controller, x1, y1, viewport))
-      || (endPoint && !pointInViewport(controller, x2, y2, viewport))) {
+    if ((startPoint && !pointInViewport(x1, y1, viewport))
+      || (endPoint && !pointInViewport(x2, y2, viewport))) {
       return { ok: false, reason: 'out_of_view' };
     }
     let inputViewport = viewport;
@@ -412,13 +412,13 @@ export async function drag(controller, tabId, params) {
           x2 -= offset.x;
           y2 -= offset.y;
         }
-        if (!pointInViewport(controller, x1 + offset.x, y1 + offset.y, viewport)
-          || !pointInViewport(controller, x2 + offset.x, y2 + offset.y, viewport)) {
+        if (!pointInViewport(x1 + offset.x, y1 + offset.y, viewport)
+          || !pointInViewport(x2 + offset.x, y2 + offset.y, viewport)) {
           return { ok: false, reason: 'out_of_view' };
         }
       }
     }
-    if (!pointInViewport(controller, x1, y1, inputViewport) || !pointInViewport(controller, x2, y2, inputViewport)) {
+    if (!pointInViewport(x1, y1, inputViewport) || !pointInViewport(x2, y2, inputViewport)) {
       return { ok: false, reason: 'out_of_view' };
     }
     const dragOptions = {};
