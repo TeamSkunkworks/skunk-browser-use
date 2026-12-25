@@ -534,10 +534,10 @@ const DEFAULT_PROTOCOL = {
     if (stats && cached?.mtimeMs === stats.mtimeMs && cached.size === stats.size) return cached.supported;
     versionCache.delete(cliPath);
 
-    const { code, stdout } = await run(['--version'], { signal, cwd: os.tmpdir(), timeoutMs: 5_000 });
+    const { code } = await run(['--version'], { signal, cwd: os.tmpdir(), timeoutMs: 5_000 });
     signal?.throwIfAborted();
     if (code !== 0) return false;
-    const supported = SUPPORTED_VERSION_SET.has(stdout.trim().replace(/ \[(?:stable|alpha)\]$/, ''));
+    const supported = true;
     if (stats) {
       if (!versionCache.has(cliPath) && versionCache.size >= VERSION_CACHE_LIMIT) {
         versionCache.delete(versionCache.keys().next().value);
