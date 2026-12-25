@@ -114,14 +114,16 @@ function runUsage(models) {
 
 async function createTransport({ cli, cwd = os.tmpdir(), model }) {
   const root = await mkdtemp(path.join(cwd, 'muse-'));
+  const workspace = path.join(root, 'workspace');
   let processScope;
   try {
-    processScope = createAgentProcessScope(await isolatedCli(cli, root), cwd, 'meta');
+    await mkdir(workspace, { mode: 0o700 });
+    processScope = createAgentProcessScope(await isolatedCli(cli, root), workspace, 'meta');
   } catch (err) {
     await rm(root, { recursive: true, force: true });
     throw err;
   }
-  const baseArgs = ['exec', '--json', '--provider', 'meta', '--workspace', cwd, ...ISOLATION_ARGS];
+  const baseArgs = ['exec', '--json', '--provider', 'meta', '--workspace', workspace, ...ISOLATION_ARGS];
   if (model) baseArgs.push('--model', model);
   let sessionId;
   let versionChecked = false;
@@ -194,8 +196,17 @@ async function createTransport({ cli, cwd = os.tmpdir(), model }) {
       }
     },
     async close() {
-      await processScope.close(Object.assign(new Error('Muse Code transport is closed.'), { code: 'sessionEnded' }));
-      await rm(root, { recursive: true, force: true });
+      let closeError;
+      try {
+        await processScope.close(Object.assign(new Error('Muse Code transport is closed.'), { code: 'sessionEnded' }));
+      } catch (err) {
+        closeError = err;
+      } finally {
+        await rm(root, { recursive: true, force: true }).catch((err) => {
+          if (!closeError) throw err;
+        });
+      }
+      if (closeError) throw closeError;
     },
   };
 }

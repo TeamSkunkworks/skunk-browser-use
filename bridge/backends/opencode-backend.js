@@ -43,7 +43,9 @@ function normalizeUsage(tokens) {
   if (reasoning !== undefined) usage.thinkingTokens = reasoning;
   if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
   if (cacheWrite !== undefined) usage.cacheWriteTokens = cacheWrite;
-  const total = input + output + reasoning + cacheRead + cacheWrite;
+  const total = input !== undefined && output !== undefined
+    ? input + output + (reasoning ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
+    : undefined;
   if (Number.isSafeInteger(total)) usage.totalTokens = total;
   if (!Object.keys(usage).length) return undefined;
   if (usage.totalTokens === undefined) usage.incomplete = true;
@@ -105,7 +107,7 @@ async function checkStatus({ cli, signal, run }) {
     const auth = await exec(['auth', 'list', '--format', 'json', '--standalone'], { signal, timeoutMs: 10_000 });
     signal?.throwIfAborted();
     if (auth.code !== 0 && !isCliAuthFailure(auth.stderr, OPENCODE_AUTH_FAILURE)) {
-      throw new Error('OpenCode authentication status could not be determined.');
+      throw new Error(auth.stderr.trim() || 'OpenCode authentication status could not be determined.');
     }
     if (auth.code !== 0 || !hasCredential(auth.stdout)) {
       return {

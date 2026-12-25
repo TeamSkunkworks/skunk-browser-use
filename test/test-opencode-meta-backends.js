@@ -202,6 +202,34 @@ test('opencode transport rejects tool events in isolated session', async () => {
   await transport.close();
 });
 
+test('opencode checkStatus surfaces stderr when auth list fails unexpectedly', async () => {
+  const failed = await opencodeBackend.checkStatus({
+    cli: { path: '/fake/opencode', env: {} },
+    run: async ([command]) => command === '--version'
+      ? { code: 0, stdout: 'opencode v2.5.1', stderr: '' }
+      : { code: 1, stdout: '', stderr: 'database is locked\n' },
+  });
+  assert.equal(failed.installed, true);
+  assert.equal(failed.loggedIn, false);
+  assert.equal(failed.reason, 'exited');
+  assert.match(failed.error, /database is locked/);
+});
+
+test('opencode transport computes totalTokens when optional usage fields are omitted', async () => {
+  const { cli } = makeOpenCodeCli(() => fakeProcess([
+    { type: 'text', sessionID: 'ses_usageopt1', part: { type: 'text', text: 'ok' } },
+    { type: 'step_finish', sessionID: 'ses_usageopt1', part: { type: 'step-finish', tokens: { input: 40, output: 10 } } },
+  ]));
+  const transport = opencodeBackend.createTransport({ cli, cwd: os.tmpdir() });
+  const result = await transport.request('hello');
+  assert.deepEqual(result.usage, {
+    inputTokens: 40,
+    outputTokens: 10,
+    totalTokens: 50,
+  });
+  await transport.close();
+});
+
 test('opencode rejects an empty response and a resumed turn that omits its session ID', async () => {
   const sid = 'ses_abc123def456';
   const { cli } = makeOpenCodeCli((run) => fakeProcess([
@@ -297,7 +325,11 @@ test('meta transport consumes the terminal text and totals usage without double 
     thinkingTokens: 4,
     totalTokens: 95,
   });
-  const [, { args: firstArgs }] = calls;
+  const [, { args: firstArgs, options: firstOptions }] = calls;
+  const workspace = firstArgs[firstArgs.indexOf('--workspace') + 1];
+  assert.notEqual(workspace, path.dirname(firstOptions.env.XDG_CONFIG_HOME));
+  assert.equal(path.basename(workspace), 'workspace');
+  assert.equal(fs.readdirSync(workspace).length, 0);
   assert.ok(firstArgs.includes('muse-spark-1.3'));
   assert.ok(firstArgs.includes('run.toolset=[]'));
   assert.ok(firstArgs.includes('--disable-shell'));
