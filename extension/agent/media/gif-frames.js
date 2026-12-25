@@ -104,8 +104,8 @@ export async function rasterizeGifFrames(frames, {
       continue;
     }
     try {
-      const sourceWidth = bitmap.naturalWidth || bitmap.width;
-      const sourceHeight = bitmap.naturalHeight || bitmap.height;
+      const sourceWidth = bitmap.width;
+      const sourceHeight = bitmap.height;
       size ??= gifFrameSize(sourceWidth, sourceHeight, maxWidth);
       if (!ctx) {
         const canvas = createCanvas(size.width, size.height);

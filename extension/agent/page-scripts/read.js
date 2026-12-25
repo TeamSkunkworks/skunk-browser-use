@@ -17,7 +17,7 @@ export function buildFindScript(query, storedSecretValues = []) {
       const style = computedStyleOf(el);
       if (style && (hiddenStyle(style) || style.opacity === '0' || visibilityHidden(el))) return false;
       if (typeof el.checkVisibility !== 'function') return true;
-      try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
+      try { return el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
     }
     function isToggleInput(el) {
       if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return false;

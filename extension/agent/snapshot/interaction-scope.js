@@ -38,15 +38,7 @@ function createInteractionScope(options = {}) {
     try {
       return root.querySelectorAll('dialog, [aria-modal="true"], :popover-open');
     } catch {
-      try {
-        return root.querySelectorAll('dialog, [aria-modal="true"], [popover]');
-      } catch {
-        try {
-          return root.querySelectorAll('*');
-        } catch {
-          return [];
-        }
-      }
+      return [];
     }
   }
 
