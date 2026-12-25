@@ -1,0 +1,342 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  captchaKindOfTokenName,
+  captchaKindOfUrl,
+  captchaSignature,
+  detectCaptchaWidgets,
+  formatCaptchaLines,
+  manualCaptchaOf,
+  needsManualCaptcha,
+  summarizeCaptchas,
+} from '../extension/agent/captcha/captcha-detection.js';
+import { buildObservation, pageIdentities } from '../bridge/backends/observation-builder.js';
+import { buildSessionPreamble } from '../bridge/backends/session-prompts.js';
+import { extractAndValidateAction } from '../bridge/backends/action-parser.js';
+import { classifyRiskyAction, createRiskyState } from '../extension/agent/risky-actions.js';
+import { pageSignature } from '../extension/agent/snapshot/page-fingerprint.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+
+test('captchaKindOfUrl recognizes provider frames and rejects lookalikes', () => {
+  assert.equal(captchaKindOfUrl('https://www.google.com/recaptcha/api2/anchor?k=site'), 'recaptcha');
+  assert.equal(captchaKindOfUrl('https://www.google.com/recaptcha/api2/bframe'), 'recaptcha');
+  assert.equal(captchaKindOfUrl('https://www.recaptcha.net/recaptcha/api2/anchor'), 'recaptcha');
+  assert.equal(captchaKindOfUrl('https://www.gstatic.com/recaptcha/releases/x/recaptcha__en.js'), 'recaptcha');
+  assert.equal(captchaKindOfUrl('https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html'), 'hcaptcha');
+  assert.equal(captchaKindOfUrl('https://js.hcaptcha.com/1/api.js'), 'hcaptcha');
+  assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/turnstile/v0/api.js'), 'turnstile');
+  assert.equal(captchaKindOfUrl('https://www.google.com/maps/embed?pb=xyz'), '');
+  assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/cdn-cgi/'), '');
+  assert.equal(captchaKindOfUrl('https://example.com/recaptcha-clone'), '');
+  assert.equal(captchaKindOfUrl('not a url'), '');
+});
+
+test('captchaKindOfTokenName maps response field names', () => {
+  assert.equal(captchaKindOfTokenName('g-recaptcha-response'), 'recaptcha');
+  assert.equal(captchaKindOfTokenName('h-captcha-response'), 'hcaptcha');
+  assert.equal(captchaKindOfTokenName('cf-turnstile-response'), 'turnstile');
+  assert.equal(captchaKindOfTokenName('email'), '');
+});
+
+function fakeElement({ attrs = {}, value = '', textContent = '', className = '', src = '' } = {}) {
+  return {
+    getAttribute: (name) => attrs[name] ?? null,
+    value,
+    textContent,
+    className,
+    src,
+    closest: () => null,
+  };
+}
+
+function fakeDocument(bySelectorPart) {
+  return {
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    },
+    querySelectorAll(selector) {
+      for (const [part, elements] of Object.entries(bySelectorPart)) {
+        if (selector.includes(part)) return elements;
+      }
+      return [];
+    },
+  };
+}
+
+function withPageDocument({ url, pathname, document }, run) {
+  const originalDocument = globalThis.document;
+  const originalLocation = globalThis.location;
+  globalThis.document = document;
+  globalThis.location = { href: url, pathname };
+  try {
+    return run();
+  } finally {
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalLocation === undefined) delete globalThis.location;
+    else globalThis.location = originalLocation;
+  }
+}
+
+test('in-page detection reads token fields, widget containers, and provider iframes on the host page', () => {
+  const token = fakeElement({ attrs: { name: 'cf-turnstile-response' }, value: '' });
+  const document = fakeDocument({
+    response: [token],
+    '.cf-turnstile': [fakeElement({ className: 'cf-turnstile' })],
+    'iframe[src]': [fakeElement({ src: 'https://challenges.cloudflare.com/turnstile/v0/f/abc' })],
+  });
+  const pending = withPageDocument({ url: 'https://shop.example/join', pathname: '/join', document }, () => detectCaptchaWidgets());
+  assert.deepEqual(pending.map(({ kind, hasToken }) => ({ kind, hasToken })), [
+    { kind: 'turnstile', hasToken: false },
+  ]);
+
+  token.value = 'token-from-page';
+  const ready = withPageDocument({ url: 'https://shop.example/join', pathname: '/join', document }, () => detectCaptchaWidgets());
+  assert.equal(ready.find((widget) => widget.kind === 'turnstile')?.hasToken, true);
+});
+
+test('in-page detection reads the reCAPTCHA anchor checkbox and spinner in the provider frame', () => {
+  const checkbox = fakeElement({ attrs: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': '' } });
+  const document = fakeDocument({
+    'role="checkbox"': [checkbox],
+    spinner: [fakeElement({ className: 'recaptcha-checkbox-spinner' })],
+  });
+  const widgets = withPageDocument({
+    url: 'https://www.google.com/recaptcha/api2/anchor?k=site',
+    pathname: '/recaptcha/api2/anchor',
+    document,
+  }, () => detectCaptchaWidgets());
+  const entry = widgets.find((widget) => widget.kind === 'recaptcha');
+  assert.equal(entry?.checkboxChecked, false);
+  assert.equal(entry?.verifying, true);
+  assert.equal(entry?.challengeVisible, false);
+});
+
+test('in-page detection marks provider challenge documents', () => {
+  const recaptcha = withPageDocument({
+    url: 'https://www.google.com/recaptcha/api2/bframe',
+    pathname: '/recaptcha/api2/bframe',
+    document: fakeDocument({}),
+  }, () => detectCaptchaWidgets());
+  assert.equal(recaptcha.find((widget) => widget.kind === 'recaptcha')?.challengeVisible, true);
+
+  const hcaptcha = withPageDocument({
+    url: 'https://newassets.hcaptcha.com/captcha/v1/abc/static/challenge.html',
+    pathname: '/captcha/v1/abc/static/challenge.html',
+    document: fakeDocument({ 'challenge-container': [fakeElement({})] }),
+  }, () => detectCaptchaWidgets());
+  assert.equal(hcaptcha.find((widget) => widget.kind === 'hcaptcha')?.challengeVisible, true);
+});
+
+test('summarizeCaptchas merges host widget, frame checkbox, and token state', () => {
+  const checkbox = {
+    ref: 1234,
+    role: 'checkbox',
+    tag: 'div',
+    type: '',
+    sourceOrigin: 'https://www.google.com',
+    ariaLabel: '',
+    text: '',
+    state: 'focused',
+  };
+  const unchecked = summarizeCaptchas({
+    widgets: [{ kind: 'recaptcha', hasToken: false, checkboxChecked: null, verifying: false, challengeVisible: false, seen: true }],
+    elements: [checkbox],
+  });
+  assert.deepEqual(unchecked, [{
+    kind: 'recaptcha',
+    state: 'checkbox',
+    hasToken: false,
+    ref: 1234,
+    refs: [1234],
+  }]);
+  assert.equal(checkbox.captchaKind, 'recaptcha');
+
+  const tokenReady = summarizeCaptchas({
+    widgets: [{ kind: 'turnstile', hasToken: true, seen: true }],
+    elements: [],
+  });
+  assert.equal(tokenReady[0]?.state, 'solved');
+  assert.equal(tokenReady[0]?.hasToken, true);
+
+  const checked = summarizeCaptchas({
+    widgets: [{ kind: 'hcaptcha', checkboxChecked: true, seen: true }],
+    elements: [],
+  });
+  assert.equal(checked[0]?.state, 'solved');
+});
+
+test('summarizeCaptchas keeps unread provider frames unknown and detects text captcha inputs', () => {
+  const unknown = summarizeCaptchas({
+    widgets: [],
+    frameUrls: ['https://www.google.com/recaptcha/api2/anchor?k=site', 'https://www.google.com/maps/embed'],
+    elements: [],
+  });
+  assert.deepEqual(unknown, [{
+    kind: 'recaptcha',
+    state: 'unknown',
+    hasToken: false,
+    ref: null,
+    refs: [],
+  }]);
+
+  const text = summarizeCaptchas({
+    widgets: [],
+    elements: [
+      { ref: 55, tag: 'input', type: 'text', name: 'captcha_code', placeholder: '보안문자 입력', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
+      { ref: 56, tag: 'input', type: 'text', name: 'nickname', placeholder: '닉네임', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
+    ],
+  });
+  assert.deepEqual(text, [{
+    kind: 'text',
+    state: 'input',
+    hasToken: false,
+    ref: 55,
+    refs: [55],
+  }]);
+});
+
+test('challenge state is the manual step and formats without token values', () => {
+  const captchas = summarizeCaptchas({
+    widgets: [{ kind: 'hcaptcha', challengeVisible: true, seen: true }],
+    elements: [],
+  });
+  assert.equal(captchas[0]?.state, 'challenge');
+  assert.equal(needsManualCaptcha(captchas), true);
+  assert.equal(manualCaptchaOf(captchas)?.kind, 'hcaptcha');
+  assert.equal(needsManualCaptcha([]), false);
+
+  const lines = formatCaptchaLines([
+    { kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 9, refs: [9] },
+    { kind: 'turnstile', state: 'pending', hasToken: false, ref: null, refs: [] },
+  ]);
+  assert.match(lines[0], /ref 9/);
+  assert.match(lines[0], /wait for the next observation/);
+  assert.match(lines[1], /not ready yet/);
+  assert.ok(!lines.join('\n').includes('token-from-page'));
+});
+
+test('captcha checkbox clicks skip the unnamed-click confirmation only for provider checkboxes', () => {
+  const state = createRiskyState({ initialUrl: 'https://shop.example/join' });
+  const providerBox = { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://www.google.com' };
+  assert.equal(classifyRiskyAction({
+    action: { action: 'click', ref: 3 },
+    targetElement: providerBox,
+    currentUrl: 'https://shop.example/join',
+    state,
+  }), null);
+
+  const plainBox = { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' };
+  const verdict = classifyRiskyAction({
+    action: { action: 'click', ref: 4 },
+    targetElement: plainBox,
+    currentUrl: 'https://shop.example/join',
+    state,
+  });
+  assert.equal(verdict?.kind, 'unverified_click');
+});
+
+test('observation lists captcha state even when the page is otherwise unchanged', () => {
+  const base = { url: 'https://shop.example/join', title: 'Join', step: 2, snapshotText: 'form', interactiveElements: [] };
+  const captchas = [{ kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 7, refs: [7] }];
+  const observation = buildObservation({ ...base, captchas, pageUnchanged: true, unchangedSinceStep: 1 });
+  assert.match(observation, /Captchas \(extension-checked/);
+  assert.match(observation, /ref 7/);
+  assert.match(observation, /token values are never included/);
+
+  const solved = buildObservation({ ...base, captchas: [{ kind: 'turnstile', state: 'solved', hasToken: true, ref: null, refs: [] }] });
+  assert.match(solved, /turnstile captcha solved \(token ready\)/);
+
+  const readOnly = buildObservation({
+    ...base,
+    scope: 'read-only',
+    captchas: [{ kind: 'hcaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+  });
+  assert.match(readOnly, /hcaptcha captcha challenge is showing/);
+  assert.match(readOnly, /before the goal can continue/);
+});
+
+test('captcha state breaks page reuse keys and signatures', () => {
+  const pending = [{ kind: 'turnstile', state: 'pending', hasToken: false, ref: null, refs: [] }];
+  const solved = [{ kind: 'turnstile', state: 'solved', hasToken: true, ref: null, refs: [] }];
+  const base = { url: 'https://shop.example/join', snapshotText: 'form', interactiveElements: [] };
+  assert.notEqual(
+    pageIdentities({ ...base, captchas: pending }).elements,
+    pageIdentities({ ...base, captchas: solved }).elements,
+  );
+  assert.equal(
+    pageIdentities(base).elements,
+    pageIdentities({ ...base, captchas: [] }).elements,
+  );
+
+  const snapshot = (captchas) => ({ url: base.url, title: 'Join', visibleText: 'form', interactiveElements: [], captchas });
+  assert.notEqual(pageSignature(snapshot(pending)), pageSignature(snapshot(solved)));
+  assert.equal(pageSignature(snapshot(undefined)), pageSignature(snapshot([])));
+  assert.equal(captchaSignature(undefined), '');
+});
+
+test('session prompts explain captcha handling for browser and read-only scopes', () => {
+  const browser = buildSessionPreamble({ goal: '가입하기' });
+  assert.match(browser, /Captcha handling:/);
+  assert.match(browser, /click that ref once and then wait/);
+  assert.match(browser, /do not submit repeatedly/);
+  assert.match(browser, /goalAchieved: false/);
+  assert.match(browser, /Never read, copy, or send a captcha token value/);
+
+  const readOnly = buildSessionPreamble({ goal: '가입하기', scope: 'read-only' });
+  assert.match(readOnly, /If a captcha blocks the goal in this read-only run/);
+});
+
+test('interactive run pauses for a manual challenge and resumes without querying first', async () => {
+  const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  const challengeSnapshot = () => ({
+    url: tab.url,
+    title: tab.title,
+    visibleText: '보안 확인',
+    interactiveElements: [],
+    captchas: [{ kind: 'hcaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+  });
+  const solvedSnapshot = () => ({
+    url: tab.url,
+    title: tab.title,
+    visibleText: '가입 양식',
+    interactiveElements: [],
+    captchas: [{ kind: 'hcaptcha', state: 'solved', hasToken: true, ref: null, refs: [] }],
+  });
+  let snapshots = 0;
+  const cdp = {
+    beginSession: async () => {},
+    endSession: async () => {},
+    takeSnapshot: async () => (++snapshots === 1 ? challengeSnapshot() : solvedSnapshot()),
+  };
+  const logs = [];
+  let queries = 0;
+  const bridgeClient = {
+    queryAction: async () => {
+      queries += 1;
+      return {
+        success: true,
+        action: extractAndValidateAction(JSON.stringify({
+          action: 'done',
+          message: '캡차 해결 후 확인했습니다.',
+          goalAchieved: true,
+        })),
+      };
+    },
+    stop() {},
+  };
+  const loop = new AgentLoop({ cdpController: cdp, onStepLog: (entry) => logs.push(entry) });
+  const running = loop.start({ goal: '가입하기', targetTabId: 1, bridgeClient, vision: false });
+  for (let attempt = 0; attempt < 200 && !loop.isPaused; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(loop.isPaused, true, 'run must pause while the challenge is showing');
+  assert.equal(queries, 0, 'model must not be queried before the user solves the challenge');
+  assert.ok(logs.some((entry) => entry.action === 'captcha'), 'captcha pause must be logged');
+  assert.equal(loop.resume('페이지에서 직접 풀었습니다.'), true);
+
+  const result = await running;
+  assert.equal(result.success, true);
+  assert.equal(queries, 1);
+});

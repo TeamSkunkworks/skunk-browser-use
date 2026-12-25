@@ -17,6 +17,7 @@ import { findRefSource, sanitizeRef } from '../page-scripts/shared.js';
 import { saveDownload, savePdf } from './cdp-download.js';
 import { formatExtractedTable } from './cdp-formatters.js';
 import { dispatchKeyPress, keyDescriptor, modifierBits, splitKeyCombo } from './cdp-key-utils.js';
+import { summarizeCaptchas } from '../captcha/captcha-detection.js';
 
 export { hiddenSettleDelayMs } from './cdp-read-wait.js';
 export { MAX_CHILD_FRAMES } from './cdp-frame-geometry.js';
@@ -1077,6 +1078,10 @@ export class CdpController extends CdpSessionManager {
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: frameSource.url, origin: frameSource.origin, frameContext: job.frameContext });
       this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText, innerSources);
+      if (Array.isArray(job.inner.captchaWidgets)) {
+        snapshot.captchaWidgets = [...(snapshot.captchaWidgets || []), ...job.inner.captchaWidgets];
+      }
+      snapshot.captchaFrameUrls = [...(snapshot.captchaFrameUrls || []), job.meta.url, frameSource.url].filter(Boolean);
     }
     snapshot.documentSources = [...documentSources.values()];
     snapshot.documentSourcesComplete = !frameTreeUnavailable && !rawUnread.length && !hasReadFailure
@@ -1162,6 +1167,7 @@ export class CdpController extends CdpSessionManager {
       overflowNote: '',
       siteTools: [],
       crossOriginFrames: [],
+      captchas: [],
       timestamp: Date.now(),
       screenshot: '',
       ...dialogFields,
@@ -1333,6 +1339,17 @@ export class CdpController extends CdpSessionManager {
         snapshot.documentSourcesComplete = false;
       });
     }
+    snapshot.captchas = summarizeCaptchas({
+      widgets: snapshot.captchaWidgets || [],
+      frameUrls: [
+        ...(snapshot.captchaFrameUrls || []),
+        ...(Array.isArray(snapshot.documentSources) ? snapshot.documentSources.map((source) => source?.url) : []),
+        ...(Array.isArray(snapshot.crossOriginFrames) ? snapshot.crossOriginFrames : []),
+      ],
+      elements: snapshot.interactiveElements || [],
+    });
+    delete snapshot.captchaWidgets;
+    delete snapshot.captchaFrameUrls;
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
     }

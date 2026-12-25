@@ -3,6 +3,7 @@ import { sensitiveFieldFlags } from './snapshot/dom-snapshot.js';
 import { clipText, publicPageUrl } from './page-tools.js';
 import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from '../shared/confusables.js';
 import { t } from '../shared/i18n.js';
+import { captchaKindOfHost } from './captcha/captcha-detection.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -105,6 +106,12 @@ function targetSourceOf(rawUrl) {
 
 export function normalizeHostname(hostname) {
   return String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
+}
+
+function isCaptchaCheckboxElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  if (el.captchaKind && el.captchaKind !== 'text') return true;
+  return (el.role === 'checkbox' || el.type === 'checkbox') && Boolean(captchaKindOfHost(el.sourceOrigin));
 }
 
 function elementTargetName(targetElement) {
@@ -429,6 +436,7 @@ export function classifyRiskyAction({
         originKey: crossOriginLink.destOrigin,
       };
     }
+    if (isCaptchaCheckboxElement(el)) return null;
     if (candidates.length === 0) {
       return {
         kind: 'unverified_click',

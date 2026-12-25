@@ -25,6 +25,7 @@ import { hashText, pageSignature, stallSignature } from '../snapshot/page-finger
 import { observationEntries } from '../snapshot/dom-snapshot.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from '../../shared/read-result-limits.js';
 import { dispatchActionSwitch } from './agent-action-dispatch.js';
+import { captchaSignature, manualCaptchaOf } from '../captcha/captcha-detection.js';
 
 const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 
@@ -985,6 +986,7 @@ export class AgentLoop {
   }
 
   resetRunTrackingState() {
+    this.captchaManualKey = '';
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
@@ -1355,6 +1357,28 @@ export class AgentLoop {
         if (observation === TURN_STOPPED) break;
         if (!observation) continue;
         if (observation.result) return observation.result;
+
+        const manualCaptcha = manualCaptchaOf(observation.snapshot?.captchas);
+        if (!manualCaptcha) {
+          this.captchaManualKey = '';
+        } else if (!this.isScheduled && !this.mcpGoal) {
+          const captchaKey = captchaSignature([manualCaptcha]);
+          if (this.captchaManualKey !== captchaKey) {
+            this.captchaManualKey = captchaKey;
+            this.restoreStepState(observation.stepBackup);
+            this.onStepLog({
+              step: this.currentStep,
+              url: observation.snapshot?.url || '',
+              action: 'captcha',
+              reason: t('agent.captchaDetected', { kind: manualCaptcha.kind }),
+              badge: 'auto',
+              status: t('agent.captchaDetectedStep'),
+            });
+            await this.enterPause(t('agent.captchaManualPause', { kind: manualCaptcha.kind }));
+            if (this.isStopped || !this.isRunning) break;
+            continue;
+          }
+        }
 
         const prepared = await prepareTurnQuery(this, turnState, observation, { replayInputs, discardObservation });
         if (prepared === TURN_STOPPED) break;
@@ -1966,6 +1990,7 @@ export class AgentLoop {
       dialogType: snapshot.dialogType || '',
       siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
     };
+    if (Array.isArray(snapshot.captchas) && snapshot.captchas.length) snapshotFields.captchas = snapshot.captchas;
     const interactiveElements = Array.isArray(snapshot.interactiveElements)
       ? observationEntries(snapshotRedacted ? snapshot.interactiveElements : this.secretVault.redact(snapshot.interactiveElements))
       : snapshot.interactiveElements;
@@ -2141,6 +2166,16 @@ export class AgentLoop {
       .filter((source) => mcpGoalSourceAllowed(source, this.mcpAllowedHosts));
     snapshot.interactiveElements = (Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements : [])
       .filter((element) => mcpGoalSourceAllowed(element, this.mcpAllowedHosts));
+    if (Array.isArray(snapshot.captchas)) {
+      const refs = new Set(snapshot.interactiveElements.map((element) => element.ref));
+      snapshot.captchas = snapshot.captchas.map((entry) => {
+        const keptRefs = (Array.isArray(entry?.refs) ? entry.refs : []).filter((ref) => refs.has(ref));
+        if (entry?.state === 'checkbox' && !keptRefs.length) {
+          return { ...entry, state: 'unknown', ref: null, refs: [] };
+        }
+        return { ...entry, refs: keptRefs, ref: keptRefs[0] ?? null };
+      });
+    }
   }
 
   filterMcpSnapshotLogs(snapshot) {

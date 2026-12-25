@@ -4,6 +4,7 @@ import { FRAME_READ_TIMEOUT_MS, childTarget, isFrameTargetType } from './cdp-ses
 import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, INTERACTIVE_QUERY, getFrameContextScript, labelHelpersSource, pageModalHelpersSource, viewportGapOf } from '../snapshot/dom-snapshot.js';
 import { ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { buildFrameHostShownScript } from '../page-scripts/control.js';
+import { captchaKindOfUrl } from '../captcha/captcha-detection.js';
 
 const PANEL_SHOT_MAX_SIDE = 1024;
 
@@ -433,15 +434,23 @@ export async function inspectPoint(controller, tabId, { x, y }) {
                 sourceOrigin,
                 resolvedHref,
                 resolvedFormAction,
+                docUrl: String(el.ownerDocument?.defaultView?.location?.href || ''),
                 ...(opensNewTab ? { opensNewTab: true } : {}),
               };
             }`,
           returnByValue: true,
         });
         const value = inspected?.result?.value;
-        return !inspected?.exceptionDetails && value && typeof value === 'object'
-          ? { ...value, activationBackendNodeId, ...(frameId ? { frameId } : {}), ...(sessionId ? { sessionId } : {}) }
-          : null;
+        if (!value || typeof value !== 'object' || inspected?.exceptionDetails) return null;
+        const { docUrl, ...element } = value;
+        const captchaKind = value.role === 'checkbox' ? captchaKindOfUrl(docUrl) : '';
+        return {
+          ...element,
+          activationBackendNodeId,
+          ...(frameId ? { frameId } : {}),
+          ...(sessionId ? { sessionId } : {}),
+          ...(captchaKind ? { captchaKind } : {}),
+        };
       } finally {
         await ignoreErrorAsync(() => controller.sendCommand(objectGroupTarget, 'Runtime.releaseObjectGroup', { objectGroup }));
       }

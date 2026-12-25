@@ -8,6 +8,7 @@ import {
   maskSensitiveText, parentNodeOf, redactSensitiveBodyText, sensitiveTextAncestorFlags, sensitiveValueFlags, stripPrivateUse,
 } from './snapshot-masking.js';
 import { composePageText, pageTextHelpersSource, zeroAreaClip } from './snapshot-page-text.js';
+import { captchaDetectionHelpersSource, detectCaptchaWidgets } from '../captcha/captcha-detection.js';
 
 export {
   formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameLabelHelpersSource, frameTextBlock, isNonEmptyFrameDoc,
@@ -725,6 +726,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   return `(function () {
   const createAncestorClipping = ${createAncestorClipping.toString()};
   ${labelHelpersSource(storedSecretValues)}
+  ${captchaDetectionHelpersSource()}
   const createInteractionScope = ${interactionScopeSource()};
   ${composePageTextSource({ includeLabelHelpers: false })}
   ${frameTextHelpersSource()}
@@ -1526,6 +1528,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT }),
     ].filter(Boolean).join('\n'));
 
+    let captchaWidgets = [];
+    try { captchaWidgets = detectCaptchaWidgets(); } catch {}
+
     const offscreenNotes = [
       ['above', 'above the fold. Scroll up to reach them.'],
       ['below', 'below the fold. Scroll down to reach them.'],
@@ -1565,6 +1570,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       overflowNote: notes.join('\n'),
       scrollTop,
       crossOriginFrames,
+      captchaWidgets,
       pdfViewer: document.contentType === 'application/pdf',
       timestamp: Date.now(),
     };

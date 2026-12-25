@@ -3,6 +3,7 @@ export const MESSAGE_CONTRACT_ID = 'bridge-messages-3';
 export const EXTENSION_SOURCES = Object.freeze([
   '_locales/en/messages.json',
   '_locales/ko/messages.json',
+  'agent/captcha/captcha-detection.js',
   'agent/cdp/cdp-controller.js',
   'agent/cdp/cdp-download.js',
   'agent/cdp/cdp-formatters.js',
@@ -140,6 +141,7 @@ export const EXTENSION_SOURCES = Object.freeze([
 ]);
 
 export const BRIDGE_SHARED_SOURCES = Object.freeze([
+  'agent/captcha/captcha-detection.js',
   'agent/media/screen-capture.js',
   'agent/page-tools.js',
   'agent/snapshot/dom-snapshot.js',

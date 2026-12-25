@@ -11,6 +11,7 @@
     "test/test-measure-agy-session.js",
     "test/test-secret-values.js",
     "test/test-cdp-session.js",
+    "test/test-captcha.js",
     "test/test-issue-1533-shell-tree.js",
     "test/test-issue-1633-eval-tasks.js",
     "test/test-dev-log-summary.js",
