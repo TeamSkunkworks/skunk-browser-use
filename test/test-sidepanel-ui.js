@@ -809,6 +809,29 @@ run('에이전트 백엔드: 선택한 CLI의 설치 및 로그인 문제와 연
   });
 });
 
+run('에이전트 백엔드: OpenCode 버전과 Muse Code 로그인 문제를 구분한다', () => {
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type, backend = 'opencode' } = JSON.parse(String(raw));
+    if (type !== 'check_status') return;
+    const status = backend === 'meta'
+      ? { reason: 'notLoggedIn', errorKey: 'bridge.status.meta.notLoggedIn' }
+      : { reason: 'incompatible', errorKey: 'bridge.status.opencode.incompatible' };
+    ws.send(JSON.stringify({ type: 'status_result', id, backend, installed: true, loggedIn: false, ...status }));
+  });
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', agentBackend: 'opencode' } }, async (page) => {
+    await waitForText(page, '#connectionBannerTitle', 'Unsupported CLI version');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+    await page.click('#btnOpenSettings');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', 'Install OpenCode 2.5.1');
+    await page.selectOption('#drawerBackendSelect', 'meta');
+    await waitForText(page, '#connectionBannerTitle', 'not signed in');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', 'Run muse login or set META_API_KEY.');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+  });
+});
+
 run('에이전트 백엔드: 상태 확인 중에도 준비한 이미지를 남겨 새 백엔드로 보낸다', () => {
   const pendingStatus = Promise.withResolvers();
   const messages = [];

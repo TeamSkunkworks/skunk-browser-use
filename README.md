@@ -3,8 +3,8 @@
 Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 함께 동작합니다. 패널에 목표를 입력하면 브리지가 선택한
 로컬 CLI에 묻고, CLI가 돌려준 액션을 확장 프로그램이
-실행합니다. 기본 백엔드는 `agy`이며 `codex`, `claude`, `grok`으로
-바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
+실행합니다. 기본 백엔드는 `agy`이며 `codex`, `claude`, `grok`,
+`opencode`, `meta`로 바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
 
 ## 빠른 시작
 
@@ -20,10 +20,16 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
 | `grok` | [Grok 지원 조건](#grok-지원-조건) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
+| `opencode` | [OpenCode](https://opencode.ai) 2.5.1 이상인 2.x | `opencode auth login`, `opencode auth list` |
+| `meta` | [Muse Code](https://dev.meta.ai/docs/muse-code) 1.5.5 이상인 1.x | `muse login` 또는 `META_API_KEY` 환경 변수 |
 
 Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 재개 모두에서 지원하는 최신 버전을, Claude Code는
 `--safe-mode`를 지원하는 2.1.169 이상을 쓰세요.
+Muse Code(`meta`)는 세션마다 `auth.json`을 임시 디렉터리에
+복사해 격리 실행하므로, 세션 중 OAuth 토큰이 갱신되면 원본 파일에
+반영되지 않습니다. 기존 토큰이 만료되면 `muse login`으로 다시
+로그인하세요.
 
 패널은 페이지를 보내기 전에 로그인과 CLI 호환성을 확인합니다.
 버전이 맞지 않으면 아래 지원 조건에 맞는 CLI를 설치한 뒤 다시 확인하세요.
@@ -141,14 +147,15 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
-| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
+| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`, `opencode`, `meta`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
 | `AGY_PATH` | 자동 탐색 | `agy` 실행 파일 경로 |
-| `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. |
+| `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH`, `OPENCODE_PATH`, `META_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. `meta`는 기본적으로 `muse` 실행 파일을 찾습니다. |
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
 | `AGY_BRIDGE_PORT` | `8765` | 브리지가 바인딩하는 포트 |
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 먼저 씁니다. |
 | `AGY_BRIDGE_TOKEN_FILE` | `bridge/secret.token` | 공유 토큰 파일의 절대 경로. 상대 경로는 거부합니다. |
 | `XAI_API_KEY` | 비어 있음 | `grok` 백엔드 API 키. `grok login` 대신 사용할 수 있으며 `GROK_DISABLE_API_KEY_AUTH`로 API 키 인증을 끄면 무시합니다. |
+| `META_API_KEY` | 비어 있음 | `meta`(Muse Code) 백엔드 API 키. 브라우저 로그인 대신 사용할 수 있습니다. |
 | `AGY_EXTENSION_ID` | (내장 확장 ID) | 브리지에서 허용할 확장 ID 목록(쉼표 구분). 포크한 빌드를 로드했을 때 그 빌드의 ID를 넣으세요. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1`이면 지원용 dev 로그를 남깁니다. `npm run dev`가 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | 지원용 JSONL 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
