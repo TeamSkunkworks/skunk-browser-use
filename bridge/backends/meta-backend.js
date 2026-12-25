@@ -10,17 +10,15 @@ import { addUsage, normalizeUsage } from './session-usage.js';
 const AUTH_FAILURE = /\b(?:not logged in|missing meta credentials|unauthorized|invalid api key|missing api key|authentication failed)\b/i;
 const MISSING_SESSION = /session\s+not found|session id\s+not found|no (?:saved )?session found/i;
 const LOGIN_HINT = 'Run muse login or set META_API_KEY.';
-const UNSUPPORTED = 'The browser bridge requires Muse Code 1.5.5 or later in the 1.x series.';
 const ISOLATION_ARGS = [
   '--preset', 'empty', '-c', 'run.toolset=[]', '--disable-shell', '--disable-write',
   '--disable-web-tools', '--disable-reminders', '--disable-request-user-input', '--no-foreign-personal-context',
 ];
 
-function supportedVersion({ code, stdout }) {
-  const match = /^Muse Code (1)\.(\d+)\.(\d+)(?:\s|$)/i.exec(stdout.trim());
-  return code === 0 && match && (Number(match[2]) > 5 || (Number(match[2]) === 5 && Number(match[3]) >= 5))
-    ? match.slice(1).join('.')
-    : undefined;
+function parseVersion(stdout) {
+  const trimmed = String(stdout ?? '').trim();
+  const match = /^Muse Code (\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)(?:\s|$)/i.exec(trimmed);
+  return match ? match[1] : (trimmed || undefined);
 }
 
 function statusError(message, errorKey) {
@@ -44,13 +42,7 @@ async function checkStatus({ cli, signal, run }) {
     if (version.code !== 0) {
       return statusError(version.stderr.trim() || 'Meta Muse Code CLI could not be launched.', 'bridge.status.meta.launchFailed');
     }
-    const cliVersion = supportedVersion(version);
-    if (!cliVersion) {
-      return {
-        installed: true, loggedIn: false, reason: 'incompatible', error: UNSUPPORTED,
-        errorKey: 'bridge.status.meta.incompatible',
-      };
-    }
+    const cliVersion = parseVersion(version.stdout);
     const catalog = await exec(['exec', '--provider', 'meta', '--list-models'], { signal, timeoutMs: 10_000 });
     signal?.throwIfAborted();
     if (catalog.code !== 0) {
@@ -126,16 +118,10 @@ async function createTransport({ cli, cwd = os.tmpdir(), model }) {
   const baseArgs = ['exec', '--json', '--provider', 'meta', '--workspace', workspace, ...ISOLATION_ARGS];
   if (model) baseArgs.push('--model', model);
   let sessionId;
-  let versionChecked = false;
   return {
     async request(prompt, { signal, onActivity, onReady, onPromptAccepted } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
-      if (!versionChecked) {
-        const version = await processScope.run(['--version'], { signal: requestSignal, timeoutMs: 5_000 });
-        if (!supportedVersion(version)) throw Object.assign(new Error(UNSUPPORTED), { code: 'unsupported' });
-        versionChecked = true;
-      }
       const promptFile = path.join(root, `${randomUUID()}.txt`);
       const args = [...baseArgs, '--prompt-file', promptFile];
       if (sessionId) args.push('--session-id', sessionId);
