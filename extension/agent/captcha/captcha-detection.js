@@ -1,4 +1,4 @@
-const GOOGLE_HOST = /(^|\.)google\.[a-z.]+$/;
+const GOOGLE_HOST = /(^|\.)google\.(?:com|cn)$/;
 const TEXT_CAPTCHA_PATTERN = /captcha|보안문자|자동입력\s*방지|enter\s+the\s+(?:code|characters|letters|numbers|digits)\s+(?:shown|displayed|in\s+the\s+image)|표시된\s*(?:코드|문자|숫자)/i;
 const HUMAN_LABEL_PATTERN = /not\s+a\s+robot|verify\s+(?:you\s+are|i\s+am)\s+human|로봇이\s*아닙|사람인지\s*확인/i;
 

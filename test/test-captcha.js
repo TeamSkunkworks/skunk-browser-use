@@ -34,6 +34,8 @@ test('captchaKindOfUrl recognizes provider frames and rejects lookalikes', () =>
   assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/cdn-cgi/'), '');
   assert.equal(captchaKindOfUrl('https://example.com/recaptcha-clone'), '');
   assert.equal(captchaKindOfUrl('https://recaptcha.evil.example/api2/anchor'), '');
+  assert.equal(captchaKindOfUrl('https://www.google.com.evil.example/recaptcha/api2/anchor'), '');
+  assert.equal(captchaKindOfUrl('https://www.google.cn/recaptcha/api2/anchor'), 'recaptcha');
   assert.equal(captchaKindOfUrl('https://evilgstatic.com/recaptcha/api2/anchor'), '');
   assert.equal(captchaKindOfUrl('not a url'), '');
 
