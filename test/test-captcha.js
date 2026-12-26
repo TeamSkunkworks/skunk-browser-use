@@ -329,6 +329,39 @@ test('summarizeCaptchas merges host widget, frame checkbox, and token state', ()
   assert.equal(checked[0]?.state, 'solved');
 });
 
+test('same-provider widgets do not report solved until all tokens and checkboxes are ready', () => {
+  const fields = [
+    fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: 'ready' }),
+    fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' }),
+  ];
+  const widgets = withPageDocument({
+    url: 'https://shop.example/join',
+    document: fakeDocument({ response: fields }),
+  }, () => detectCaptchaWidgets());
+  assert.equal(widgets[0].hasToken, false);
+
+  const elements = [
+    { ref: 1, role: 'checkbox', captchaKind: 'recaptcha', state: 'checked' },
+    { ref: 2, role: 'checkbox', captchaKind: 'recaptcha', state: '' },
+  ];
+  const [mixed] = summarizeCaptchas({
+    widgets: [...widgets, { kind: 'recaptcha', checkboxChecked: true }, { kind: 'recaptcha', checkboxChecked: false }],
+    elements,
+  });
+  assert.equal(mixed.state, 'checkbox');
+  assert.equal(mixed.hasToken, false);
+  assert.equal(mixed.ref, 2);
+
+  const [pending] = summarizeCaptchas({
+    widgets: [{ kind: 'recaptcha', hasToken: false }, { kind: 'recaptcha', checkboxChecked: true }],
+  });
+  assert.equal(pending.state, 'pending');
+  const [solved] = summarizeCaptchas({
+    widgets: [{ kind: 'recaptcha', hasToken: true }, { kind: 'recaptcha', checkboxChecked: true }],
+  });
+  assert.equal(solved.state, 'solved');
+});
+
 test('summarizeCaptchas keeps unread provider frames unknown and detects text captcha inputs', () => {
   const unknown = summarizeCaptchas({
     widgets: [],

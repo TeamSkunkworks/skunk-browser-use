@@ -89,7 +89,7 @@ export function detectCaptchaWidgets() {
     const entry = ensure(kind);
     if (!entry) continue;
     entry.seen = true;
-    entry.hasToken = Boolean(String(el.value || '').trim()) || entry.hasToken === true;
+    entry.hasToken = Boolean(String(el.value || '').trim()) && entry.hasToken !== false;
   }
   for (const el of document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile')) {
     const classes = String(el.className || '');
@@ -124,7 +124,7 @@ export function detectCaptchaWidgets() {
     if (!entry) continue;
     entry.seen = true;
     const checked = el.getAttribute('aria-checked') === 'true';
-    entry.checkboxChecked = entry.checkboxChecked === true || checked ? true : false;
+    entry.checkboxChecked = checked && entry.checkboxChecked !== false;
   }
   if (docKind) {
     const entry = ensure(docKind);
@@ -169,9 +169,9 @@ function elementKeyFields(el) {
 
 function captchaStateOf(entry) {
   if (entry.challengeVisible) return 'challenge';
-  if (entry.hasToken || entry.checkboxChecked === true) return 'solved';
   if (entry.verifying) return 'verifying';
   if (entry.checkboxChecked === false) return 'checkbox';
+  if (entry.hasToken !== false && (entry.hasToken === true || entry.checkboxChecked === true)) return 'solved';
   if (entry.kind === 'text') return 'input';
   if (entry.seen) return 'pending';
   return 'unknown';
@@ -184,7 +184,7 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
     if (!byKind.has(kind)) {
       byKind.set(kind, {
         kind,
-        hasToken: false,
+        hasToken: null,
         checkboxChecked: null,
         verifying: false,
         challengeVisible: false,
@@ -201,10 +201,9 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
   for (const widget of Array.isArray(widgets) ? widgets : []) {
     const entry = ensure(widget?.kind);
     if (!entry) continue;
-    if (widget.hasToken === true) entry.hasToken = true;
+    if (widget.hasToken != null) entry.hasToken = widget.hasToken === true && entry.hasToken !== false;
     if (widget.hasToken != null || widget.seen === true) entry.seen = true;
-    if (widget.checkboxChecked === true) entry.checkboxChecked = true;
-    else if (widget.checkboxChecked === false && entry.checkboxChecked !== true) entry.checkboxChecked = false;
+    if (widget.checkboxChecked != null) entry.checkboxChecked = widget.checkboxChecked === true && entry.checkboxChecked !== false;
     if (widget.verifying === true) entry.verifying = true;
     if (widget.challengeVisible === true) entry.challengeVisible = true;
   }
@@ -219,11 +218,10 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
     if (providerKind && providerKind !== 'text' && isCheckbox) {
       const entry = ensure(providerKind);
       entry.seen = true;
-      addRef(entry, el.ref);
       el.captchaKind = providerKind;
       const checked = el.checked === true || String(el.state || '').split(',').includes('checked');
-      if (checked) entry.checkboxChecked = true;
-      else if (entry.checkboxChecked !== true) entry.checkboxChecked = false;
+      if (!checked) addRef(entry, el.ref);
+      entry.checkboxChecked = checked && entry.checkboxChecked !== false;
       continue;
     }
     const tag = String(el.tag || '').toLowerCase();
