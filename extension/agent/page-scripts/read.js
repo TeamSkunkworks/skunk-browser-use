@@ -114,6 +114,7 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (style && (hiddenStyle(style) || style.opacity === '0')) return '';
       const shown = !visibilityHidden(node);
       if (node.tagName === 'BR') return shown ? '\\n' : '';
+      if (node.tagName === 'OPTION') return shown ? maskSelectOptionLabel(redactSensitiveBodyText(clean(node.textContent || ''))) : '';
       if (shown && !node.childNodes && !node.shadowRoot) return node.textContent || node.innerText || '';
       const content = Array.from(visibleChildNodesOf(node) || [], (child) => safeContainerText(child, shown)).join('');
       return style && ['inline', 'contents', 'inline-block'].includes(style.display) ? content : ' ' + content + ' ';

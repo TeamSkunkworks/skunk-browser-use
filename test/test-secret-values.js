@@ -7,6 +7,7 @@ import { runLocalAction } from '../bridge/local/local-actions.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/shared/query-action-limits.js';
 import { freezeSnapshotTree } from '../extension/agent/snapshot/dom-snapshot.js';
+import { flatTextOf } from '../extension/agent/snapshot/snapshot-masking.js';
 import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 import { buildFindScript } from '../extension/agent/page-scripts/read.js';
@@ -2420,4 +2421,30 @@ test('buildFindScript redacts body secrets, select options/values, and sensitive
   const selectMasked = runFindValueScript('api_key', selectNoOptions);
   assert.equal(selectMasked.ok, true);
   assert.equal(selectMasked.text.includes('mysecret123'), false);
+});
+
+test('find does not expose select option secrets through a containing element', () => {
+  const container = findValueElement('p', {});
+  const select = findValueElement('select', {});
+  const option = findValueElement('option', { text: 'Basic 123456789012' });
+  container.childNodes = [select];
+  select.parentElement = container;
+  const safeOption = findValueElement('option', { text: 'Standard' });
+  select.childNodes = [safeOption, option];
+  safeOption.parentElement = select;
+  option.parentElement = select;
+  assert.equal(runFindValueScript('Standard', container).ok, true);
+  assert.equal(runFindValueScript('123456789012', container).ok, false);
+});
+
+test('find masks selected option secrets in embedded accessible names', () => {
+  const button = findValueElement('button', {});
+  const select = findValueElement('select', {});
+  select.selectedOptions = [{ label: 'Basic' }, { label: 'Account 123456789012' }];
+  select.ownerDocument = {};
+  select.parentElement = button;
+  button.childNodes = [select];
+  const name = flatTextOf(button, false, true, 'visible', true);
+  assert.match(name, /Basic/);
+  assert.doesNotMatch(name, /123456789012/);
 });

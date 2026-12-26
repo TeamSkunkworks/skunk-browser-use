@@ -344,7 +344,11 @@ export function flatTextOf(node, excludeNestedButtons = false, parentShown = tru
       : String(node.value || '');
     const label = accessibleName(node, node.getAttribute?.('aria-label'), false);
     const flags = sensitiveValueFlags(node, label);
-    const text = isSensitiveValue(flags) ? maskSensitiveText(value) : value;
+    const text = isSensitiveValue(flags)
+      ? maskSensitiveText(value)
+      : node.tagName === 'SELECT'
+        ? Array.from(node.selectedOptions || [], (option) => maskSelectOptionLabel(redactSensitiveBodyText(option.label || option.textContent || ''))).join(' ')
+        : maskSensitivePlainText(redactSensitiveBodyText(value));
     return text ? ` ${stripPrivateUse(text)} ` : '';
   }
   if (!isRoot && isSensitiveValueControl(node)) return '';
