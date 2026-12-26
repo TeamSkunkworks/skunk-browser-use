@@ -25105,7 +25105,7 @@ async function testSaveDownloadAction() {
       nowMs = 5000;
       await stampLoop.dispatchAction({ action: 'read', cursor: 'n1' }, null);
       assert.strictEqual(stampLoop.downloads.availableDownloadSource(), 'read');
-      assert.strictEqual(stampLoop.downloads.availableDownloadSourceStoredAt(), 1000);
+      assert.strictEqual(stampLoop.downloads.completedDownload()?.storedAt, 1000);
     } finally {
       Date.now = realNow;
     }
@@ -25255,7 +25255,7 @@ async function testSaveDownloadAction() {
     const beforeRead = Date.now();
     await readLastLoop.dispatchAction({ action: 'read' }, null);
     assert.strictEqual(readLastLoop.downloads.availableDownloadSource(), 'read');
-    assert.ok(readLastLoop.downloads.availableDownloadSourceStoredAt() >= beforeRead);
+    assert.ok(readLastLoop.downloads.completedDownload()?.storedAt >= beforeRead);
 
     const incompleteLoop = new AgentLoop({
       cdpController: {
