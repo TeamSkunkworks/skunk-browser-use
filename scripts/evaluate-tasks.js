@@ -787,7 +787,8 @@ async function readJsonBody(request) {
   const text = Buffer.concat(chunks).toString('utf8');
   if (!text.trim()) return {};
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     throw Object.assign(new Error('요청 본문이 올바른 JSON이 아닙니다.'), { status: 400 });
   }
