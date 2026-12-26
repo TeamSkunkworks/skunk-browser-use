@@ -36,8 +36,11 @@ const BACKEND_ENV = {
 };
 
 const WINDOWS_WRAPPER_ENTRIES = {
-  codex: ['@openai', 'codex', 'bin', 'codex.js'],
-  opencode: ['@opencode', 'cli', 'bin', 'opencode.exe'],
+  codex: [['@openai', 'codex', 'bin', 'codex.js']],
+  opencode: [
+    ['@opencode', 'cli', 'bin', 'opencode.exe'],
+    ['opencode-ai', 'bin', 'opencode.exe'],
+  ],
 };
 
 function childEnvironment(source, backend) {
@@ -81,9 +84,10 @@ function inspectCliFile(name, file) {
     if (!Object.hasOwn(WINDOWS_WRAPPER_ENTRIES, name) || /\.ps1$/i.test(file)) {
       return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script: ${file}` };
     }
-    const entry = path.join(path.dirname(file), 'node_modules', ...WINDOWS_WRAPPER_ENTRIES[name]);
-    if (!fs.existsSync(entry)) {
-      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing ${path.basename(entry)} entry): ${file}` };
+    const entries = WINDOWS_WRAPPER_ENTRIES[name].map((segments) => path.join(path.dirname(file), 'node_modules', ...segments));
+    const entry = entries.find((candidate) => fs.existsSync(candidate));
+    if (!entry) {
+      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing ${path.basename(entries[0])} entry): ${file}` };
     }
     if (!executable(entry)) {
       return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
