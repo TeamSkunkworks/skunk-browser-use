@@ -2335,3 +2335,73 @@ test('freezeSnapshotTree deeply freezes unfrozen subtrees including children of 
   freezeSnapshotTree(cyclic);
   assert.equal(Object.isFrozen(cyclic), true);
 });
+
+test('buildFindScript redacts body secrets, select options/values, and sensitive input values', () => {
+  const runWithTreeWalker = (query, textNode) => {
+    let returned = false;
+    const doc = {
+      querySelectorAll() {
+        return [];
+      },
+      createTreeWalker() {
+        return {
+          nextNode() {
+            if (returned) return null;
+            returned = true;
+            return textNode;
+          },
+        };
+      },
+    };
+    textNode.parentElement.ownerDocument = doc;
+    return new Function('document', `return ${buildFindScript(query)}`)(doc);
+  };
+
+  const apiHolder = findValueElement('p', {});
+  apiHolder.matches = () => false;
+  const apiTextNode = { nodeType: 3, data: 'api_key: mysecret123', textContent: 'api_key: mysecret123', parentElement: apiHolder };
+  const apiResult = runWithTreeWalker('api_key', apiTextNode);
+  assert.equal(apiResult.ok, true);
+  assert.equal(apiResult.text, 'api_key: (filled, 11 chars)');
+  assert.equal(apiResult.text.includes('mysecret123'), false);
+  assert.equal(runWithTreeWalker('mysecret123', apiTextNode).ok, false);
+
+  const tokenHolder = findValueElement('p', {});
+  tokenHolder.matches = () => false;
+  const tokenTextNode = { nodeType: 3, data: 'token sk_live_abcdefghijklmnop', textContent: 'token sk_live_abcdefghijklmnop', parentElement: tokenHolder };
+  assert.equal(runWithTreeWalker('sk_live_abcdefghijklmnop', tokenTextNode).ok, false);
+  const tokenMatch = runWithTreeWalker('token', tokenTextNode);
+  assert.equal(tokenMatch.ok, true);
+  assert.equal(tokenMatch.text.includes('sk_live_'), false);
+
+  const optionHolder = findValueElement('option', {});
+  optionHolder.matches = () => false;
+  const optionTextNode = { nodeType: 3, data: 'Account 123456789012', textContent: 'Account 123456789012', parentElement: optionHolder };
+  assert.equal(runWithTreeWalker('123456789012', optionTextNode).ok, false);
+
+  const memo = findValueElement('input', { id: 'memo', type: 'text', value: 'password Secret123' });
+  const memoMatch = runFindValueScript('password', memo);
+  assert.equal(memoMatch.ok, true);
+  assert.equal(memoMatch.text, 'password (filled, 9 chars)');
+  assert.equal(memoMatch.text.includes('Secret123'), false);
+  assert.equal(runFindValueScript('Secret123', memo).ok, false);
+
+  const select = findValueElement('select', { id: 'plan', value: 'sk_live_abcdefghijklmnop' });
+  select.options = [
+    { label: 'Basic', text: 'Basic', textContent: 'Basic', value: 'basic' },
+    { label: 'Account 123456789012', text: 'Account 123456789012', textContent: 'Account 123456789012', value: 'sk_live_abcdefghijklmnop' },
+  ];
+  assert.equal(runFindValueScript('123456789012', select).ok, false);
+  assert.equal(runFindValueScript('sk_live_abcdefghijklmnop', select).ok, false);
+  const selectBasic = runFindValueScript('Basic', select);
+  assert.equal(selectBasic.ok, true);
+  assert.equal(selectBasic.text.includes('123456789012'), false);
+  assert.equal(selectBasic.text.includes('sk_live_'), false);
+
+  const selectNoOptions = findValueElement('select', { id: 'raw-select', value: 'api_key: mysecret123', text: 'Card 4111 2222 3333 4444' });
+  assert.equal(runFindValueScript('mysecret123', selectNoOptions).ok, false);
+  assert.equal(runFindValueScript('4111 2222 3333 4444', selectNoOptions).ok, false);
+  const selectMasked = runFindValueScript('api_key', selectNoOptions);
+  assert.equal(selectMasked.ok, true);
+  assert.equal(selectMasked.text.includes('mysecret123'), false);
+});
