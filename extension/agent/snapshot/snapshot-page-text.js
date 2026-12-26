@@ -258,7 +258,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
     let main = null;
     function visit(node, inertAncestor = false) {
       if (node.nodeType !== 1 || isHidden(node)) return;
-      const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
+      const inert = isInert(node) || (inertAncestor && !isNativeModal(node));
       if (!inert) {
         if (!hasProvidedModals && isModalDialog(node)) modals.push(node);
         if (node.matches(liveQuery)) regions.push(node);
@@ -318,24 +318,25 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
         return;
       }
       if (node.nodeType !== 1 || (skippedTag(node) && node.tagName !== 'TEXTAREA')) return;
-      const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
+      const inert = isInert(node) || (inertAncestor && !isNativeModal(node));
       const style = styleOf(node);
       if (hiddenTextStyle(style) || zeroAreaClip(style)) return;
       if (isSensitiveValueControl(node)) {
         if (isEditableElement(node)) return;
-        const visitActions = (parent) => {
+        const visitActions = (parent, ancestorInert) => {
           for (const child of childrenOf(parent)) {
             if (stopped) return;
             if (child.nodeType !== 1) continue;
             if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) {
               push('\n');
-              visit(child, inert);
+              visit(child, ancestorInert);
             } else {
-              visitActions(child);
+              const childInert = isInert(child) || (ancestorInert && !isNativeModal(child));
+              visitActions(child, childInert);
             }
           }
         };
-        visitActions(node);
+        visitActions(node, inert);
         return;
       }
       if (!inert && (style.display === 'table-row' || node.getAttribute?.('role') === 'row')) {
