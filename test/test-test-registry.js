@@ -8,6 +8,7 @@ import { checkTestRegistry } from '../scripts/check-test-registry.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'check-test-registry.js');
+const RUN_TESTS_SCRIPT = path.join(ROOT, 'scripts', 'run-tests.js');
 
 function fixture(t, groups, files, workflow = `        run: |
           npm test
@@ -121,7 +122,44 @@ test('registry rejects stale entries, duplicate suites, and scheduled helpers', 
   }, [dup, helper]);
   assert.deepEqual(checkTestRegistry(cwd), [
     `duplicate test file in chromium: ${dup}`,
-    'missing test file in special: test/test-missing.js',
-    `helper scheduled in special: ${helper}`,
+    'missing test file in separate.special: test/test-missing.js',
+    `helper scheduled in separate.special: ${helper}`,
   ]);
+});
+
+test('registry reports group name conflicts without skipping entries in any section', (t) => {
+  const unit = 'test/test-unit.js';
+  const special = 'test/test-special.js';
+  const alias = 'test/test-alias.js';
+  const cwd = fixture(t, {
+    unit: [unit, 'test/test-missing-unit.js'],
+    separate: { unit: ['test/test-missing-separate-unit.js'], special: [special] },
+    aliases: { chromium: ['test/test-missing-alias-chromium.js'], special: [alias], helpers: [alias] },
+  }, [unit, special, alias]);
+  assert.deepEqual(checkTestRegistry(cwd), [
+    'duplicate test group in separate: unit',
+    'duplicate test group in aliases: chromium',
+    'duplicate test group in aliases: special',
+    'duplicate test group in aliases: helpers',
+    'missing test file in unit: test/test-missing-unit.js',
+    'missing test file in separate.unit: test/test-missing-separate-unit.js',
+    'missing test file in aliases.chromium: test/test-missing-alias-chromium.js',
+    `unregistered test file: ${alias}`,
+  ]);
+});
+
+test('run-tests CLI rejects manifests with conflicting group names', (t) => {
+  const unit = 'test/test-unit.js';
+  const cwd = fixture(t, {
+    unit: [unit],
+    separate: { unit: [unit] },
+    aliases: { chromium: [unit] },
+  }, [unit]);
+  const result = spawnSync(process.execPath, [RUN_TESTS_SCRIPT, 'unit'], { cwd, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim().split(/\r?\n/u).join('\n'), [
+    'duplicate test group in separate: unit',
+    'duplicate test group in aliases: chromium',
+  ].join('\n'));
 });
