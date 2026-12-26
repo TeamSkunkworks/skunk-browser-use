@@ -7,8 +7,8 @@ import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
 import { addUsage } from './session-usage.js';
 
-const OMP_AUTH_FAILURE = /\b(?:not logged in|please (?:run )?omp login|unauthorized|invalid api key|missing api key|authentication failed|no credentials|no models available)\b/i;
-const MISSING_SESSION = /session\s+not found|session id\s+not found|no (?:saved )?session found/i;
+const OMP_AUTH_FAILURE = /\b(?:not logged in|please (?:run )?omp login|use \/login|unauthorized|invalid api key|missing api key|no api key found|no default model selected|api key environment variable|authentication failed|no credentials|no models available)\b/i;
+const MISSING_SESSION = /session(?:\s+id)?\s+(?:"[^"]+"\s+)?not found|no (?:saved )?session found/i;
 const LOGIN_HINT = 'Run omp login or configure a provider API key.';
 const UNSUPPORTED = 'The installed OMP CLI version could not be verified.';
 const ISOLATION_ARGS = [

@@ -240,12 +240,15 @@ test('omp transport streams text, reasoning, usage without double counting, and 
   assert.deepEqual(calls[2].args.slice(-2), ['--resume', OMP_SESSION_ID]);
 });
 
-test('omp transport rejects tool events, turn errors, auth failures, and missing session IDs', async (t) => {
+test('omp transport rejects tool events, turn errors, auth failures, missing sessions, and missing session IDs', async (t) => {
   for (const [lines, options, expected] of [
     [[{ type: 'session', id: OMP_SESSION_ID }, { type: 'tool_execution_start', toolName: 'bash' }], {}, /tool event/i],
     [[{ type: 'session', id: OMP_SESSION_ID }, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start' } }], {}, /tool event/i],
     [[{ type: 'session', id: OMP_SESSION_ID }, { type: 'turn_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Unknown model ID' }, toolResults: [] }], { code: 1 }, /Unknown model ID/],
     [[], { code: 1, stderr: 'Unauthorized: invalid api key' }, { code: 'notLoggedIn' }],
+    [[], { code: 1, stderr: 'No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.' }, { code: 'notLoggedIn' }],
+    [[], { code: 1, stderr: 'error: No API key found for openai-codex.' }, { code: 'notLoggedIn' }],
+    [[], { code: 1, stderr: 'Error: Session "11111111-2222-4333-4444-555555555555" not found.' }, { code: 'sessionEnded' }],
     [[{ type: 'turn_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' }, toolResults: [] }], {}, /did not report a session ID/],
     [[{ type: 'session', id: OMP_SESSION_ID }, { type: 'turn_end', message: { role: 'assistant', content: [{ type: 'text', text: '  ' }], stopReason: 'stop' }, toolResults: [] }], {}, /empty response/],
   ]) {
