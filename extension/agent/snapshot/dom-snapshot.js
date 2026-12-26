@@ -717,8 +717,19 @@ export function getFrameContextScript() {
         registerCollapsedPanels(root);
       }
     }
+    const ownStyle = styleOf(this);
+    const ownRect = this.getBoundingClientRect();
+    const ownOpacity = ownStyle?.opacity === '' || ownStyle?.opacity == null ? 1 : Number(ownStyle.opacity);
+    const hostHidden = !(ownRect.width > 0 && ownRect.height > 0)
+      || ownStyle?.display === 'none'
+      || ownStyle?.visibility === 'hidden'
+      || ownStyle?.visibility === 'collapse'
+      || ownOpacity === 0
+      || (typeof this.checkVisibility === 'function' && !this.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     const box = clipBoxOf(this, true, true, true);
-    return { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };
+    const context = { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };
+    if (hostHidden) context.hostHidden = true;
+    return context;
   }`;
 }
 

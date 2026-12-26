@@ -260,6 +260,7 @@ export function frameContext(controller, target, frameId, frameParents, contexts
     if (scaleX !== 1) context.scaleX = scaleX;
     if (scaleY !== 1) context.scaleY = scaleY;
     if (local.clippingUnknown || parent.clippingUnknown) context.clippingUnknown = true;
+    if (local.hostHidden || parent.hostHidden) context.hostHidden = true;
     if (local.clip) {
       const scaleBound = (value, scale, offset) => (Number.isFinite(value) ? value * scale + offset : value);
       context.clip = {

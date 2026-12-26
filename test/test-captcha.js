@@ -17,6 +17,8 @@ import { extractAndValidateAction } from '../bridge/backends/action-parser.js';
 import { classifyRiskyAction, createRiskyState } from '../extension/agent/risky-actions.js';
 import { pageSignature } from '../extension/agent/snapshot/page-fingerprint.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { getFrameContextScript } from '../extension/agent/snapshot/dom-snapshot.js';
 
 test('captchaKindOfUrl recognizes provider frames and rejects lookalikes', () => {
   assert.equal(captchaKindOfUrl('https://www.google.com/recaptcha/api2/anchor?k=site'), 'recaptcha');
@@ -165,20 +167,125 @@ test('in-page detection ignores hidden or zero-size spinners in the provider fra
   }
 });
 
-test('in-page detection marks provider challenge documents', () => {
-  const recaptcha = withPageDocument({
-    url: 'https://www.google.com/recaptcha/api2/bframe',
-    pathname: '/recaptcha/api2/bframe',
-    document: fakeDocument({}),
-  }, () => detectCaptchaWidgets());
-  assert.equal(recaptcha.find((widget) => widget.kind === 'recaptcha')?.challengeVisible, true);
+test('in-page detection marks provider challenge documents only when challenge elements are visible', () => {
+  const originalGetComputedStyle = globalThis.getComputedStyle;
+  const hiddenCases = [
+    { display: 'none', visibility: 'visible', opacity: '1', rect: { width: 300, height: 400 } },
+    { display: 'block', visibility: 'hidden', opacity: '1', rect: { width: 300, height: 400 } },
+    { display: 'block', visibility: 'visible', opacity: '0', rect: { width: 300, height: 400 } },
+    { display: 'block', visibility: 'visible', opacity: '1', rect: { width: 0, height: 0 } },
+  ];
+  try {
+    const emptyBframe = withPageDocument({
+      url: 'https://www.google.com/recaptcha/api2/bframe',
+      pathname: '/recaptcha/api2/bframe',
+      document: fakeDocument({}),
+    }, () => detectCaptchaWidgets());
+    assert.equal(emptyBframe.find((widget) => widget.kind === 'recaptcha')?.challengeVisible, false);
 
-  const hcaptcha = withPageDocument({
-    url: 'https://newassets.hcaptcha.com/captcha/v1/abc/static/challenge.html',
-    pathname: '/captcha/v1/abc/static/challenge.html',
-    document: fakeDocument({ 'challenge-container': [fakeElement({})] }),
-  }, () => detectCaptchaWidgets());
-  assert.equal(hcaptcha.find((widget) => widget.kind === 'hcaptcha')?.challengeVisible, true);
+    const emptyHcaptchaChallenge = withPageDocument({
+      url: 'https://newassets.hcaptcha.com/captcha/v1/abc/static/challenge.html',
+      pathname: '/captcha/v1/abc/static/challenge.html',
+      document: fakeDocument({}),
+    }, () => detectCaptchaWidgets());
+    assert.equal(emptyHcaptchaChallenge.find((widget) => widget.kind === 'hcaptcha')?.challengeVisible, false);
+
+    for (const styleCase of hiddenCases) {
+      globalThis.getComputedStyle = () => styleCase;
+      const hiddenEl = {
+        ...fakeElement({}),
+        getBoundingClientRect: () => styleCase.rect,
+      };
+      const hiddenRecaptcha = withPageDocument({
+        url: 'https://www.google.com/recaptcha/api2/bframe',
+        pathname: '/recaptcha/api2/bframe',
+        document: fakeDocument({ 'rc-imageselect': [hiddenEl] }),
+      }, () => detectCaptchaWidgets());
+      assert.equal(hiddenRecaptcha.find((widget) => widget.kind === 'recaptcha')?.challengeVisible, false);
+
+      const hiddenHcaptcha = withPageDocument({
+        url: 'https://newassets.hcaptcha.com/captcha/v1/abc/static/challenge.html',
+        pathname: '/captcha/v1/abc/static/challenge.html',
+        document: fakeDocument({ 'challenge-container': [hiddenEl] }),
+      }, () => detectCaptchaWidgets());
+      assert.equal(hiddenHcaptcha.find((widget) => widget.kind === 'hcaptcha')?.challengeVisible, false);
+    }
+
+    globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+    const visibleEl = {
+      ...fakeElement({}),
+      getBoundingClientRect: () => ({ width: 300, height: 400 }),
+    };
+    const recaptcha = withPageDocument({
+      url: 'https://www.google.com/recaptcha/api2/bframe',
+      pathname: '/recaptcha/api2/bframe',
+      document: fakeDocument({ 'rc-imageselect': [visibleEl] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(recaptcha.find((widget) => widget.kind === 'recaptcha')?.challengeVisible, true);
+
+    const hcaptcha = withPageDocument({
+      url: 'https://newassets.hcaptcha.com/captcha/v1/abc/static/challenge.html',
+      pathname: '/captcha/v1/abc/static/challenge.html',
+      document: fakeDocument({ 'challenge-container': [visibleEl] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(hcaptcha.find((widget) => widget.kind === 'hcaptcha')?.challengeVisible, true);
+  } finally {
+    if (originalGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = originalGetComputedStyle;
+  }
+});
+
+test('hidden or collapsed parent iframe clears challengeVisible during frame collection', async () => {
+  const collectWithOffset = async (offset) => {
+    const ctl = new CdpController();
+    ctl.frameContext = async () => offset;
+    ctl.eachChildFrame = async () => ({
+      visited: 1,
+      unread: [],
+      frameParents: new Map([['top', ''], ['bframe', 'top']]),
+      results: [{ value: { scope: { target: { tabId: 1 }, contextId: 2 }, meta: { frameId: 'bframe', url: 'https://www.google.com/recaptcha/api2/bframe' }, refBases: [] } }],
+    });
+    ctl.evaluate = async () => ({
+      url: 'https://www.google.com/recaptcha/api2/bframe',
+      interactiveElements: [],
+      visibleText: '',
+      captchaWidgets: [{ kind: 'recaptcha', challengeVisible: true, seen: true }],
+    });
+    const snapshot = { url: 'https://shop.example/join', viewport: { width: 800, height: 600 }, interactiveElements: [] };
+    await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+    return snapshot.captchaWidgets;
+  };
+
+  assert.equal((await collectWithOffset({ x: 0, y: 0, hostHidden: true }))?.[0]?.challengeVisible, false);
+  assert.equal((await collectWithOffset({ x: 0, y: 0, clip: { left: 0, right: 0, top: 0, bottom: 0, collapsed: true } }))?.[0]?.challengeVisible, false);
+  assert.equal((await collectWithOffset({ x: 0, y: 0 }))?.[0]?.challengeVisible, true);
+
+  const ctl = new CdpController();
+  ctl.localFrameContext = async (_target, id) => (id === 'outer'
+    ? { x: 0, y: 0, hostHidden: true, clip: { left: 0, right: 100, top: 0, bottom: 100, collapsed: false } }
+    : { x: 10, y: 20, clip: { left: 0, right: 80, top: 0, bottom: 80, collapsed: false } });
+  const nested = await ctl.frameContext({ tabId: 1 }, 'inner', new Map([['top', ''], ['outer', 'top'], ['inner', 'outer']]), new Map());
+  assert.equal(nested.hostHidden, true);
+
+  const evalFrameContext = (el, style) => {
+    const view = { getComputedStyle: () => style };
+    Object.assign(el, {
+      ownerDocument: { defaultView: view },
+      getRootNode: () => ({ querySelectorAll: () => [] }),
+      clientLeft: 0,
+      clientTop: 0,
+      clientWidth: el.getBoundingClientRect().width,
+      clientHeight: el.getBoundingClientRect().height,
+      offsetWidth: el.getBoundingClientRect().width,
+      offsetHeight: el.getBoundingClientRect().height,
+    });
+    return new Function(`return (${getFrameContextScript()}).call(this)`).call(el);
+  };
+  assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'hidden', opacity: '1' }).hostHidden, true);
+  assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '0' }).hostHidden, true);
+  assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }), checkVisibility: () => false }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
+  assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
+  assert.equal('hostHidden' in evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '1' }), false);
 });
 
 test('summarizeCaptchas merges host widget, frame checkbox, and token state', () => {
@@ -312,6 +419,14 @@ test('captcha checkbox clicks skip the unnamed-click confirmation only for provi
     });
     assert.equal(verdict?.kind, 'unverified_click', `expected confirmation for ${sourceOrigin}`);
   }
+
+  const nonCheckbox = classifyRiskyAction({
+    action: { action: 'click', ref: 6 },
+    targetElement: { role: 'button', ariaLabel: '', text: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha' },
+    currentUrl: 'https://shop.example/join',
+    state,
+  });
+  assert.equal(nonCheckbox?.kind, 'unverified_click');
 });
 
 test('observation lists captcha state even when the page is otherwise unchanged', () => {

@@ -110,8 +110,8 @@ export function normalizeHostname(hostname) {
 
 function isCaptchaCheckboxElement(el) {
   if (!el || typeof el !== 'object') return false;
-  if (el.captchaKind && el.captchaKind !== 'text') return true;
-  return (el.role === 'checkbox' || el.type === 'checkbox') && Boolean(captchaKindOfHost(el.sourceOrigin));
+  if (el.role !== 'checkbox' && el.type !== 'checkbox') return false;
+  return Boolean((el.captchaKind && el.captchaKind !== 'text') || captchaKindOfHost(el.sourceOrigin));
 }
 
 function elementTargetName(targetElement) {

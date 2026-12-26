@@ -1079,7 +1079,11 @@ export class CdpController extends CdpSessionManager {
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: frameSource.url, origin: frameSource.origin, frameContext: job.frameContext });
       this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText, innerSources);
       if (Array.isArray(job.inner.captchaWidgets)) {
-        snapshot.captchaWidgets = [...(snapshot.captchaWidgets || []), ...job.inner.captchaWidgets];
+        const frameHidden = Boolean(job.offset?.hostHidden || job.offset?.clip?.collapsed);
+        const widgets = frameHidden
+          ? job.inner.captchaWidgets.map((widget) => (widget?.challengeVisible ? { ...widget, challengeVisible: false } : widget))
+          : job.inner.captchaWidgets;
+        snapshot.captchaWidgets = [...(snapshot.captchaWidgets || []), ...widgets];
       }
       snapshot.captchaFrameUrls = [...(snapshot.captchaFrameUrls || []), job.meta.url, frameSource.url].filter(Boolean);
     }

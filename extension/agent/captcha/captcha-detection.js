@@ -62,11 +62,14 @@ function isVisibleElement(el) {
   if (typeof getComputedStyle === 'function') {
     const style = getComputedStyle(el);
     const opacity = style?.opacity === '' || style?.opacity == null ? 1 : Number(style.opacity);
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || opacity === 0)) return false;
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || opacity === 0)) return false;
   }
   if (typeof el.getBoundingClientRect === 'function') {
     const rect = el.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+  }
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+    return false;
   }
   return true;
 }
@@ -125,12 +128,11 @@ export function detectCaptchaWidgets() {
   }
   if (docKind) {
     const entry = ensure(docKind);
-    const path = String(location.pathname || '').toLowerCase();
     entry.verifying = [...document.querySelectorAll('.recaptcha-checkbox-spinner, [class*="recaptcha-checkbox-spinner"], .hcaptcha-spinner, .loading-spinner')].some(isVisibleElement);
     if (docKind === 'recaptcha') {
-      entry.challengeVisible = path.includes('/bframe') || Boolean(document.querySelector('.rc-imageselect-tile, .rc-imageselect-payload, #rc-imagetile, [class*="rc-imageselect"]'));
+      entry.challengeVisible = [...document.querySelectorAll('.rc-imageselect-tile, .rc-imageselect-payload, #rc-imagetile, [class*="rc-imageselect"]')].some(isVisibleElement);
     } else if (docKind === 'hcaptcha') {
-      entry.challengeVisible = path.includes('challenge') || Boolean(document.querySelector('#challenge-container, [data-hcaptcha-challenge], .challenge-container'));
+      entry.challengeVisible = [...document.querySelectorAll('#challenge-container, [data-hcaptcha-challenge], .challenge-container')].some(isVisibleElement);
     }
     if (entry.challengeVisible) entry.seen = true;
   }
