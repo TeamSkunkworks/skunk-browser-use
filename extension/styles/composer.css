@@ -411,7 +411,7 @@
 }
 
 .composer.is-dragover {
-  outline: 2px dashed var(--accent);
+  outline: 2px dashed var(--text);
   outline-offset: -2px;
 }
 
