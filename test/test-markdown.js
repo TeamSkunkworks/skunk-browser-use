@@ -268,6 +268,35 @@ function testRobustness() {
   console.log('  OK deep nesting and unmatched delimiters do not hang or overflow');
 }
 
+function testTableEscapedBackslashes() {
+  console.log('\n[TEST] Table cells handle escaped backslashes before pipes...');
+  const BS = '\\';
+  const twoBs = `| a | b |\n| - | - |\n| 1${BS}${BS}| 2 |`;
+  assert.deepStrictEqual(parseMarkdown(twoBs)[0].rows, [[`1${BS}${BS}`, '2']]);
+  assert.ok(html(twoBs).includes(`<td>1${BS}</td><td>2</td>`));
+
+  const threeBs = `| a | b |\n| - | - |\n| 1${BS}${BS}${BS}| 2 |`;
+  assert.deepStrictEqual(parseMarkdown(threeBs)[0].rows, [[`1${BS}${BS}| 2`, '']]);
+  assert.ok(html(threeBs).includes(`<td>1${BS}| 2</td><td></td>`));
+
+  const fourBs = `| a | b |\n| - | - |\n| 1${BS}${BS}${BS}${BS}| 2 |`;
+  assert.deepStrictEqual(parseMarkdown(fourBs)[0].rows, [[`1${BS}${BS}${BS}${BS}`, '2']]);
+  assert.ok(html(fourBs).includes(`<td>1${BS}${BS}</td><td>2</td>`));
+
+  const trailingEven = `| a | b |\n| - | - |\n| 1${BS}${BS}|`;
+  assert.deepStrictEqual(parseMarkdown(trailingEven)[0].rows, [[`1${BS}${BS}`, '']]);
+  assert.ok(html(trailingEven).includes(`<td>1${BS}</td><td></td>`));
+
+  const trailingOdd = `| a | b |\n| - | - |\n| 1${BS}|`;
+  assert.deepStrictEqual(parseMarkdown(trailingOdd)[0].rows, [['1|', '']]);
+  assert.ok(html(trailingOdd).includes('<td>1|</td><td></td>'));
+
+  const bsBeforeCode = `| a | b |\n| - | - |\n| 1${BS}${BS}\`code\` | 2 |`;
+  assert.deepStrictEqual(parseMarkdown(bsBeforeCode)[0].rows, [[`1${BS}${BS}\`code\``, '2']]);
+  assert.ok(html(bsBeforeCode).includes(`<td>1${BS}<code>code</code></td><td>2</td>`));
+  console.log('  OK even and odd backslash runs before pipes split and render properly');
+}
+
 function testTableDelimiterWhitespace() {
   console.log('\n[TEST] table delimiter check stays linear on long whitespace runs...');
   const started = Date.now();
@@ -285,6 +314,7 @@ for (const fn of [
   testSanitization,
   testBlocks,
   testTableCellBackticks,
+  testTableEscapedBackslashes,
   testUnclosedDelimiters,
   testRobustness,
   testTableDelimiterWhitespace,
