@@ -776,17 +776,21 @@ test('concurrent host lookups for one frame share a single owner query', { timeo
 test('wait probe redacts sensitive body text and ignores inert subtrees', () => {
   const style = { display: 'block', visibility: 'visible', opacity: '1' };
   const textNode = (textContent) => ({ nodeType: 3, textContent });
-  const el = (tagName, childNodes, { inert = false, modal = false } = {}) => ({
-    nodeType: 1,
-    tagName,
-    inert,
-    childNodes,
-    hasAttribute: (name) => name === 'inert' && inert,
-    getAttribute: (name) => name === 'aria-modal' && modal ? 'true' : null,
-    matches: (selector) => (selector === 'dialog:modal' && modal) || (selector === '[aria-modal="true"]' && modal),
-    getBoundingClientRect: () => ({ width: 100, height: 40, left: 0, top: 0, right: 100, bottom: 40 }),
-    checkVisibility: () => true,
-  });
+  const el = (tagName, childNodes, { inert = false, modal = false } = {}) => {
+    const node = {
+      nodeType: 1,
+      tagName,
+      inert,
+      childNodes,
+      hasAttribute: (name) => name === 'inert' && inert,
+      getAttribute: (name) => name === 'aria-modal' && modal ? 'true' : null,
+      matches: (selector) => (selector === 'dialog:modal' && modal) || (selector === '[aria-modal="true"]' && modal),
+      getBoundingClientRect: () => ({ width: 100, height: 40, left: 0, top: 0, right: 100, bottom: 40 }),
+      checkVisibility: () => true,
+    };
+    for (const child of childNodes) child.parentElement = node;
+    return node;
+  };
   const makeDoc = (body, modals = []) => {
     const doc = {
       body,
@@ -819,8 +823,12 @@ test('wait probe redacts sensitive body text and ignores inert subtrees', () => 
     el('DIV', [textNode('inert modal text')], { inert: true }),
     el('P', [textNode('modal visible text')]),
   ], { modal: true });
-  const modalBody = el('BODY', [modal], { inert: true });
+  const modalBody = el('BODY', [
+    el('P', [textNode('outside modal text')]),
+    el('DIV', [modal], { inert: true }),
+  ]);
   const modalDoc = makeDoc(modalBody, [modal]);
+  assert.equal(runProbe(modalDoc, 'outside modal text').matched, false);
   assert.equal(runProbe(modalDoc, 'sk_live_1234567890abcdef').matched, false);
   assert.equal(runProbe(modalDoc, 'inert modal text').matched, false);
   assert.equal(runProbe(modalDoc, 'modal visible text').matched, true);
