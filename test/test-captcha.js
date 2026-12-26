@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  captchaKindOfHost,
   captchaKindOfTokenName,
   captchaKindOfUrl,
   captchaSignature,
@@ -25,10 +26,22 @@ test('captchaKindOfUrl recognizes provider frames and rejects lookalikes', () =>
   assert.equal(captchaKindOfUrl('https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html'), 'hcaptcha');
   assert.equal(captchaKindOfUrl('https://js.hcaptcha.com/1/api.js'), 'hcaptcha');
   assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/turnstile/v0/api.js'), 'turnstile');
+  assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2'), 'turnstile');
+  assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'), 'turnstile');
   assert.equal(captchaKindOfUrl('https://www.google.com/maps/embed?pb=xyz'), '');
   assert.equal(captchaKindOfUrl('https://challenges.cloudflare.com/cdn-cgi/'), '');
   assert.equal(captchaKindOfUrl('https://example.com/recaptcha-clone'), '');
+  assert.equal(captchaKindOfUrl('https://recaptcha.evil.example/api2/anchor'), '');
+  assert.equal(captchaKindOfUrl('https://evilgstatic.com/recaptcha/api2/anchor'), '');
   assert.equal(captchaKindOfUrl('not a url'), '');
+
+  assert.equal(captchaKindOfHost('https://challenges.cloudflare.com'), 'turnstile');
+  assert.equal(captchaKindOfHost('https://newassets.hcaptcha.com'), 'hcaptcha');
+  assert.equal(captchaKindOfHost('https://www.recaptcha.net'), 'recaptcha');
+  assert.equal(captchaKindOfHost('https://www.google.com'), '');
+  assert.equal(captchaKindOfHost('https://www.gstatic.com'), '');
+  assert.equal(captchaKindOfHost('https://recaptcha.evil.example'), '');
+  assert.equal(captchaKindOfHost('https://evilgstatic.com'), '');
 });
 
 test('captchaKindOfTokenName maps response field names', () => {
@@ -112,6 +125,46 @@ test('in-page detection reads the reCAPTCHA anchor checkbox and spinner in the p
   assert.equal(entry?.challengeVisible, false);
 });
 
+test('in-page detection ignores hidden or zero-size spinners in the provider frame', () => {
+  const originalGetComputedStyle = globalThis.getComputedStyle;
+  const hiddenCases = [
+    { display: 'none', visibility: 'visible', opacity: '1', rect: { width: 20, height: 20 } },
+    { display: 'block', visibility: 'hidden', opacity: '1', rect: { width: 20, height: 20 } },
+    { display: 'block', visibility: 'visible', opacity: '0', rect: { width: 20, height: 20 } },
+    { display: 'block', visibility: 'visible', opacity: '1', rect: { width: 0, height: 0 } },
+  ];
+  try {
+    for (const styleCase of hiddenCases) {
+      const spinner = {
+        ...fakeElement({ className: 'recaptcha-checkbox-spinner' }),
+        getBoundingClientRect: () => styleCase.rect,
+      };
+      globalThis.getComputedStyle = () => styleCase;
+      const widgets = withPageDocument({
+        url: 'https://www.google.com/recaptcha/api2/anchor?k=site',
+        pathname: '/recaptcha/api2/anchor',
+        document: fakeDocument({ spinner: [spinner] }),
+      }, () => detectCaptchaWidgets());
+      assert.equal(widgets.find((widget) => widget.kind === 'recaptcha')?.verifying, false);
+    }
+
+    const visibleSpinner = {
+      ...fakeElement({ className: 'recaptcha-checkbox-spinner' }),
+      getBoundingClientRect: () => ({ width: 20, height: 20 }),
+    };
+    globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+    const visibleWidgets = withPageDocument({
+      url: 'https://www.google.com/recaptcha/api2/anchor?k=site',
+      pathname: '/recaptcha/api2/anchor',
+      document: fakeDocument({ spinner: [visibleSpinner] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(visibleWidgets.find((widget) => widget.kind === 'recaptcha')?.verifying, true);
+  } finally {
+    if (originalGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = originalGetComputedStyle;
+  }
+});
+
 test('in-page detection marks provider challenge documents', () => {
   const recaptcha = withPageDocument({
     url: 'https://www.google.com/recaptcha/api2/bframe',
@@ -135,6 +188,7 @@ test('summarizeCaptchas merges host widget, frame checkbox, and token state', ()
     tag: 'div',
     type: '',
     sourceOrigin: 'https://www.google.com',
+    captchaKind: 'recaptcha',
     ariaLabel: '',
     text: '',
     state: 'focused',
@@ -196,6 +250,17 @@ test('summarizeCaptchas keeps unread provider frames unknown and detects text ca
   }]);
 });
 
+test('summarizeCaptchas ignores plain checkboxes on google and lookalike hosts', () => {
+  const result = summarizeCaptchas({
+    widgets: [],
+    elements: [
+      { ref: 101, role: 'checkbox', tag: 'input', type: 'checkbox', sourceOrigin: 'https://www.google.com', ariaLabel: '', text: '', state: '' },
+      { ref: 102, role: 'checkbox', tag: 'input', type: 'checkbox', sourceOrigin: 'https://recaptcha.evil.example', ariaLabel: '', text: '', state: '' },
+    ],
+  });
+  assert.deepEqual(result, []);
+});
+
 test('challenge state is the manual step and formats without token values', () => {
   const captchas = summarizeCaptchas({
     widgets: [{ kind: 'hcaptcha', challengeVisible: true, seen: true }],
@@ -218,7 +283,7 @@ test('challenge state is the manual step and formats without token values', () =
 
 test('captcha checkbox clicks skip the unnamed-click confirmation only for provider checkboxes', () => {
   const state = createRiskyState({ initialUrl: 'https://shop.example/join' });
-  const providerBox = { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://www.google.com' };
+  const providerBox = { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha' };
   assert.equal(classifyRiskyAction({
     action: { action: 'click', ref: 3 },
     targetElement: providerBox,
@@ -226,14 +291,23 @@ test('captcha checkbox clicks skip the unnamed-click confirmation only for provi
     state,
   }), null);
 
-  const plainBox = { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' };
-  const verdict = classifyRiskyAction({
-    action: { action: 'click', ref: 4 },
-    targetElement: plainBox,
+  const dedicatedHostBox = { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://newassets.hcaptcha.com' };
+  assert.equal(classifyRiskyAction({
+    action: { action: 'click', ref: 5 },
+    targetElement: dedicatedHostBox,
     currentUrl: 'https://shop.example/join',
     state,
-  });
-  assert.equal(verdict?.kind, 'unverified_click');
+  }), null);
+
+  for (const sourceOrigin of ['https://shop.example', 'https://www.google.com', 'https://recaptcha.evil.example']) {
+    const verdict = classifyRiskyAction({
+      action: { action: 'click', ref: 4 },
+      targetElement: { role: 'checkbox', ariaLabel: '', text: '', sourceOrigin },
+      currentUrl: 'https://shop.example/join',
+      state,
+    });
+    assert.equal(verdict?.kind, 'unverified_click', `expected confirmation for ${sourceOrigin}`);
+  }
 });
 
 test('observation lists captcha state even when the page is otherwise unchanged', () => {
@@ -254,6 +328,20 @@ test('observation lists captcha state even when the page is otherwise unchanged'
   });
   assert.match(readOnly, /hcaptcha captcha challenge is showing/);
   assert.match(readOnly, /before the goal can continue/);
+
+  const scheduled = buildObservation({
+    ...base,
+    isScheduled: true,
+    captchas: [{ kind: 'hcaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+  });
+  assert.match(scheduled, /before the goal can continue/);
+
+  const mcpRun = buildObservation({
+    ...base,
+    mcpGoal: true,
+    captchas: [{ kind: 'hcaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+  });
+  assert.match(mcpRun, /before the goal can continue/);
 });
 
 test('captcha state breaks page reuse keys and signatures', () => {

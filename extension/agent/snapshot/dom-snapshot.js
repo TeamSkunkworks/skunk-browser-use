@@ -8,7 +8,7 @@ import {
   maskSensitiveText, parentNodeOf, redactSensitiveBodyText, sensitiveTextAncestorFlags, sensitiveValueFlags, stripPrivateUse,
 } from './snapshot-masking.js';
 import { composePageText, pageTextHelpersSource, zeroAreaClip } from './snapshot-page-text.js';
-import { captchaDetectionHelpersSource, detectCaptchaWidgets } from '../captcha/captcha-detection.js';
+import { captchaDetectionHelpersSource, captchaKindFromUrlText, detectCaptchaWidgets } from '../captcha/captcha-detection.js';
 
 export {
   formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameLabelHelpersSource, frameTextBlock, isNonEmptyFrameDoc,
@@ -1003,6 +1003,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         href,
         hasHref,
         sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
+        captchaKind: (role === 'checkbox' || (tag === 'input' && type === 'checkbox'))
+          ? captchaKindFromUrlText(el.ownerDocument?.defaultView?.location?.href || '')
+          : '',
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
         enterFormAction: enterFormActionOf(el, formActionCache),
@@ -1495,6 +1498,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         href: item.href,
         hasHref: item.hasHref,
         sourceOrigin: item.sourceOrigin,
+        ...(item.captchaKind ? { captchaKind: item.captchaKind } : {}),
         resolvedHref: item.resolvedHref,
         resolvedFormAction: item.resolvedFormAction,
         enterFormAction: item.enterFormAction,

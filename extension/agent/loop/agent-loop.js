@@ -1968,6 +1968,7 @@ export class AgentLoop {
       screenToModel: this.screenToModel,
       mcp: this.mcp ? true : undefined,
       mcpGoal: this.mcpGoal ? true : undefined,
+      isScheduled: this.isScheduled ? true : undefined,
       allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
       userInstructions: this.userInstructions,
       resultSchema: this.resultSchema || undefined,

@@ -337,6 +337,8 @@ export function buildObservation({
   dropResultSchema,
   captchas,
   scope,
+  isScheduled,
+  mcpGoal,
 }, elementText) {
   if (typeof resultSchemaPreviousAnswer === 'string') {
     return [
@@ -411,7 +413,9 @@ ${fenceUntrusted(pageParts.join('\n'))}
       : `A screenshot of the current page is in the working directory as ${screenFile}${metaNote}. View it with view_file before choosing the next action.`;
     prompt += `\n${source} Use pixel coordinates from this screenshot image for click_at and other coordinate actions.\n`;
   }
-  const captchaLines = formatCaptchaLines(captchas, { interactive: scope !== 'read-only' });
+  const captchaLines = formatCaptchaLines(captchas, {
+    interactive: scope !== 'read-only' && !isScheduled && !mcpGoal && !mcpAllowedHosts,
+  });
   if (captchaLines.length) {
     prompt += `\nCaptchas (extension-checked; token values are never included):\n${captchaLines.map((line) => `- ${line}`).join('\n')}\n`;
   }

@@ -7,8 +7,7 @@ export function captchaKindFromHostText(hostname) {
   if (!host) return '';
   if (host === 'challenges.cloudflare.com' || host.endsWith('.turnstile.cloudflare.com')) return 'turnstile';
   if (host === 'hcaptcha.com' || host.endsWith('.hcaptcha.com')) return 'hcaptcha';
-  if (host === 'recaptcha.net' || host.endsWith('.recaptcha.net') || host.includes('recaptcha') || GOOGLE_HOST.test(host)) return 'recaptcha';
-  if (host === 'www.gstatic.com' || host === 'gstatic.com') return 'recaptcha';
+  if (host === 'recaptcha.net' || host.endsWith('.recaptcha.net')) return 'recaptcha';
   return '';
 }
 
@@ -22,12 +21,14 @@ export function captchaKindFromUrlText(rawUrl) {
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname.toLowerCase();
   const hostKind = captchaKindFromHostText(host);
-  if (!hostKind) return '';
-  if (hostKind === 'turnstile') return path.includes('turnstile') || host.includes('turnstile') ? 'turnstile' : '';
-  if (hostKind === 'hcaptcha') return 'hcaptcha';
-  if (GOOGLE_HOST.test(host)) return path.includes('recaptcha') ? 'recaptcha' : '';
-  if (host.endsWith('gstatic.com')) return path.includes('recaptcha') ? 'recaptcha' : '';
-  return hostKind === 'recaptcha' ? 'recaptcha' : '';
+  if (hostKind === 'turnstile') {
+    return path.includes('turnstile') || path.includes('/cdn-cgi/challenge-platform/') || host.includes('turnstile') ? 'turnstile' : '';
+  }
+  if (hostKind) return hostKind;
+  if (GOOGLE_HOST.test(host) || host === 'gstatic.com' || host.endsWith('.gstatic.com')) {
+    return path.includes('recaptcha') ? 'recaptcha' : '';
+  }
+  return '';
 }
 
 export function captchaKindOfUrl(rawUrl) {
@@ -54,6 +55,20 @@ export function captchaKindFromTokenNameText(name) {
 
 export function captchaKindOfTokenName(name) {
   return captchaKindFromTokenNameText(name);
+}
+
+function isVisibleElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  if (typeof getComputedStyle === 'function') {
+    const style = getComputedStyle(el);
+    const opacity = style?.opacity === '' || style?.opacity == null ? 1 : Number(style.opacity);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || opacity === 0)) return false;
+  }
+  if (typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+  }
+  return true;
 }
 
 export function detectCaptchaWidgets() {
@@ -111,7 +126,7 @@ export function detectCaptchaWidgets() {
   if (docKind) {
     const entry = ensure(docKind);
     const path = String(location.pathname || '').toLowerCase();
-    entry.verifying = Boolean(document.querySelector('.recaptcha-checkbox-spinner, [class*="recaptcha-checkbox-spinner"], [class*="spinner"]'));
+    entry.verifying = [...document.querySelectorAll('.recaptcha-checkbox-spinner, [class*="recaptcha-checkbox-spinner"], .hcaptcha-spinner, .loading-spinner')].some(isVisibleElement);
     if (docKind === 'recaptcha') {
       entry.challengeVisible = path.includes('/bframe') || Boolean(document.querySelector('.rc-imageselect-tile, .rc-imageselect-payload, #rc-imagetile, [class*="rc-imageselect"]'));
     } else if (docKind === 'hcaptcha') {
@@ -130,6 +145,7 @@ export function captchaDetectionHelpersSource() {
       captchaKindFromHostText,
       captchaKindFromUrlText,
       captchaKindFromTokenNameText,
+      isVisibleElement,
       detectCaptchaWidgets,
     ].map((fn) => fn.toString()),
   ].join('\n');
@@ -198,7 +214,7 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
     const label = elementKeyFields(el);
     const providerKind = captchaKindOfHost(el.sourceOrigin) || el.captchaKind || '';
     const isCheckbox = el.role === 'checkbox' || el.type === 'checkbox';
-    if (providerKind && providerKind !== 'text' && isCheckbox && captchaKindOfHost(el.sourceOrigin) === providerKind) {
+    if (providerKind && providerKind !== 'text' && isCheckbox && (captchaKindOfHost(el.sourceOrigin) === providerKind || el.captchaKind === providerKind)) {
       const entry = ensure(providerKind);
       entry.seen = true;
       addRef(entry, el.ref);
