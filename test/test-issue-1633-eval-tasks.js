@@ -717,6 +717,23 @@ test('mutation trigger updates only its run, including listeners that connect af
   });
 });
 
+test('approve endpoints return 400 invalid approval for non-object JSON bodies', async (t) => {
+  const server = await startFixtureServer();
+  t.after(() => server.close());
+  const { url } = await createFixtureRun(`http://${server.host}:${server.port}`);
+  for (const task of ['blocked-recovery', 'mid-wait-mutation']) {
+    for (const body of ['null', '[]', '"text"', '123', 'true']) {
+      const response = await fetch(`${url}${task}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: 'invalid approval' });
+    }
+  }
+});
+
 function mockMutationSockets(t, { socketUrl = 'ws://127.0.0.1:1234/', bridgePort = 1234 } = {}) {
   const url = 'http://127.0.0.1/mid-wait-mutation';
   const forwarded = [];
