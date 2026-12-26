@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadTestManifest } from './test-manifest.js';
+import { findTestGroupConflicts, loadTestManifest } from './test-manifest.js';
 
 function ciTestGroups(root) {
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
@@ -37,26 +37,33 @@ function ciTestGroups(root) {
 }
 
 export function checkTestRegistry(root) {
-  const { unit, chromium, separate, aliases, helpers } = loadTestManifest(root);
+  const manifest = loadTestManifest(root);
+  const { unit, chromium, separate, aliases, helpers } = manifest;
   const actual = new Set(fs.readdirSync(path.join(root, 'test'), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
     .map((entry) => `test/${entry.name}`).sort());
   const primary = new Set();
   const executable = new Set();
-  const problems = [];
+  const problems = findTestGroupConflicts(manifest);
+  const sections = [
+    ['unit', unit, true, true, false],
+    ['chromium', chromium, true, true, false],
+    ...Object.entries(separate).map(([group, files]) => [group, files, false, true, false]),
+    ...Object.entries(aliases).map(([group, files]) => [group, files, false, false, false]),
+    ['helpers', helpers, true, false, true],
+  ];
 
-  for (const [group, files] of Object.entries({ unit, chromium, ...separate, ...aliases, helpers })) {
+  for (const [group, files, isPrimary, isExecutable, isHelpers] of sections) {
     const seen = new Set();
-    const isPrimary = group === 'unit' || group === 'chromium' || group === 'helpers';
     for (const file of files) {
       if (seen.has(file) || (isPrimary && primary.has(file))) {
         problems.push(`duplicate test file in ${group}: ${file}`);
       }
       if (!actual.has(file)) problems.push(`missing test file in ${group}: ${file}`);
-      if (group !== 'helpers' && helpers.includes(file)) problems.push(`helper scheduled in ${group}: ${file}`);
+      if (!isHelpers && helpers.includes(file)) problems.push(`helper scheduled in ${group}: ${file}`);
       seen.add(file);
       if (isPrimary) primary.add(file);
-      if (group !== 'helpers' && !Object.hasOwn(aliases, group)) executable.add(file);
+      if (isExecutable) executable.add(file);
     }
   }
 
