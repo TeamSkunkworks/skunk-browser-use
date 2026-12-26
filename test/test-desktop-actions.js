@@ -91,3 +91,28 @@ test('desktop controller refuses invalid launch targets, unsupported platforms a
     second.dispose();
   }
 });
+
+test('native Windows desktop controller compiles and runs read-only desktop actions', { skip: process.platform !== 'win32' }, async () => {
+  const controller = createDesktopController();
+  try {
+    let listed;
+    try {
+      listed = await controller.run({ action: 'desktop_list_windows' });
+    } catch (err) {
+      assert.match(err.message, /interactive Windows desktop|locked or unavailable/);
+      return;
+    }
+    assert.equal(typeof listed.detail, 'string');
+    assert.match(listed.detail, /Visible windows \(id and title\):|No visible windows found\./);
+    try {
+      const snapshot = await controller.run({ action: 'desktop_snapshot' });
+      assert.equal(snapshot.screenshot.mimeType, 'image/jpeg');
+      assert.ok(snapshot.screenshot.data.length > 0);
+      assert.ok(snapshot.screenMeta.imageWidth >= 1 && snapshot.screenMeta.imageHeight >= 1);
+    } catch (err) {
+      assert.match(err.message, /No active window is available|outside the supported screen bounds|locked or unavailable/);
+    }
+  } finally {
+    controller.dispose();
+  }
+});

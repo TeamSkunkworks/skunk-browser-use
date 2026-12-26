@@ -384,6 +384,8 @@ test('computer scope permits standalone desktop actions and keeps file, shell an
   assert.equal(extractAndValidateAction({ action: 'click', ref: 4 }, 'computer').ref, 4);
   assert.match(computerPrompt, /To return to browser actions, call snapshot first/);
   assert.match(computerPrompt, /Call desktop_snapshot before any desktop mouse or keyboard input/);
+  assert.match(computerPrompt, /notepad, explorer, calc, mspaint/);
+  assert.match(computerPrompt, /F1–F24/);
 });
 
 test('desktop action arguments use window IDs and integer screenshot coordinates', () => {

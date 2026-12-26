@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,7 +89,9 @@ function runNativeProcess(scriptFile, request, signal) {
     const cancel = () => {
       failure ??= new Error(ABORT_MESSAGE);
       if (INPUT_ACTIONS.has(request.action) || request.action === 'desktop_focus' || request.action === 'desktop_launch') {
-        void fs.writeFile(path.join(path.dirname(scriptFile), 'cancel'), '').catch(() => {});
+        try {
+          writeFileSync(path.join(path.dirname(scriptFile), 'cancel'), '');
+        } catch {}
       } else {
         child.kill();
       }

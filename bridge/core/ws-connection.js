@@ -318,17 +318,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           }
           msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
           const runInfo = clientRuns.get(ws)?.get(msg.runId);
-          if (runInfo?.scope === 'computer') {
-            runInfo.desktopAction = undefined;
-            if (msg.scope === 'computer' && msg.screenMeta?.source === 'desktop') {
-              const digest = desktopFrameDigest(msg.screenshot, msg.screenMeta);
-              if (!digest || digest !== runInfo.desktopFrameDigest) {
-                resetDesktop(ws, msg.runId);
-                throw new Error('Desktop screenshot must match the latest desktop capture');
-              }
-              runInfo.desktopFrameDigest = undefined;
-            } else resetDesktop(ws, msg.runId);
-          }
+          if (runInfo?.scope === 'computer') runInfo.desktopAction = undefined;
         } catch (err) {
           console.log(`[Bridge] Step ${Number.isSafeInteger(msg.step) ? msg.step : '?'} rejected: ${supportErrorType(err)}`);
           if (ws.readyState === WebSocket.OPEN) {
@@ -609,6 +599,17 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
               if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error(tForLocale(requestLocale, 'bridge.session.screenTooLarge'));
               if (msg.screenMeta?.source === 'desktop' && scope !== 'computer') throw new Error('Desktop screenshot requires the Computer Use scope');
             }
+            const desktopRun = clientRuns.get(ws)?.get(msg.runId);
+            if (desktopRun?.scope === 'computer') {
+              if (scope === 'computer' && msg.screenMeta?.source === 'desktop') {
+                const digest = desktopFrameDigest(screenshot.images[0], msg.screenMeta);
+                if (!digest || digest !== desktopRun.desktopFrameDigest) {
+                  resetDesktop(ws, msg.runId);
+                  throw new Error('Desktop screenshot must match the latest desktop capture');
+                }
+                desktopRun.desktopFrameDigest = undefined;
+              } else resetDesktop(ws, msg.runId);
+            }
             const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
             console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
             const result = await askSession(ws, {
@@ -679,7 +680,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
               });
             }
           } catch (err) {
-            resetDesktop(ws, msg.runId);
+            if (err?.attachmentsMissing !== true) resetDesktop(ws, msg.runId);
             untrackQuery(ws, abortCtrl);
             const aborted = abortCtrl.signal.aborted;
             const abortReason = abortCtrl.signal.reason;

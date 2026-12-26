@@ -101,6 +101,24 @@ test('desktop actions require the current authorized interactive computer decisi
   assert.ok(calls.includes('dispose'));
   await send({ type: 'end_run', runId: 'computer-run', outcome: 'stopped' });
   assert.equal((await query('computer-run', 'computer')).success, false);
+
+  await query('computer-retry-run', 'computer', 'desktop_snapshot');
+  assert.equal((await local('computer-retry-run', 'computer', 'desktop_snapshot')).success, true);
+  const missingAttachments = await query('computer-retry-run', 'computer', undefined, {
+    ...payload,
+    attachmentsExpected: true,
+  });
+  assert.equal(missingAttachments.success, false);
+  assert.equal(missingAttachments.attachmentsMissing, true);
+  const retried = await query('computer-retry-run', 'computer', 'desktop_click', {
+    ...payload,
+    attachmentsExpected: true,
+    attachments: [{ mimeType: 'image/jpeg', data: 'QUJD' }],
+  });
+  assert.equal(retried.success, true);
+  assert.equal(retried.action.action, 'desktop_click');
+  assert.equal((await local('computer-retry-run', 'computer', 'desktop_click')).success, true);
+  await send({ type: 'end_run', runId: 'computer-retry-run', outcome: 'stopped' });
 });
 
 test('desktop screenshots describe active window pixels separately from the browser viewport', () => {
