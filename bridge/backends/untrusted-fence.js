@@ -171,9 +171,10 @@ function* markerPhrases(skeleton, source, origin) {
 
 export function hasUntrustedFenceMarker(text) {
   const source = String(text ?? '');
-  if (latinSkeletonStrings(source).some((skeleton) => !markerPhrases(skeleton).next().done)) return true;
-  if (!INVISIBLE_GAP.test(source)) return false;
-  return latinSkeletons(source).some(({ skeleton, origin }) => !markerPhrases(skeleton, source, origin).next().done);
+  if (INVISIBLE_GAP.test(source)) {
+    return latinSkeletons(source).some(({ skeleton, origin }) => !markerPhrases(skeleton, source, origin).next().done);
+  }
+  return latinSkeletonStrings(source).some((skeleton) => !markerPhrases(skeleton).next().done);
 }
 
 export function neutralizedByteLength(text) {
