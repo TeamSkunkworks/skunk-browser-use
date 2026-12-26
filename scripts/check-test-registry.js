@@ -46,21 +46,33 @@ export function checkTestRegistry(root) {
   const executable = new Set();
   const problems = findTestGroupConflicts(manifest);
   const sections = [
-    ['unit', unit, true, true, false],
-    ['chromium', chromium, true, true, false],
-    ...Object.entries(separate).map(([group, files]) => [group, files, false, true, false]),
-    ...Object.entries(aliases).map(([group, files]) => [group, files, false, false, false]),
-    ['helpers', helpers, true, false, true],
+    { label: 'unit', files: unit, isPrimary: true, isExecutable: true, isHelpers: false },
+    { label: 'chromium', files: chromium, isPrimary: true, isExecutable: true, isHelpers: false },
+    ...Object.entries(separate).map(([group, files]) => ({
+      label: `separate.${group}`,
+      files,
+      isPrimary: false,
+      isExecutable: true,
+      isHelpers: false,
+    })),
+    ...Object.entries(aliases).map(([group, files]) => ({
+      label: `aliases.${group}`,
+      files,
+      isPrimary: false,
+      isExecutable: false,
+      isHelpers: false,
+    })),
+    { label: 'helpers', files: helpers, isPrimary: true, isExecutable: false, isHelpers: true },
   ];
 
-  for (const [group, files, isPrimary, isExecutable, isHelpers] of sections) {
+  for (const { label, files, isPrimary, isExecutable, isHelpers } of sections) {
     const seen = new Set();
     for (const file of files) {
       if (seen.has(file) || (isPrimary && primary.has(file))) {
-        problems.push(`duplicate test file in ${group}: ${file}`);
+        problems.push(`duplicate test file in ${label}: ${file}`);
       }
-      if (!actual.has(file)) problems.push(`missing test file in ${group}: ${file}`);
-      if (!isHelpers && helpers.includes(file)) problems.push(`helper scheduled in ${group}: ${file}`);
+      if (!actual.has(file)) problems.push(`missing test file in ${label}: ${file}`);
+      if (!isHelpers && helpers.includes(file)) problems.push(`helper scheduled in ${label}: ${file}`);
       seen.add(file);
       if (isPrimary) primary.add(file);
       if (isExecutable) executable.add(file);

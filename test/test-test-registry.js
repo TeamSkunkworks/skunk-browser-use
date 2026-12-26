@@ -122,8 +122,8 @@ test('registry rejects stale entries, duplicate suites, and scheduled helpers', 
   }, [dup, helper]);
   assert.deepEqual(checkTestRegistry(cwd), [
     `duplicate test file in chromium: ${dup}`,
-    'missing test file in special: test/test-missing.js',
-    `helper scheduled in special: ${helper}`,
+    'missing test file in separate.special: test/test-missing.js',
+    `helper scheduled in separate.special: ${helper}`,
   ]);
 });
 
@@ -142,8 +142,8 @@ test('registry reports group name conflicts without skipping entries in any sect
     'duplicate test group in aliases: special',
     'duplicate test group in aliases: helpers',
     'missing test file in unit: test/test-missing-unit.js',
-    'missing test file in unit: test/test-missing-separate-unit.js',
-    'missing test file in chromium: test/test-missing-alias-chromium.js',
+    'missing test file in separate.unit: test/test-missing-separate-unit.js',
+    'missing test file in aliases.chromium: test/test-missing-alias-chromium.js',
     `unregistered test file: ${alias}`,
   ]);
 });
