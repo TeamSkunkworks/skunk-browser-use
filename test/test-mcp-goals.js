@@ -6,6 +6,7 @@ import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { actionSchemaFor, buildObservation, buildSessionPreamble, extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
+import { buildMcpActivationGuard } from '../extension/agent/page-scripts/mcp-activation.js';
 
 function harness(t, { getStorage = async () => ({}) } = {}) {
   const previous = globalThis.chrome;
@@ -1247,4 +1248,101 @@ test('MCP non-click_at point actions with ref use the ref guard instead of coord
   );
   assert.equal(pointReads, 0);
   assert.equal(refReads, 2);
+});
+
+test('MCP activation submit guard blocks external forms when input name="method" clobbers form.method', () => {
+  const listeners = new Map();
+  const windowTarget = {
+    navigation: {
+      addEventListener() {},
+    },
+    addEventListener(type, handler, options) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push({ handler, capture: Boolean(options?.capture) });
+    },
+  };
+  class FakeElement {
+    constructor(attrs = {}) {
+      this._attrs = attrs;
+    }
+    getAttribute(name) {
+      return Object.hasOwn(this._attrs, name) ? this._attrs[name] : null;
+    }
+  }
+  class FakeHTMLFormElement extends FakeElement {
+    constructor(attrs = {}, clobbered = {}) {
+      super(attrs);
+      Object.assign(this, clobbered);
+    }
+  }
+  const location = { origin: 'https://example.com', href: 'https://example.com/page' };
+  const context = {
+    window: windowTarget,
+    self: { origin: 'https://example.com' },
+    location,
+    document: { baseURI: 'https://example.com/page', querySelector: () => null },
+    URL,
+    AbortController,
+    WeakSet,
+    Element: FakeElement,
+    HTMLFormElement: FakeHTMLFormElement,
+    globalThis: null,
+  };
+  context.globalThis = context;
+
+  assert.equal(runInNewContext(buildMcpActivationGuard(['example.com']), context), true);
+
+  const dispatchSubmit = (form, submitter = null) => {
+    const event = {
+      type: 'submit',
+      target: form,
+      submitter,
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+    };
+    const entries = listeners.get('submit') || [];
+    for (const entry of entries.filter((item) => item.capture)) {
+      entry.handler(event);
+      if (event.stopped) return event;
+    }
+    for (const entry of entries.filter((item) => !item.capture)) {
+      entry.handler(event);
+      if (event.stopped) return event;
+    }
+    return event;
+  };
+
+  const clobberedExternal = new FakeHTMLFormElement(
+    { action: 'https://evil.com/steal' },
+    { method: { tagName: 'INPUT', name: 'method', value: 'get' } },
+  );
+  const blocked = dispatchSubmit(clobberedExternal);
+  assert.equal(blocked.defaultPrevented, true);
+  assert.equal(blocked.stopped, true);
+
+  const clobberedDialogValue = new FakeHTMLFormElement(
+    { action: 'https://evil.com/steal' },
+    { method: { tagName: 'INPUT', name: 'method', value: 'dialog' } },
+  );
+  const blockedDialogClobber = dispatchSubmit(clobberedDialogValue);
+  assert.equal(blockedDialogClobber.defaultPrevented, true);
+  assert.equal(blockedDialogClobber.stopped, true);
+
+  const realDialogForm = new FakeHTMLFormElement(
+    { method: 'dialog', action: 'https://evil.com/steal' },
+    { method: { tagName: 'INPUT', name: 'method', value: 'post' } },
+  );
+  const allowedDialog = dispatchSubmit(realDialogForm);
+  assert.equal(allowedDialog.defaultPrevented, false);
+  assert.equal(allowedDialog.stopped, false);
+
+  const clobberedGetAttribute = new FakeHTMLFormElement(
+    { action: 'https://evil.com/steal' },
+    { getAttribute: { tagName: 'INPUT', name: 'getAttribute' } },
+  );
+  const blockedGetAttributeClobber = dispatchSubmit(clobberedGetAttribute);
+  assert.equal(blockedGetAttributeClobber.defaultPrevented, true);
+  assert.equal(blockedGetAttributeClobber.stopped, true);
 });

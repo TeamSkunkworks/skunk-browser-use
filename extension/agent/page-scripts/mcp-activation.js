@@ -35,6 +35,7 @@ function installActivationGuard(hosts) {
     event.stopImmediatePropagation();
   };
   const baseTarget = () => document.querySelector('base[target]')?.getAttribute('target');
+  const getAttribute = Element.prototype.getAttribute;
   const cancelMouse = (event) => {
     if (!state.cancelMouseActivation) return false;
     event.preventDefault();
@@ -54,10 +55,10 @@ function installActivationGuard(hosts) {
     const form = event.target;
     const submitter = event.submitter;
     if (!(form instanceof HTMLFormElement) || !allowedSource()) return block(event);
-    const method = submitter?.getAttribute('formmethod') ?? form.method;
+    const method = submitter?.getAttribute('formmethod') ?? getAttribute.call(form, 'method') ?? '';
     if (method.toLowerCase() === 'dialog') return;
-    const target = submitter?.getAttribute('formtarget') ?? form.getAttribute('target') ?? baseTarget();
-    const action = submitter?.getAttribute('formaction') ?? form.getAttribute('action');
+    const target = submitter?.getAttribute('formtarget') ?? getAttribute.call(form, 'target') ?? baseTarget();
+    const action = submitter?.getAttribute('formaction') ?? getAttribute.call(form, 'action');
     if (!allowed(action || location.href) || !allowedTarget(target)) block(event);
   };
   const keydown = (event) => {
