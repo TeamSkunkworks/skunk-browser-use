@@ -85,6 +85,7 @@ body:
         - grok
         - opencode
         - meta
+        - omp
         - 해당 없음
     validations:
       required: false

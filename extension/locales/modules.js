@@ -381,6 +381,10 @@ export const messages = {
     'bridge.status.meta.launchFailed': 'Meta Muse Code CLI를 실행할 수 없습니다.',
     'bridge.status.meta.notLoggedIn': 'muse login을 실행하거나 META_API_KEY를 설정하세요.',
     'bridge.status.meta.incompatible': 'Muse Code 1.5.5 이상인 1.x 버전을 설치하세요.',
+    'bridge.status.omp.notInstalled': 'OMP CLI를 설치하거나 OMP_PATH를 설정하세요.',
+    'bridge.status.omp.notLoggedIn': 'omp login을 실행하거나 공급자 API 키를 설정하세요.',
+    'bridge.status.omp.launchFailed': 'OMP CLI를 실행할 수 없습니다.',
+    'bridge.status.omp.incompatible': '설치된 OMP CLI 버전을 확인할 수 없습니다.',
 
     'mcp.error.allowedHosts.notArray': 'allowedHosts는 호스트 이름 배열이어야 합니다.',
     'mcp.error.allowedHosts.exactOnly': 'allowedHosts에는 정확한 호스트 이름만 사용할 수 있습니다.',
@@ -894,6 +898,10 @@ export const messages = {
     'bridge.status.meta.launchFailed': 'Meta Muse Code CLI could not be launched.',
     'bridge.status.meta.notLoggedIn': 'Run muse login or set META_API_KEY.',
     'bridge.status.meta.incompatible': 'Install Muse Code 1.5.5 or a newer 1.x release.',
+    'bridge.status.omp.notInstalled': 'Install OMP CLI or set OMP_PATH.',
+    'bridge.status.omp.notLoggedIn': 'Run omp login or configure a provider API key.',
+    'bridge.status.omp.launchFailed': 'OMP CLI could not be launched.',
+    'bridge.status.omp.incompatible': 'The installed OMP CLI version could not be verified.',
 
     'mcp.error.allowedHosts.notArray': 'allowedHosts must be an array of hostnames.',
     'mcp.error.allowedHosts.exactOnly': 'allowedHosts only accepts exact hostnames.',

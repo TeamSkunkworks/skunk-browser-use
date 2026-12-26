@@ -832,6 +832,29 @@ run('에이전트 백엔드: OpenCode 버전과 Muse Code 로그인 문제를 �
   });
 });
 
+run('에이전트 백엔드: OMP 미로그인 상태를 안내하고 전송을 막는다', () => {
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type, backend = 'omp' } = JSON.parse(String(raw));
+    if (type !== 'check_status') return;
+    ws.send(JSON.stringify({
+      type: 'status_result',
+      id,
+      backend,
+      installed: true,
+      loggedIn: false,
+      reason: 'notLoggedIn',
+      errorKey: 'bridge.status.omp.notLoggedIn',
+    }));
+  });
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', agentBackend: 'omp' } }, async (page) => {
+    await waitForText(page, '#connectionBannerTitle', 'not signed in');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+    await page.click('#btnOpenSettings');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', 'Run omp login or configure a provider API key.');
+  });
+});
+
 run('에이전트 백엔드: 상태 확인 중에도 준비한 이미지를 남겨 새 백엔드로 보낸다', () => {
   const pendingStatus = Promise.withResolvers();
   const messages = [];

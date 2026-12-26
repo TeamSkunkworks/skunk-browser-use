@@ -5,6 +5,7 @@ const CLI_NAMES = Object.freeze({
   grok: 'Grok',
   opencode: 'OpenCode',
   meta: 'Meta (Muse Code)',
+  omp: 'OMP',
 });
 export const AGENT_BACKENDS = Object.freeze(Object.keys(CLI_NAMES));
 
