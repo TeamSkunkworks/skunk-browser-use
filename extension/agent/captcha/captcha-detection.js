@@ -74,69 +74,193 @@ function isVisibleElement(el) {
   return true;
 }
 
+function isSubmitTriggerElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  const tag = String(el.tagName || el.tag || '').toLowerCase();
+  const type = String(el.type || (typeof el.getAttribute === 'function' ? el.getAttribute('type') : '') || '').toLowerCase();
+  const role = String(typeof el.getAttribute === 'function' ? (el.getAttribute('role') || '') : (el.role || '')).toLowerCase();
+  return tag === 'button'
+    || role === 'button'
+    || (tag === 'input' && (type === 'submit' || type === 'button'));
+}
+
+function isCheckboxCheckedElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  if (el.checked === true) return true;
+  return typeof el.getAttribute === 'function' && el.getAttribute('aria-checked') === 'true';
+}
+
 export function detectCaptchaWidgets() {
-  const widgets = new Map();
-  const ensure = (kind) => {
-    if (!kind) return null;
-    if (!widgets.has(kind)) {
-      widgets.set(kind, { kind, hasToken: null, checkboxChecked: null, verifying: false, challengeVisible: false, seen: false });
-    }
-    return widgets.get(kind);
-  };
   const docKind = captchaKindFromUrlText(location.href);
-  for (const el of document.querySelectorAll('[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]')) {
-    const kind = captchaKindFromTokenNameText(el.getAttribute('name') || '');
-    const entry = ensure(kind);
-    if (!entry) continue;
-    entry.seen = true;
-    entry.hasToken = Boolean(String(el.value || '').trim()) && entry.hasToken !== false;
-  }
-  for (const el of document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile')) {
-    const classes = String(el.className || '');
-    const kind = classes.includes('cf-turnstile') ? 'turnstile' : classes.includes('h-captcha') ? 'hcaptcha' : classes.includes('g-recaptcha') ? 'recaptcha' : '';
-    const entry = ensure(kind);
-    if (entry) entry.seen = true;
-  }
-  for (const el of document.querySelectorAll('[data-sitekey]')) {
-    let kind = '';
-    const holder = typeof el.closest === 'function' ? el.closest('.g-recaptcha, .h-captcha, .cf-turnstile') : null;
-    if (holder) {
-      const classes = String(holder.className || '');
-      kind = classes.includes('cf-turnstile') ? 'turnstile' : classes.includes('h-captcha') ? 'hcaptcha' : 'recaptcha';
-    }
-    if (!kind) {
-      for (const script of document.querySelectorAll('script[src]')) {
-        kind = captchaKindFromUrlText(script.src || script.getAttribute('src') || '');
-        if (kind) break;
-      }
-    }
-    const entry = ensure(kind);
-    if (entry) entry.seen = true;
-  }
-  for (const el of document.querySelectorAll('iframe[src], frame[src]')) {
-    const entry = ensure(captchaKindFromUrlText(el.src || el.getAttribute('src') || ''));
-    if (entry) entry.seen = true;
-  }
-  for (const el of document.querySelectorAll('[role="checkbox"]')) {
-    const label = String(el.getAttribute('aria-label') || el.textContent || '').slice(0, 160);
-    if (!docKind && !HUMAN_LABEL_PATTERN.test(label)) continue;
-    const entry = ensure(docKind || 'recaptcha');
-    if (!entry) continue;
-    entry.seen = true;
-    const checked = el.getAttribute('aria-checked') === 'true';
-    entry.checkboxChecked = checked && entry.checkboxChecked !== false;
-  }
   if (docKind) {
-    const entry = ensure(docKind);
-    entry.verifying = [...document.querySelectorAll('.recaptcha-checkbox-spinner, [class*="recaptcha-checkbox-spinner"], .hcaptcha-spinner, .loading-spinner')].some(isVisibleElement);
+    const entry = {
+      kind: docKind,
+      hasToken: null,
+      checkboxChecked: null,
+      verifying: false,
+      challengeVisible: false,
+      seen: false,
+      source: 'frame',
+    };
+    for (const el of document.querySelectorAll('[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]')) {
+      if (captchaKindFromTokenNameText(el.getAttribute('name') || '') !== docKind) continue;
+      entry.seen = true;
+      entry.hasToken = Boolean(String(el.value || '').trim()) || entry.hasToken === true;
+    }
+    const checkboxSelector = docKind === 'turnstile' ? '[role="checkbox"], input[type="checkbox"]' : '[role="checkbox"]';
+    const checkboxes = [...document.querySelectorAll(checkboxSelector)];
+    let hasVisibleCheckbox = false;
+    for (const el of checkboxes) {
+      const checked = isCheckboxCheckedElement(el);
+      const visible = isVisibleElement(el);
+      if (!checked && !visible) continue;
+      if (visible) hasVisibleCheckbox = true;
+      entry.seen = true;
+      entry.checkboxChecked = entry.checkboxChecked === true || checked ? true : false;
+    }
+    entry.verifying = [...document.querySelectorAll('.recaptcha-checkbox-spinner, [class*="recaptcha-checkbox-spinner"], .hcaptcha-spinner, .loading-spinner, #verifying, .verifying-spinner')].some(isVisibleElement);
     if (docKind === 'recaptcha') {
       entry.challengeVisible = [...document.querySelectorAll('.rc-imageselect-tile, .rc-imageselect-payload, #rc-imagetile, [class*="rc-imageselect"]')].some(isVisibleElement);
     } else if (docKind === 'hcaptcha') {
       entry.challengeVisible = [...document.querySelectorAll('#challenge-container, [data-hcaptcha-challenge], .challenge-container')].some(isVisibleElement);
+    } else if (docKind === 'turnstile') {
+      const explicitChallenge = [...document.querySelectorAll('[data-turnstile-challenge], [class*="turnstile-challenge"], [class*="interactive-challenge"], [id*="challenge-dialog"], [class*="challenge-dialog"], .cf-challenge, .ctp-challenge, #turnstile-challenge')].some(isVisibleElement);
+      const stageVisible = [...document.querySelectorAll('#challenge-stage, .challenge-stage')].some(isVisibleElement);
+      const successVisible = [...document.querySelectorAll('#success, .success-icon, [data-testid="success"]')].some(isVisibleElement);
+      entry.challengeVisible = explicitChallenge || (stageVisible && !hasVisibleCheckbox && !entry.verifying && !successVisible && entry.checkboxChecked !== true);
     }
-    if (entry.challengeVisible) entry.seen = true;
+    if (entry.challengeVisible || entry.verifying) entry.seen = true;
+    return [entry];
   }
-  return [...widgets.values()].map(({ seen, ...entry }) => ({ ...entry, seen: Boolean(seen) }));
+
+  const widgets = [];
+  const matchedContainers = new Set();
+  const findKindForContainer = (el) => {
+    const classes = String(el.className || '');
+    if (classes.includes('cf-turnstile')) return 'turnstile';
+    if (classes.includes('h-captcha')) return 'hcaptcha';
+    if (classes.includes('g-recaptcha')) return 'recaptcha';
+    const holder = typeof el.closest === 'function' ? el.closest('.g-recaptcha, .h-captcha, .cf-turnstile') : null;
+    if (holder && holder !== el) return findKindForContainer(holder);
+    for (const script of document.querySelectorAll('script[src]')) {
+      const scriptKind = captchaKindFromUrlText(script.src || script.getAttribute('src') || '');
+      if (scriptKind) return scriptKind;
+    }
+    return '';
+  };
+
+  for (const el of document.querySelectorAll('[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]')) {
+    const kind = captchaKindFromTokenNameText(el.getAttribute('name') || '');
+    if (!kind) continue;
+    const container = typeof el.closest === 'function' ? el.closest('.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]') : null;
+    if (container) matchedContainers.add(container);
+    widgets.push({
+      kind,
+      hasToken: Boolean(String(el.value || '').trim()),
+      checkboxChecked: null,
+      verifying: false,
+      challengeVisible: false,
+      seen: true,
+      submitTrigger: container ? isSubmitTriggerElement(container) : false,
+      source: 'host',
+      _tokenEl: el,
+      _container: container,
+    });
+  }
+
+  const containers = [
+    ...document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile'),
+    ...document.querySelectorAll('[data-sitekey]'),
+  ];
+  const seenContainers = new Set();
+  for (const el of containers) {
+    if (!el || seenContainers.has(el)) continue;
+    seenContainers.add(el);
+    if (matchedContainers.has(el)) continue;
+    const kind = findKindForContainer(el);
+    if (!kind) continue;
+    const submitTrigger = isSubmitTriggerElement(el);
+    const containing = widgets.find((w) => w.kind === kind && !w._container && w._tokenEl && typeof el.contains === 'function' && el.contains(w._tokenEl));
+    if (containing) {
+      containing._container = el;
+      if (submitTrigger) containing.submitTrigger = true;
+      matchedContainers.add(el);
+      continue;
+    }
+    const unmatchedToken = widgets.find((w) => w.kind === kind && !w._container && w._tokenEl && typeof el.contains !== 'function');
+    if (unmatchedToken) {
+      unmatchedToken._container = el;
+      if (submitTrigger) unmatchedToken.submitTrigger = true;
+      matchedContainers.add(el);
+      continue;
+    }
+    matchedContainers.add(el);
+    widgets.push({
+      kind,
+      hasToken: null,
+      checkboxChecked: null,
+      verifying: false,
+      challengeVisible: false,
+      seen: true,
+      submitTrigger,
+      source: 'host',
+      _tokenEl: null,
+      _container: el,
+    });
+  }
+
+  for (const el of document.querySelectorAll('iframe[src], frame[src]')) {
+    const kind = captchaKindFromUrlText(el.src || el.getAttribute('src') || '');
+    if (!kind) continue;
+    if (widgets.some((w) => w.kind === kind)) continue;
+    widgets.push({
+      kind,
+      hasToken: null,
+      checkboxChecked: null,
+      verifying: false,
+      challengeVisible: false,
+      seen: true,
+      submitTrigger: false,
+      source: 'host',
+      _tokenEl: null,
+      _container: null,
+    });
+  }
+
+  for (const el of document.querySelectorAll('[role="checkbox"]')) {
+    const label = String(el.getAttribute('aria-label') || el.textContent || '').slice(0, 160);
+    if (!HUMAN_LABEL_PATTERN.test(label)) continue;
+    const checked = isCheckboxCheckedElement(el);
+    const target = widgets.find((w) => w.kind === 'recaptcha' && w.checkboxChecked === null);
+    if (target) {
+      target.seen = true;
+      target.checkboxChecked = checked;
+    } else {
+      widgets.push({
+        kind: 'recaptcha',
+        hasToken: null,
+        checkboxChecked: checked,
+        verifying: false,
+        challengeVisible: false,
+        seen: true,
+        submitTrigger: false,
+        source: 'host',
+        _tokenEl: null,
+        _container: null,
+      });
+    }
+  }
+
+  return widgets.map((entry) => ({
+    kind: entry.kind,
+    hasToken: entry.hasToken,
+    checkboxChecked: entry.checkboxChecked,
+    verifying: entry.verifying,
+    challengeVisible: entry.challengeVisible,
+    source: entry.source,
+    ...(entry.submitTrigger ? { submitTrigger: true } : {}),
+    seen: Boolean(entry.seen),
+  }));
 }
 
 export function captchaDetectionHelpersSource() {
@@ -148,6 +272,8 @@ export function captchaDetectionHelpersSource() {
       captchaKindFromUrlText,
       captchaKindFromTokenNameText,
       isVisibleElement,
+      isSubmitTriggerElement,
+      isCheckboxCheckedElement,
       detectCaptchaWidgets,
     ].map((fn) => fn.toString()),
   ].join('\n');
@@ -177,38 +303,178 @@ function captchaStateOf(entry) {
   return 'unknown';
 }
 
-export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] } = {}) {
-  const byKind = new Map();
-  const ensure = (kind) => {
-    if (!kind) return null;
-    if (!byKind.has(kind)) {
-      byKind.set(kind, {
-        kind,
-        hasToken: null,
-        checkboxChecked: null,
-        verifying: false,
-        challengeVisible: false,
-        seen: false,
-        refs: [],
-      });
+function createCaptchaEntry(kind) {
+  return {
+    kind,
+    hasToken: null,
+    checkboxChecked: null,
+    verifying: false,
+    challengeVisible: false,
+    seen: false,
+    submitTrigger: false,
+    frameId: '',
+    refs: [],
+  };
+}
+
+function addEntryRef(entry, ref) {
+  const value = Number(ref);
+  if (entry && Number.isInteger(value) && value > 0 && !entry.refs.includes(value)) entry.refs.push(value);
+}
+
+function mergeCaptchaFields(target, source) {
+  if (source.hasToken === true) target.hasToken = true;
+  else if (source.hasToken === false && target.hasToken !== true) target.hasToken = false;
+  if (source.hasToken != null || source.seen === true) target.seen = true;
+  if (source.checkboxChecked === true) target.checkboxChecked = true;
+  else if (source.checkboxChecked === false && target.checkboxChecked !== true) target.checkboxChecked = false;
+  if (source.verifying === true) target.verifying = true;
+  if (source.challengeVisible === true) target.challengeVisible = true;
+  if (source.submitTrigger === true) target.submitTrigger = true;
+  if (source.frameId && !target.frameId) target.frameId = source.frameId;
+  for (const ref of source.refs || []) addEntryRef(target, ref);
+  return target;
+}
+
+function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
+  const frameBuckets = new Map();
+  const ensureFrame = (frameId) => {
+    if (!frameBuckets.has(frameId)) {
+      const entry = createCaptchaEntry(kind);
+      entry.frameId = frameId;
+      frameBuckets.set(frameId, entry);
     }
-    return byKind.get(kind);
+    return frameBuckets.get(frameId);
   };
-  const addRef = (entry, ref) => {
-    const value = Number(ref);
-    if (entry && Number.isInteger(value) && value > 0 && !entry.refs.includes(value)) entry.refs.push(value);
+
+  const looseCheckboxes = [];
+  for (const cb of checkboxes) {
+    if (cb.frameId) {
+      const entry = ensureFrame(cb.frameId);
+      entry.seen = true;
+      addEntryRef(entry, cb.ref);
+      if (cb.checked) entry.checkboxChecked = true;
+      else if (entry.checkboxChecked !== true) entry.checkboxChecked = false;
+    } else {
+      const entry = createCaptchaEntry(kind);
+      entry.seen = true;
+      entry.checkboxChecked = cb.checked;
+      addEntryRef(entry, cb.ref);
+      looseCheckboxes.push(entry);
+    }
+  }
+
+  const tokenEntries = [];
+  const frameEntries = [];
+  const challengeSignals = [];
+  const genericEntries = [];
+
+  const classifyWidget = (entry) => {
+    const hasTokenInfo = entry.hasToken !== null;
+    const hasCheckboxInfo = entry.checkboxChecked !== null || entry.verifying || entry.refs.length > 0;
+    if (entry.challengeVisible && !hasCheckboxInfo && !hasTokenInfo) {
+      challengeSignals.push(entry);
+      return;
+    }
+    if (hasCheckboxInfo) {
+      frameEntries.push(entry);
+      return;
+    }
+    if (hasTokenInfo) {
+      tokenEntries.push(entry);
+      return;
+    }
+    if (entry.seen) genericEntries.push(entry);
   };
+
+  for (const widget of widgets) {
+    const entry = createCaptchaEntry(kind);
+    mergeCaptchaFields(entry, widget);
+    if (widget.frameId) {
+      mergeCaptchaFields(ensureFrame(widget.frameId), entry);
+    } else {
+      classifyWidget(entry);
+    }
+  }
+
+  for (const entry of frameBuckets.values()) {
+    classifyWidget(entry);
+  }
+
+  for (const cb of looseCheckboxes) {
+    const compatible = frameEntries.find((entry) => !entry.frameId
+      && entry.refs.length === 0
+      && (entry.checkboxChecked === null || entry.checkboxChecked === cb.checkboxChecked));
+    if (compatible) mergeCaptchaFields(compatible, cb);
+    else frameEntries.push(cb);
+  }
+
+  const pairedFrames = new Set();
+  const pairedTokens = new Set();
+  const entries = [];
+
+  const pairMatching = (predicate) => {
+    for (let ti = 0; ti < tokenEntries.length; ti += 1) {
+      if (pairedTokens.has(ti)) continue;
+      const token = tokenEntries[ti];
+      const fi = frameEntries.findIndex((frame, index) => !pairedFrames.has(index) && predicate(token, frame));
+      if (fi < 0) continue;
+      pairedTokens.add(ti);
+      pairedFrames.add(fi);
+      entries.push(mergeCaptchaFields(mergeCaptchaFields(createCaptchaEntry(kind), token), frameEntries[fi]));
+    }
+  };
+
+  pairMatching((token, frame) => token.hasToken === true && frame.checkboxChecked === true);
+  pairMatching((token, frame) => token.hasToken === false && (frame.checkboxChecked === false || frame.verifying));
+  pairMatching((token, frame) => !(token.hasToken === true && frame.checkboxChecked === false)
+    && !(token.hasToken === false && frame.checkboxChecked === true));
+  if (tokenEntries.length === 1 && frameEntries.length === 1 && pairedTokens.size === 0 && pairedFrames.size === 0) {
+    pairMatching(() => true);
+  }
+
+  for (let ti = 0; ti < tokenEntries.length; ti += 1) {
+    if (!pairedTokens.has(ti)) entries.push(tokenEntries[ti]);
+  }
+  for (let fi = 0; fi < frameEntries.length; fi += 1) {
+    if (!pairedFrames.has(fi)) entries.push(frameEntries[fi]);
+  }
+
+  if (entries.length < genericEntries.length) {
+    for (const entry of genericEntries.slice(entries.length)) entries.push(entry);
+  }
+
+  for (const signal of challengeSignals) {
+    const target = entries.find((entry) => !entry.challengeVisible && captchaStateOf(entry) !== 'solved');
+    if (target) target.challengeVisible = true;
+    else entries.push(signal);
+  }
+
+  if (!entries.length && hasFrameUrl) {
+    entries.push(createCaptchaEntry(kind));
+  }
+  return entries;
+}
+
+export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] } = {}) {
+  const widgetsByKind = new Map();
+  const checkboxesByKind = new Map();
+  const frameKinds = new Set();
+  const textEntry = createCaptchaEntry('text');
+
+  const pushTo = (map, kind, item) => {
+    if (!kind) return;
+    if (!map.has(kind)) map.set(kind, []);
+    map.get(kind).push(item);
+  };
+
   for (const widget of Array.isArray(widgets) ? widgets : []) {
-    const entry = ensure(widget?.kind);
-    if (!entry) continue;
-    if (widget.hasToken != null) entry.hasToken = widget.hasToken === true && entry.hasToken !== false;
-    if (widget.hasToken != null || widget.seen === true) entry.seen = true;
-    if (widget.checkboxChecked != null) entry.checkboxChecked = widget.checkboxChecked === true && entry.checkboxChecked !== false;
-    if (widget.verifying === true) entry.verifying = true;
-    if (widget.challengeVisible === true) entry.challengeVisible = true;
+    if (!widget?.kind) continue;
+    pushTo(widgetsByKind, widget.kind, widget);
   }
   for (const url of Array.isArray(frameUrls) ? frameUrls : []) {
-    ensure(captchaKindOfUrl(url));
+    const kind = captchaKindOfUrl(url);
+    if (kind) frameKinds.add(kind);
   }
   for (const el of Array.isArray(elements) ? elements : []) {
     if (!el || typeof el !== 'object') continue;
@@ -216,32 +482,51 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
     const providerKind = captchaKindOfHost(el.sourceOrigin) || el.captchaKind || '';
     const isCheckbox = el.role === 'checkbox' || el.type === 'checkbox';
     if (providerKind && providerKind !== 'text' && isCheckbox) {
-      const entry = ensure(providerKind);
-      entry.seen = true;
       el.captchaKind = providerKind;
       const checked = el.checked === true || String(el.state || '').split(',').includes('checked');
-      if (!checked) addRef(entry, el.ref);
-      entry.checkboxChecked = checked && entry.checkboxChecked !== false;
+      pushTo(checkboxesByKind, providerKind, {
+        ref: el.ref,
+        frameId: typeof el.frameId === 'string' ? el.frameId : '',
+        checked,
+      });
       continue;
     }
     const tag = String(el.tag || '').toLowerCase();
     const type = String(el.type || '').toLowerCase();
     if (tag === 'input' && !['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(type) && TEXT_CAPTCHA_PATTERN.test(label)) {
-      const entry = ensure('text');
-      entry.seen = true;
-      addRef(entry, el.ref);
+      textEntry.seen = true;
+      addEntryRef(textEntry, el.ref);
       el.captchaKind = 'text';
     }
   }
-  return [...byKind.values()]
-    .map((entry) => ({
-      kind: entry.kind,
-      state: captchaStateOf(entry),
-      hasToken: Boolean(entry.hasToken),
-      ref: entry.refs[0] ?? null,
-      refs: [...entry.refs].sort((a, b) => a - b),
-    }))
-    .sort((a, b) => STATE_PRIORITY.indexOf(a.state) - STATE_PRIORITY.indexOf(b.state) || String(a.kind).localeCompare(String(b.kind)));
+
+  const allKinds = new Set([...widgetsByKind.keys(), ...checkboxesByKind.keys(), ...frameKinds]);
+  const summarized = [];
+  for (const kind of allKinds) {
+    if (kind === 'text') continue;
+    summarized.push(...summarizeProviderKind(kind, {
+      widgets: widgetsByKind.get(kind) || [],
+      checkboxes: checkboxesByKind.get(kind) || [],
+      hasFrameUrl: frameKinds.has(kind),
+    }));
+  }
+  if (textEntry.seen) summarized.push(textEntry);
+
+  return summarized
+    .map((entry) => {
+      const refs = [...entry.refs].sort((a, b) => a - b);
+      return {
+        kind: entry.kind,
+        state: captchaStateOf(entry),
+        hasToken: Boolean(entry.hasToken),
+        ref: refs[0] ?? null,
+        refs,
+        ...(entry.submitTrigger ? { submitTrigger: true } : {}),
+      };
+    })
+    .sort((a, b) => STATE_PRIORITY.indexOf(a.state) - STATE_PRIORITY.indexOf(b.state)
+      || String(a.kind).localeCompare(String(b.kind))
+      || (a.ref ?? Infinity) - (b.ref ?? Infinity));
 }
 
 export function manualCaptchaOf(captchas) {
@@ -256,39 +541,55 @@ export function needsManualCaptcha(captchas) {
 export function captchaSignature(captchas) {
   if (!Array.isArray(captchas) || !captchas.length) return '';
   return captchas
-    .map((entry) => [entry.kind || '', entry.state || '', (entry.refs || []).join(','), entry.hasToken ? 1 : 0].join(':'))
+    .map((entry) => [
+      entry.kind || '',
+      entry.state || '',
+      (entry.refs || []).join(','),
+      entry.hasToken ? 1 : 0,
+      ...(entry.submitTrigger ? [1] : []),
+    ].join(':'))
     .join(';');
 }
 
 export function formatCaptchaLines(captchas, { interactive = true } = {}) {
   if (!Array.isArray(captchas) || !captchas.length) return [];
+  const kindTotals = new Map();
+  for (const entry of captchas) {
+    if (entry?.kind) kindTotals.set(entry.kind, (kindTotals.get(entry.kind) || 0) + 1);
+  }
+  const kindSeen = new Map();
   const lines = [];
   for (const entry of captchas) {
     if (!entry || typeof entry !== 'object' || !entry.kind) continue;
+    const index = (kindSeen.get(entry.kind) || 0) + 1;
+    kindSeen.set(entry.kind, index);
+    const label = (kindTotals.get(entry.kind) || 0) > 1 ? `${entry.kind} captcha #${index}` : `${entry.kind} captcha`;
     const refNote = entry.ref != null ? ` ref ${entry.ref}` : '';
     switch (entry.state) {
       case 'solved':
-        lines.push(`${entry.kind} captcha solved${entry.hasToken ? ' (token ready)' : ''}.`);
+        lines.push(`${label} solved${entry.hasToken ? ' (token ready)' : ''}.`);
         break;
       case 'checkbox':
         lines.push(entry.ref != null
-          ? `${entry.kind} captcha checkbox is not verified yet (ref ${entry.ref}). Click ref ${entry.ref} once, then wait for the next observation before submitting.`
-          : `${entry.kind} captcha checkbox is present but no clickable ref was read. Click the visible checkbox with click_at from a screenshot when one is attached, then wait for the next observation.`);
+          ? `${label} checkbox is not verified yet (ref ${entry.ref}). Click ref ${entry.ref} once, then wait for the next observation before submitting.`
+          : `${label} checkbox is present but no clickable ref was read. Click the visible checkbox with click_at from a screenshot when one is attached, then wait for the next observation.`);
         break;
       case 'verifying':
-        lines.push(`${entry.kind} captcha verification is in progress. Wait for the next observation; do not click or submit yet.`);
+        lines.push(`${label} verification is in progress. Wait for the next observation; do not click or submit yet.`);
         break;
       case 'challenge':
-        lines.push(`${entry.kind} captcha challenge is showing and needs a person to complete it in the page${interactive ? '' : ' before the goal can continue'}.`);
+        lines.push(`${label} challenge is showing and needs a person to complete it in the page${interactive ? '' : ' before the goal can continue'}.`);
         break;
       case 'pending':
-        lines.push(`${entry.kind} captcha token is not ready yet (invisible or managed check). Wait briefly and check again before submitting; do not submit repeatedly.`);
+        lines.push(entry.submitTrigger
+          ? `${label} runs when the form is submitted (no token until you click submit). Submit the form once when ready, then wait for the next observation; do not submit repeatedly.`
+          : `${label} token is not ready yet (invisible or managed check). Wait briefly once and recheck; if the token is still empty after waiting and the form is ready, submit once to trigger on-submit execution, then wait for the next observation instead of submitting repeatedly.`);
         break;
       case 'input':
         lines.push(`text captcha input${refNote} needs the code shown on the page.`);
         break;
       default:
-        lines.push(`${entry.kind} captcha widget frame is present but its state could not be read. If a checkbox is visible in a screenshot, click it with click_at and then wait; otherwise wait and re-observe.`);
+        lines.push(`${label} widget frame is present but its state could not be read. If a checkbox is visible in a screenshot, click it with click_at and then wait; otherwise wait and re-observe.`);
         break;
     }
   }

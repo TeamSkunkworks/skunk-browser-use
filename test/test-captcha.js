@@ -329,7 +329,7 @@ test('summarizeCaptchas merges host widget, frame checkbox, and token state', ()
   assert.equal(checked[0]?.state, 'solved');
 });
 
-test('same-provider widgets do not report solved until all tokens and checkboxes are ready', () => {
+test('same-provider widgets report each widget separately and wait for token on checked widget', () => {
   const fields = [
     fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: 'ready' }),
     fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' }),
@@ -338,19 +338,20 @@ test('same-provider widgets do not report solved until all tokens and checkboxes
     url: 'https://shop.example/join',
     document: fakeDocument({ response: fields }),
   }, () => detectCaptchaWidgets());
-  assert.equal(widgets[0].hasToken, false);
+  assert.deepEqual(widgets.map((widget) => widget.hasToken), [true, false]);
 
   const elements = [
     { ref: 1, role: 'checkbox', captchaKind: 'recaptcha', state: 'checked' },
     { ref: 2, role: 'checkbox', captchaKind: 'recaptcha', state: '' },
   ];
-  const [mixed] = summarizeCaptchas({
+  const mixed = summarizeCaptchas({
     widgets: [...widgets, { kind: 'recaptcha', checkboxChecked: true }, { kind: 'recaptcha', checkboxChecked: false }],
     elements,
   });
-  assert.equal(mixed.state, 'checkbox');
-  assert.equal(mixed.hasToken, false);
-  assert.equal(mixed.ref, 2);
+  assert.deepEqual(mixed, [
+    { kind: 'recaptcha', state: 'solved', hasToken: true, ref: 1, refs: [1] },
+    { kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 2, refs: [2] },
+  ]);
 
   const [pending] = summarizeCaptchas({
     widgets: [{ kind: 'recaptcha', hasToken: false }, { kind: 'recaptcha', checkboxChecked: true }],
@@ -521,12 +522,229 @@ test('session prompts explain captcha handling for browser and read-only scopes'
   const browser = buildSessionPreamble({ goal: '가입하기' });
   assert.match(browser, /Captcha handling:/);
   assert.match(browser, /click that ref once and then wait/);
-  assert.match(browser, /do not submit repeatedly/);
+  assert.match(browser, /submit the form once to trigger on-submit execution/);
+  assert.match(browser, /instead of submitting repeatedly/);
   assert.match(browser, /goalAchieved: false/);
   assert.match(browser, /Never read, copy, or send a captcha token value/);
 
   const readOnly = buildSessionPreamble({ goal: '가입하기', scope: 'read-only' });
   assert.match(readOnly, /If a captcha blocks the goal in this read-only run/);
+});
+
+test('multiple widgets from the same provider keep solved and unsolved states separate', () => {
+  const solvedToken = fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: 'token-1' });
+  const pendingToken = fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' });
+  const document = fakeDocument({
+    response: [solvedToken, pendingToken],
+    '.g-recaptcha': [fakeElement({ className: 'g-recaptcha' }), fakeElement({ className: 'g-recaptcha' })],
+  });
+  const hostWidgets = withPageDocument({
+    url: 'https://shop.example/checkout',
+    pathname: '/checkout',
+    document,
+  }, () => detectCaptchaWidgets());
+  assert.equal(hostWidgets.length, 2);
+  assert.deepEqual(hostWidgets.map((w) => w.hasToken), [true, false]);
+
+  const tokenOnlySummary = summarizeCaptchas({ widgets: hostWidgets, elements: [] });
+  assert.deepEqual(tokenOnlySummary.map(({ kind, state, hasToken }) => ({ kind, state, hasToken })), [
+    { kind: 'recaptcha', state: 'solved', hasToken: true },
+    { kind: 'recaptcha', state: 'pending', hasToken: false },
+  ]);
+
+  const frameWidgets = [
+    ...hostWidgets,
+    { kind: 'recaptcha', frameId: 'f1', checkboxChecked: true, verifying: false, challengeVisible: false, seen: true },
+    { kind: 'recaptcha', frameId: 'f2', checkboxChecked: false, verifying: false, challengeVisible: false, seen: true },
+  ];
+  const elements = [
+    { ref: 10, frameId: 'f1', role: 'checkbox', tag: 'div', type: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha', checked: true },
+    { ref: 20, frameId: 'f2', role: 'checkbox', tag: 'div', type: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha', checked: false },
+  ];
+  const merged = summarizeCaptchas({ widgets: frameWidgets, elements });
+  assert.deepEqual(merged, [
+    { kind: 'recaptcha', state: 'solved', hasToken: true, ref: 10, refs: [10] },
+    { kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 20, refs: [20] },
+  ]);
+
+  const lines = formatCaptchaLines(merged);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /recaptcha captcha #1 solved \(token ready\)/);
+  assert.match(lines[1], /recaptcha captcha #2 checkbox is not verified yet \(ref 20\)/);
+});
+
+test('in-page detection recognizes visible Turnstile interactive challenges without false positives', () => {
+  const originalGetComputedStyle = globalThis.getComputedStyle;
+  try {
+    globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+    const visibleBox = { ...fakeElement({}), getBoundingClientRect: () => ({ width: 300, height: 200 }) };
+
+    const explicit = withPageDocument({
+      url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      pathname: '/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      document: fakeDocument({ 'turnstile-challenge': [visibleBox] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(explicit.find((w) => w.kind === 'turnstile')?.challengeVisible, true);
+
+    const stageOnly = withPageDocument({
+      url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      pathname: '/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      document: fakeDocument({ 'challenge-stage': [visibleBox] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(stageOnly.find((w) => w.kind === 'turnstile')?.challengeVisible, true);
+
+    const checkboxStage = withPageDocument({
+      url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      pathname: '/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      document: fakeDocument({
+        'challenge-stage': [visibleBox],
+        'role="checkbox"': [{ ...fakeElement({ attrs: { type: 'checkbox' } }), checked: false, getBoundingClientRect: () => ({ width: 20, height: 20 }) }],
+      }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(checkboxStage.find((w) => w.kind === 'turnstile')?.challengeVisible, false);
+    assert.equal(checkboxStage.find((w) => w.kind === 'turnstile')?.checkboxChecked, false);
+
+    globalThis.getComputedStyle = () => ({ display: 'none', visibility: 'visible', opacity: '1' });
+    const hiddenChallenge = withPageDocument({
+      url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      pathname: '/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      document: fakeDocument({ 'turnstile-challenge': [visibleBox] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(hiddenChallenge.find((w) => w.kind === 'turnstile')?.challengeVisible, false);
+  } finally {
+    if (originalGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = originalGetComputedStyle;
+  }
+});
+
+test('on-submit reCAPTCHA v3 buttons and pending checks allow triggering submission once', () => {
+  const submitBtn = {
+    ...fakeElement({ className: 'g-recaptcha', attrs: { 'data-sitekey': 'site-key', type: 'submit' } }),
+    tagName: 'BUTTON',
+    type: 'submit',
+  };
+  const widgets = withPageDocument({
+    url: 'https://shop.example/contact',
+    pathname: '/contact',
+    document: fakeDocument({ '.g-recaptcha': [submitBtn] }),
+  }, () => detectCaptchaWidgets());
+  assert.equal(widgets[0]?.submitTrigger, true);
+
+  const summary = summarizeCaptchas({ widgets, elements: [] });
+  assert.deepEqual(summary, [{
+    kind: 'recaptcha',
+    state: 'pending',
+    hasToken: false,
+    ref: null,
+    refs: [],
+    submitTrigger: true,
+  }]);
+
+  const submitLines = formatCaptchaLines(summary);
+  assert.match(submitLines[0], /runs when the form is submitted/);
+  assert.match(submitLines[0], /Submit the form once when ready/);
+
+  const genericPendingLines = formatCaptchaLines([{ kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] }]);
+  assert.match(genericPendingLines[0], /Wait briefly once and recheck/);
+  assert.match(genericPendingLines[0], /submit once to trigger on-submit execution/);
+});
+
+test('Turnstile interactive challenge pauses interactive runs and notifies scheduled and MCP runs', async () => {
+  const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  const turnstileChallengeSnapshot = () => ({
+    url: tab.url,
+    title: tab.title,
+    visibleText: '확인 중',
+    interactiveElements: [],
+    captchas: [{ kind: 'turnstile', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+  });
+  const solvedSnapshot = () => ({
+    url: tab.url,
+    title: tab.title,
+    visibleText: '완료',
+    interactiveElements: [],
+    captchas: [{ kind: 'turnstile', state: 'solved', hasToken: true, ref: null, refs: [] }],
+  });
+
+  let interactiveSnapshots = 0;
+  let interactiveQueries = 0;
+  const interactiveLoop = new AgentLoop({
+    cdpController: {
+      beginSession: async () => {},
+      endSession: async () => {},
+      takeSnapshot: async () => (++interactiveSnapshots === 1 ? turnstileChallengeSnapshot() : solvedSnapshot()),
+    },
+  });
+  const interactiveRun = interactiveLoop.start({
+    goal: '가입하기',
+    targetTabId: 1,
+    vision: false,
+    bridgeClient: {
+      queryAction: async () => {
+        interactiveQueries += 1;
+        return {
+          success: true,
+          action: extractAndValidateAction(JSON.stringify({ action: 'done', message: '완료', goalAchieved: true })),
+        };
+      },
+      stop() {},
+    },
+  });
+  for (let attempt = 0; attempt < 200 && !interactiveLoop.isPaused; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(interactiveLoop.isPaused, true);
+  assert.equal(interactiveQueries, 0);
+  assert.equal(interactiveLoop.resume('완료했습니다.'), true);
+  assert.equal((await interactiveRun).success, true);
+  assert.equal(interactiveQueries, 1);
+
+  for (const mode of [{ isScheduled: true }, { mcpGoal: true, mcpAllowedHosts: ['shop.example'] }]) {
+    const receivedContexts = [];
+    const loop = new AgentLoop({
+      cdpController: {
+        beginSession: async () => {},
+        endSession: async () => {},
+        takeSnapshot: async () => turnstileChallengeSnapshot(),
+      },
+    });
+    const result = await loop.start({
+      goal: '가입하기',
+      targetTabId: 1,
+      vision: false,
+      ...mode,
+      bridgeClient: {
+        queryAction: async (context) => {
+          receivedContexts.push(context);
+          return {
+            success: true,
+            action: extractAndValidateAction(JSON.stringify({
+              action: 'done',
+              message: 'Turnstile 챌린지를 사람이 완료해야 합니다.',
+              goalAchieved: false,
+            })),
+          };
+        },
+        stop() {},
+      },
+    });
+    assert.equal(loop.isPaused, false);
+    assert.equal(result.success, false);
+    assert.equal(receivedContexts.length, 1);
+    const observation = buildObservation({
+      url: tab.url,
+      title: tab.title,
+      step: 1,
+      snapshotText: '확인 중',
+      interactiveElements: [],
+      captchas: receivedContexts[0].captchas,
+      isScheduled: receivedContexts[0].isScheduled,
+      mcpGoal: receivedContexts[0].mcpGoal,
+    });
+    assert.match(observation, /turnstile captcha challenge is showing/);
+    assert.match(observation, /before the goal can continue/);
+  }
 });
 
 test('interactive run pauses for a manual challenge and resumes without querying first', async () => {
