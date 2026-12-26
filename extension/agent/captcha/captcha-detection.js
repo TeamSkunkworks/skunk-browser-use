@@ -1,5 +1,5 @@
 const GOOGLE_HOST = /(^|\.)google\.[a-z.]+$/;
-const TEXT_CAPTCHA_PATTERN = /captcha|보안문자|자동입력\s*방지|verification\s*code|security\s*code|enter\s+the\s+(?:code|characters|letters|numbers|digits)\s+(?:shown|displayed|in\s+the\s+image)|표시된\s*(?:코드|문자|숫자)|코드를?\s*입력/i;
+const TEXT_CAPTCHA_PATTERN = /captcha|보안문자|자동입력\s*방지|enter\s+the\s+(?:code|characters|letters|numbers|digits)\s+(?:shown|displayed|in\s+the\s+image)|표시된\s*(?:코드|문자|숫자)/i;
 const HUMAN_LABEL_PATTERN = /not\s+a\s+robot|verify\s+(?:you\s+are|i\s+am)\s+human|로봇이\s*아닙|사람인지\s*확인/i;
 
 export function captchaKindFromHostText(hostname) {
@@ -214,17 +214,7 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
     const label = elementKeyFields(el);
     const providerKind = captchaKindOfHost(el.sourceOrigin) || el.captchaKind || '';
     const isCheckbox = el.role === 'checkbox' || el.type === 'checkbox';
-    if (providerKind && providerKind !== 'text' && isCheckbox && (captchaKindOfHost(el.sourceOrigin) === providerKind || el.captchaKind === providerKind)) {
-      const entry = ensure(providerKind);
-      entry.seen = true;
-      addRef(entry, el.ref);
-      el.captchaKind = providerKind;
-      const checked = el.checked === true || String(el.state || '').split(',').includes('checked');
-      if (checked) entry.checkboxChecked = true;
-      else if (entry.checkboxChecked !== true) entry.checkboxChecked = false;
-      continue;
-    }
-    if (providerKind && isCheckbox && HUMAN_LABEL_PATTERN.test(label)) {
+    if (providerKind && providerKind !== 'text' && isCheckbox) {
       const entry = ensure(providerKind);
       entry.seen = true;
       addRef(entry, el.ref);

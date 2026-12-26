@@ -239,6 +239,10 @@ test('summarizeCaptchas keeps unread provider frames unknown and detects text ca
     elements: [
       { ref: 55, tag: 'input', type: 'text', name: 'captcha_code', placeholder: '보안문자 입력', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
       { ref: 56, tag: 'input', type: 'text', name: 'nickname', placeholder: '닉네임', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
+      { ref: 57, tag: 'input', type: 'text', name: 'verification_code', placeholder: 'Enter verification code', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
+      { ref: 58, tag: 'input', type: 'text', name: 'security_code', placeholder: 'CVC / Security code', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
+      { ref: 59, tag: 'input', type: 'text', name: 'otp', placeholder: '인증 코드를 입력하세요', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
+      { ref: 60, tag: 'input', type: 'text', name: 'code', placeholder: 'Enter the characters shown', ariaLabel: '', text: '', sourceOrigin: 'https://shop.example' },
     ],
   });
   assert.deepEqual(text, [{
@@ -246,7 +250,7 @@ test('summarizeCaptchas keeps unread provider frames unknown and detects text ca
     state: 'input',
     hasToken: false,
     ref: 55,
-    refs: [55],
+    refs: [55, 60],
   }]);
 });
 
