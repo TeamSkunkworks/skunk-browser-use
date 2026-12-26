@@ -34,27 +34,28 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
     function safeBodyText(root) {
       if (!root) return '';
       if (!root.childNodes || typeof getComputedStyle !== 'function') return '';
-      function walk(node, parentShown = true) {
-        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
+      function walk(node, parentShown = true, inertAncestor = false) {
+        if (node.nodeType === 3) return parentShown && !inertAncestor ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|DATALIST|OPTION)$/i.test(node.tagName || '')) return '';
+        const inert = (inertAncestor || inertNode(node)) && !nativeModalNode(node);
         const style = getComputedStyle(node);
         if (hiddenStyle(style) || style.opacity === '0' || zeroAreaClip(style)) return '';
         if (isSensitiveValueControl(node)) {
           if (isEditableElement(node)) return '';
           const actionsOf = (parent) => Array.from(visibleChildNodesOf(parent), (child) => {
             if (child.nodeType !== 1) return '';
-            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible');
+            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible', inert);
             return actionsOf(child);
           }).join('');
           return actionsOf(node);
         }
         if (hasInheritedSensitiveAncestor(node)) return '';
-        const shown = style.visibility === 'visible';
+        const shown = !inert && style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
         const content = node.tagName === 'SELECT'
           ? (shown ? Array.from(node.selectedOptions, (option) => maskSelectOptionLabel(option.label)).join(' ') : '')
-          : Array.from(visibleChildNodesOf(node), (child) => walk(child, shown)).join('');
+          : Array.from(visibleChildNodesOf(node), (child) => walk(child, shown, inert)).join('');
         return (block ? '\\n' : '') + content + (block ? '\\n' : '');
       }
       return walk(root);
@@ -66,12 +67,12 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
       try { activeModals = activeModalsIn(document); } catch (e) { activeModals = null; }
       if (activeModals && !activeModals.length) {
         let bodyText = '';
-        try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
+        try { bodyText = maskSensitivePlainText(redactSensitiveBodyText(safeBodyText(document.body))); } catch (e) { bodyText = ''; }
         if (normalizeText(bodyText).includes(needle)) return true;
       } else if (activeModals?.length) {
         for (const modal of activeModals) {
           let modalText = '';
-          try { modalText = maskSensitivePlainText(safeBodyText(modal)); } catch (e) { modalText = ''; }
+          try { modalText = maskSensitivePlainText(redactSensitiveBodyText(safeBodyText(modal))); } catch (e) { modalText = ''; }
           if (normalizeText(modalText).includes(needle)) return true;
         }
       }

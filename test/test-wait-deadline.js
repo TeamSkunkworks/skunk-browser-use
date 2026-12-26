@@ -772,3 +772,56 @@ test('concurrent host lookups for one frame share a single owner query', { timeo
   assert.equal(second, true);
   assert.equal(calls.filter((call) => call.method === 'DOM.getFrameOwner' && call.params.frameId === 'child').length, 1);
 });
+
+test('wait probe redacts sensitive body text and ignores inert subtrees', () => {
+  const style = { display: 'block', visibility: 'visible', opacity: '1' };
+  const textNode = (textContent) => ({ nodeType: 3, textContent });
+  const el = (tagName, childNodes, { inert = false, modal = false } = {}) => ({
+    nodeType: 1,
+    tagName,
+    inert,
+    childNodes,
+    hasAttribute: (name) => name === 'inert' && inert,
+    getAttribute: (name) => name === 'aria-modal' && modal ? 'true' : null,
+    matches: (selector) => (selector === 'dialog:modal' && modal) || (selector === '[aria-modal="true"]' && modal),
+    getBoundingClientRect: () => ({ width: 100, height: 40, left: 0, top: 0, right: 100, bottom: 40 }),
+    checkVisibility: () => true,
+  });
+  const makeDoc = (body, modals = []) => {
+    const doc = {
+      body,
+      documentElement: { clientWidth: 100, clientHeight: 40 },
+      querySelectorAll: (selector) => selector === 'dialog, [aria-modal="true"]' ? modals : [],
+    };
+    doc.defaultView = { getComputedStyle: () => style, innerWidth: 100, innerHeight: 40 };
+    return doc;
+  };
+  const runProbe = (doc, text) => runInNewContext(buildWaitProbeScript({ text }), {
+    document: doc,
+    window: doc.defaultView,
+    getComputedStyle: () => style,
+  });
+
+  const secretBody = el('BODY', [
+    el('P', [textNode('sk_live_1234567890abcdef')]),
+    el('P', [textNode('Password: Hunter2-Secret!')]),
+    el('DIV', [textNode('inert hidden text')], { inert: true }),
+    el('P', [textNode('visible text')]),
+  ]);
+  const secretDoc = makeDoc(secretBody);
+  assert.equal(runProbe(secretDoc, 'sk_live_1234567890abcdef').matched, false);
+  assert.equal(runProbe(secretDoc, 'Hunter2-Secret!').matched, false);
+  assert.equal(runProbe(secretDoc, 'inert hidden text').matched, false);
+  assert.equal(runProbe(secretDoc, 'visible text').matched, true);
+
+  const modal = el('DIALOG', [
+    el('P', [textNode('sk_live_1234567890abcdef')]),
+    el('DIV', [textNode('inert modal text')], { inert: true }),
+    el('P', [textNode('modal visible text')]),
+  ], { modal: true });
+  const modalBody = el('BODY', [modal], { inert: true });
+  const modalDoc = makeDoc(modalBody, [modal]);
+  assert.equal(runProbe(modalDoc, 'sk_live_1234567890abcdef').matched, false);
+  assert.equal(runProbe(modalDoc, 'inert modal text').matched, false);
+  assert.equal(runProbe(modalDoc, 'modal visible text').matched, true);
+});
