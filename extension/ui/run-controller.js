@@ -73,13 +73,17 @@ export function createRunController({ state, dom, services, api }) {
     } else if (options.resumeFrom) {
       const tab = await chrome.tabs.get(request.targetTabId).catch(() => null);
       if (request.cancelled) return false;
-      const available = tab && await services.cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null);
+      const storedScope = await chrome.storage.local.get('execScope');
+      const computer = !options.mcp && normalizeExecScope(storedScope.execScope) === 'computer';
+      const available = computer
+        ? tab || await chrome.tabs.query({ active: true, currentWindow: true }).then(([activeTab]) => activeTab, () => null)
+        : tab && await services.cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null);
       if (request.cancelled) return false;
       if (!available) {
         options.onResumeTabUnavailable();
         return false;
       }
-      options.targetTabId = tab.id;
+      options.targetTabId = available.id;
     } else {
       const targetTabId = request.targetTabId ?? (await request.activeTab)?.id;
       if (request.cancelled) return false;
@@ -281,6 +285,12 @@ export function createRunController({ state, dom, services, api }) {
         throw new Error(t('refuse.bridgeOffline'));
       }
       const runScope = mcp || isScheduled ? DEFAULT_EXEC_SCOPE : normalizeExecScope(storedRun.execScope);
+      if (runScope === 'computer') {
+        if (!options.agent.supportsImages) throw new Error(t('scope.computerBackendUnsupported'));
+        await api.refreshSecretVault();
+        ensureSubmitNotStopped(request, options);
+        if (state.secretVault.entries.length > 0) throw new Error(t('scope.computerSecretsBlocked'));
+      }
       if (options.attachments?.length && !imageAttachmentsAllowed(runScope)) {
         throw new Error(t('attach.scopeDenied'));
       }

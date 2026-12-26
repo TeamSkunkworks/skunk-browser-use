@@ -13,7 +13,7 @@ import { armQueryDeadline } from '../bridge/core/session-registry.js';
 import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteShareError } from '../bridge/local/remote-share.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
-import { EXEC_SCOPES, imageAttachmentScopeMessage, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
+import { DESKTOP_ACTIONS, EXEC_SCOPES, imageAttachmentScopeMessage, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -162,15 +162,17 @@ const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYP
 
 function testScopeDefinitions() {
   console.log('\n[TEST] execution scopes normalize and list their local actions...');
-  assert.deepStrictEqual(EXEC_SCOPES, ['read-only', 'browser', 'local-read', 'full']);
+  assert.deepStrictEqual(EXEC_SCOPES, ['read-only', 'browser', 'local-read', 'full', 'computer']);
   assert.strictEqual(normalizeExecScope(undefined), 'browser');
   assert.strictEqual(normalizeExecScope('shell'), 'browser');
   assert.strictEqual(normalizeExecScope('read-only'), 'read-only');
   assert.strictEqual(normalizeExecScope('full'), 'full');
+  assert.strictEqual(normalizeExecScope('computer'), 'computer');
   assert.deepStrictEqual([...localActionsFor('read-only')], []);
   assert.deepStrictEqual([...localActionsFor('browser')], []);
   assert.deepStrictEqual([...localActionsFor('local-read')], ['system_info', 'list_dir', 'read_file']);
   assert.deepStrictEqual([...localActionsFor('full')], ['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
+  assert.deepStrictEqual(localActionsFor('computer'), DESKTOP_ACTIONS);
   assert.strictEqual(isWiderScope('browser', 'read-only'), true);
   assert.strictEqual(isWiderScope('local-read', 'read-only'), true);
   assert.strictEqual(isWiderScope('local-read', 'browser'), true);
@@ -179,6 +181,15 @@ function testScopeDefinitions() {
   assert.strictEqual(isWiderScope('read-only', 'read-only'), false);
   assert.strictEqual(isWiderScope('browser', 'full'), false);
   assert.strictEqual(isWiderScope('full', 'full'), false);
+  assert.strictEqual(isWiderScope('computer', 'computer'), false);
+  assert.strictEqual(isWiderScope('browser', 'computer'), false);
+  for (const scope of ['read-only', 'browser', 'local-read', 'full']) {
+    assert.strictEqual(isWiderScope('computer', scope), true);
+  }
+  for (const scope of ['local-read', 'full']) {
+    assert.strictEqual(isWiderScope(scope, 'computer'), true);
+  }
+  assert.equal(imageAttachmentsAllowed('computer'), true);
   console.log('OK scope lists, normalization, and widening checks pass.');
 }
 
@@ -323,6 +334,82 @@ function testScopedSchemaAndPreamble() {
   assert.ok(!full.includes('type cannot be confirmed'));
   console.log('OK schema enums and preamble rules differ per scope; browser output is unchanged.');
 }
+
+test('computer scope permits standalone desktop actions and keeps file, shell and MCP access separate', () => {
+  const actions = [
+    { action: 'desktop_snapshot' },
+    { action: 'desktop_list_windows' },
+    { action: 'desktop_focus', id: '12345' },
+    { action: 'desktop_launch', text: 'notepad' },
+    { action: 'desktop_click', x: 0, y: 5, button: 'right', count: 2 },
+    { action: 'desktop_drag', x: 12, y: 20, toX: 32, toY: 40 },
+    { action: 'desktop_scroll', direction: 'down', amount: 3 },
+    { action: 'desktop_type', text: '한글' },
+    { action: 'desktop_key', key: 'S', modifiers: ['ctrl', 'shift'] },
+  ];
+  assert.deepEqual(actions.map((action) => action.action), DESKTOP_ACTIONS);
+  const computerSchema = actionSchemaFor('computer');
+  const fullSchema = actionSchemaFor('full');
+  const mcpSchema = actionSchemaFor('computer', ['example.com']);
+  const computerPrompt = buildSessionPreamble({ goal: 'G', scope: 'computer' });
+  const fullPrompt = buildSessionPreamble({ goal: 'G', scope: 'full' });
+  const mcpPrompt = buildSessionPreamble({ goal: 'G', scope: 'computer', mcpAllowedHosts: ['example.com'] });
+  for (const action of actions) {
+    const name = action.action;
+    assert.equal(extractAndValidateAction({ ...action }, 'computer').action, name);
+    for (const scope of ['read-only', 'browser', 'local-read', 'full']) {
+      assert.throws(() => extractAndValidateAction({ ...action }, scope), /not allowed/);
+    }
+    assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ ...action }] }, 'computer'), /not allowed inside batch/);
+    assert.ok(computerSchema.properties.action.enum.includes(name));
+    assert.ok(!computerSchema.properties.actions.items.properties.action.enum.includes(name));
+    assert.ok(!fullSchema.properties.action.enum.includes(name));
+    assert.ok(!mcpSchema.properties.action.enum.includes(name));
+    assert.ok(computerPrompt.includes(`- ${name} `));
+    assert.ok(!fullPrompt.includes(name));
+    assert.ok(!mcpPrompt.includes(name));
+  }
+  assert.ok(computerSchema.properties.button);
+  assert.ok(computerSchema.properties.count);
+  assert.ok(!fullSchema.properties.count);
+  for (const action of [
+    { action: 'system_info' }, { action: 'list_dir', path: '/tmp' },
+    { action: 'read_file', path: '/tmp/a' }, { action: 'write_file', path: '/tmp/a', content: '' },
+    { action: 'shell', command: 'echo a' },
+  ]) {
+    assert.throws(() => extractAndValidateAction(action, 'computer'), /not allowed/);
+    assert.ok(!computerSchema.properties.action.enum.includes(action.action));
+    assert.ok(!computerPrompt.includes(`- ${action.action} `));
+  }
+  assert.equal(extractAndValidateAction({ action: 'click', ref: 4 }, 'computer').ref, 4);
+  assert.match(computerPrompt, /To return to browser actions, call snapshot first/);
+  assert.match(computerPrompt, /Call desktop_snapshot before any desktop mouse or keyboard input/);
+});
+
+test('desktop action arguments use window IDs and integer screenshot coordinates', () => {
+  const malformed = [
+    { action: 'desktop_focus', id: 23 },
+    { action: 'desktop_focus', id: '0' },
+    { action: 'desktop_launch' },
+    { action: 'desktop_click', x: -1, y: 0 },
+    { action: 'desktop_click', x: 0, y: 0.5 },
+    { action: 'desktop_click', ref: 2 },
+    { action: 'desktop_click', x: 0, y: 0, count: 3 },
+    { action: 'desktop_click', x: 0, y: 0, button: 'unknown' },
+    { action: 'desktop_drag', x: 0, y: 0, toX: 10 },
+    { action: 'desktop_scroll', direction: 'down', amount: 0 },
+    { action: 'desktop_scroll', direction: 'down', amount: 21 },
+    { action: 'desktop_scroll', amount: 1 },
+    { action: 'desktop_type', text: '' },
+    { action: 'desktop_type', text: 'x'.repeat(4097) },
+    { action: 'desktop_key', key: 'Enter', modifiers: ['wrong'] },
+  ];
+  for (const action of malformed) {
+    assert.throws(() => extractAndValidateAction(action, 'computer'), /needs/, action.action);
+  }
+  const click = extractAndValidateAction({ action: 'desktop_click', args: { x: '0', y: '4', button: 'RIGHT', count: '2' } }, 'computer');
+  assert.deepEqual({ x: click.x, y: click.y, button: click.button, count: click.count }, { x: 0, y: 4, button: 'right', count: 2 });
+});
 
 function testAgySessionCarriesScope() {
   console.log('\n[TEST] agy sessions keep the scope for schema and validation...');

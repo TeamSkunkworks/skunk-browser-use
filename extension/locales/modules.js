@@ -227,7 +227,9 @@ export const messages = {
     'metrics.durationMinutes': '{minutes}분',
     'metrics.durationMinutesSeconds': '{minutes}분 {seconds}초',
 
-    'scope.imageAttachmentDisallowed': '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만 쓸 수 있습니다. 실행 범위를 바꾸거나 첨부를 뺀 뒤 다시 보내 주세요.',
+    'scope.imageAttachmentDisallowed': '이미지 첨부는 로컬 조회, 전체 허용 또는 컴퓨터 제어 범위에서 쓸 수 있습니다. 실행 범위를 바꾸거나 첨부를 뺀 뒤 다시 보내 주세요.',
+    'scope.computerBackendUnsupported': '선택한 백엔드에서는 컴퓨터 제어에 필요한 화면 이미지를 모델에 보낼 수 없습니다.',
+    'scope.computerSecretsBlocked': '비밀 값을 등록한 상태에서는 컴퓨터 제어를 실행할 수 없습니다.',
 
     'step.status.budgetUnavailable': '예산 적용 불가',
 
@@ -432,6 +434,14 @@ export const messages = {
     'guard.blockedCapped': '호스트 차단 규칙({host})에 걸린 동작이 {max}회 연속 시도되어 작업을 종료합니다: {subject}',
 
     'agent.readOnlyScopeError': '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.',
+    'agent.computerScopeError': '컴퓨터 제어 범위를 직접 선택한 실행에서만 데스크톱을 조작할 수 있습니다.',
+    'agent.computerSecretError': '비밀 값을 등록한 상태에서는 컴퓨터 제어를 실행할 수 없습니다.',
+    'agent.computerBrowserSnapshotRequired': 'snapshot을 실행해 브라우저 화면을 관찰한 뒤 브라우저를 조작해 주세요.',
+    'agent.computerCaptureRequired': '데스크톱을 조작하기 전에 desktop_snapshot으로 활성 창을 관찰해 주세요.',
+    'agent.computerFrameUnavailable': '데스크톱 화면을 사용할 수 없거나 실행당 화면 전송 한도에 도달했습니다.',
+    'agent.computerScheduledError': '컴퓨터 제어는 사용자가 직접 시작한 실행에서만 사용할 수 있습니다.',
+    'agent.computerBatchError': '데스크톱 동작은 한 번에 하나씩 실행해야 합니다.',
+    'agent.computerLocalError': '컴퓨터 제어 범위에서는 로컬 파일 도구와 셸 명령을 사용할 수 없습니다.',
     'agent.status.running': '작업 진행 중',
     'agent.status.pausing': '일시정지하는 중',
     'agent.status.paused': '일시정지됨',
@@ -744,7 +754,9 @@ export const messages = {
     'metrics.durationMinutes': '{minutes}m',
     'metrics.durationMinutesSeconds': '{minutes}m {seconds}s',
 
-    'scope.imageAttachmentDisallowed': 'Image attachments are only allowed in local-read or full scope. Change the execution scope or remove the attachments and try again.',
+    'scope.imageAttachmentDisallowed': 'Image attachments are available in local-read, full, or computer scope. Change the execution scope or remove the attachments and try again.',
+    'scope.computerBackendUnsupported': 'The selected backend cannot send the screen images required for Computer use to the model.',
+    'scope.computerSecretsBlocked': 'Computer use is unavailable while secret values are registered.',
 
     'step.status.budgetUnavailable': 'Budget unavailable',
 
@@ -949,6 +961,14 @@ export const messages = {
     'guard.blockedCapped': 'Stopped after {max} consecutive attempts blocked by host rule ({host}): {subject}',
 
     'agent.readOnlyScopeError': 'This action is not allowed in read-only scope.',
+    'agent.computerScopeError': 'Desktop control requires a manually enabled Computer use scope.',
+    'agent.computerSecretError': 'Computer use is unavailable while secret values are registered.',
+    'agent.computerBrowserSnapshotRequired': 'Call snapshot to observe the browser before using browser actions.',
+    'agent.computerCaptureRequired': 'Call desktop_snapshot to observe the active window before using desktop input.',
+    'agent.computerFrameUnavailable': 'The desktop screenshot is unavailable or the per-run screen limit has been reached.',
+    'agent.computerScheduledError': 'Computer use is available only in manually started runs.',
+    'agent.computerBatchError': 'Run desktop actions one at a time, outside a batch.',
+    'agent.computerLocalError': 'Local file tools and shell commands are unavailable in Computer use scope.',
     'agent.status.running': 'Working',
     'agent.status.pausing': 'Pausing',
     'agent.status.paused': 'Paused',

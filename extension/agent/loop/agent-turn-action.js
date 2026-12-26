@@ -2,6 +2,7 @@ import { RunTimeLimitError, extractDoneAnswer } from './agent-loop-utils.js';
 import { DOCUMENT_CHANGE_LIMIT_REASON, PARTIAL_READ_NOTICE, TURN_STOPPED, discardStaleDocument, failureDetail, guardUnmeteredContinuation, handleQueryError, pauseAndRestoreTurn, requestsMoreReadChunks } from './agent-turn-utils.js';
 import { REPLAY_PATH_VERSION, captureReplayStep, normalizeReplayPath, replayPathContainsInput } from '../replay.js';
 import { CHANGED_REVIEW_SKIP } from './agent-action-guard.js';
+import { DESKTOP_ACTIONS } from '../../shared/exec-scope.js';
 
 const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 'navigate', 'new_tab', 'close_tab']);
 
@@ -20,6 +21,7 @@ function recordTurnActionFailure(loop, snapshot, action, reason, { detail, statu
 export async function executeTurnAction(loop, state, { snapshot, document, stepBackup }, { guard, replayAction }, query, discardObservation) {
   const { action, actionType, modelReason, rawBridgeResponse, bridgeResponse, unavailable, currentLastResults, stepAttachments, currentUserNote, skip, reportResult } = query;
   const restoreOptions = { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote };
+  const desktopAction = DESKTOP_ACTIONS.includes(actionType);
   const scopeError = loop.actionScopeError(action);
   if (scopeError) {
     skip('scope_blocked');
@@ -115,7 +117,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
       followups,
       ...(structured !== undefined ? { structured } : {}),
       reason: finalAnswer,
-      thought,
+      thought: loop.scope === 'computer' ? undefined : thought,
       badge: goalAchieved ? 'done' : 'blocked',
       status: goalAchieved ? '완료' : '미완료',
       screenshot: loop.panelShotOf(snapshot),
@@ -149,7 +151,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
     return { result: { success: false, outcome: limit.outcome, reason: limit.reason } };
   }
 
-  if (loop.observeFailureReason && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
+  if (loop.observeFailureReason && !desktopAction && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
     skip('observation_failed');
     return recordTurnActionFailure(loop, snapshot, action, loop.observeFailureReason, {
       statusText: `Step ${loop.currentStep} 페이지를 벗어나는 중`,
@@ -157,11 +159,11 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
   }
 
   let targetElement = null;
-  if (action.ref && snapshot.interactiveElements) {
+  if (!desktopAction && action.ref && snapshot.interactiveElements) {
     targetElement = snapshot.interactiveElements.find((el) => String(el.ref) === String(action.ref)) || null;
   }
 
-  if (snapshot.blockingDialog && actionType !== 'dialog') {
+  if (!desktopAction && snapshot.blockingDialog && actionType !== 'dialog') {
     skip('dialog_open');
     return recordTurnActionFailure(
       loop,
@@ -197,7 +199,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
     return null;
   }
 
-  const riskyDecision = await loop.actionGuard.enforceRiskyAction(snapshot, action, targetElement);
+  const riskyDecision = desktopAction ? { status: 'allow' } : await loop.actionGuard.enforceRiskyAction(snapshot, action, targetElement);
   if (riskyDecision.status === 'paused') return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
   if (riskyDecision.status === 'needs_confirm') {
     skip('needs_confirm');
@@ -211,7 +213,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
     skip(riskyDecision.status === 'skip' ? 'user_skipped' : 'blocked');
     return null;
   }
-  const staleAction = await discardStaleDocument(loop, document, snapshot, { skip, discardObservation, stepBackup, restoreOptions });
+  const staleAction = await discardStaleDocument(loop, desktopAction ? null : document, snapshot, { skip, discardObservation, stepBackup, restoreOptions });
   if (staleAction !== undefined) return staleAction;
   if (loop.pauseRequested) return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
   if (loop.isStopped) {
@@ -221,7 +223,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
   loop.assertRunTimeRemaining();
 
   try {
-    const outcome = await loop.executeStepAction(action, targetElement, riskyDecision, document, reportResult, connectionGeneration);
+    const outcome = await loop.executeStepAction(action, targetElement, riskyDecision, desktopAction ? null : document, reportResult, connectionGeneration);
     if (outcome?.paused) return pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
     if (outcome?.approvalStale) {
       loop.actionGuard.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);

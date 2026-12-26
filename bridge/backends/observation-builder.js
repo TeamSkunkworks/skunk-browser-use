@@ -281,7 +281,7 @@ function formatScreenMetaNote(screenMeta) {
     parts.push(`image ${imageW}x${imageH}px`);
   }
   if (Number.isFinite(viewW) && viewW > 0 && Number.isFinite(viewH) && viewH > 0) {
-    parts.push(`viewport ${viewW}x${viewH} CSS px`);
+    parts.push(screenMeta.source === 'desktop' ? `window ${viewW}x${viewH} physical px` : `viewport ${viewW}x${viewH} CSS px`);
   }
   if (Number.isFinite(scale) && scale > 0) {
     parts.push(`scale ${Number(scale.toFixed(4))}`);
@@ -402,10 +402,15 @@ ${fenceUntrusted(pageParts.join('\n'))}
   }
   if (screenFile) {
     const metaNote = formatScreenMetaNote(screenMeta);
+    const desktop = screenMeta?.source === 'desktop';
+    const subject = desktop ? 'the active desktop window' : 'the current page';
     const source = nativeImages
-      ? `A screenshot of the current page is attached to this message${metaNote}. Examine it before choosing the next action.`
-      : `A screenshot of the current page is in the working directory as ${screenFile}${metaNote}. View it with view_file before choosing the next action.`;
-    prompt += `\n${source} Use pixel coordinates from this screenshot image for click_at and other coordinate actions.\n`;
+      ? `A screenshot of ${subject} is attached to this message${metaNote}. Examine it before choosing the next action.`
+      : `A screenshot of ${subject} is in the working directory as ${screenFile}${metaNote}. View it with view_file before choosing the next action.`;
+    const coordinates = desktop
+      ? 'Use pixel coordinates from this screenshot only for desktop_click and desktop_drag. Browser coordinates require a browser observation.'
+      : 'Use pixel coordinates from this screenshot image for click_at and other coordinate actions.';
+    prompt += `\n${source} ${coordinates}\n`;
   }
   if (toolNames.length && !planOnly) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;

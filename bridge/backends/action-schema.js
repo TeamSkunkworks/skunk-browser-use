@@ -82,7 +82,12 @@ const LOCAL_PROPERTIES = {
   cwd: { type: 'string' },
 };
 
-export const HOISTABLE_ARG_FIELDS = Object.keys({ ...ACTION_PROPERTIES, ...LOCAL_PROPERTIES }).filter((key) => key !== 'action' && key !== 'args');
+const DESKTOP_PROPERTIES = {
+  button: { type: 'string', enum: ['left', 'right', 'middle'] },
+  count: { type: 'integer', enum: [1, 2] },
+};
+
+export const HOISTABLE_ARG_FIELDS = Object.keys({ ...ACTION_PROPERTIES, ...LOCAL_PROPERTIES, ...DESKTOP_PROPERTIES }).filter((key) => key !== 'action' && key !== 'args');
 
 function actionPropertiesFor(scope) {
   if (normalizeExecScope(scope) === 'read-only') {
@@ -95,7 +100,7 @@ function actionPropertiesFor(scope) {
   if (localActions.length === 0) return ACTION_PROPERTIES;
   return {
     ...ACTION_PROPERTIES,
-    ...LOCAL_PROPERTIES,
+    ...(normalizeExecScope(scope) === 'computer' ? DESKTOP_PROPERTIES : LOCAL_PROPERTIES),
     action: { ...ACTION_PROPERTIES.action, enum: [...ACTION_PROPERTIES.action.enum, ...localActions] },
   };
 }
@@ -129,7 +134,7 @@ function mcpUrlPattern(allowedHosts, includeHosts) {
 
 function restrictMcpProperties(properties, allowedHosts) {
   const allowed = { ...properties };
-  for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go', ...Object.keys(LOCAL_PROPERTIES)]) {
+  for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go', ...Object.keys(LOCAL_PROPERTIES), ...Object.keys(DESKTOP_PROPERTIES)]) {
     delete allowed[name];
   }
   allowed.action = { ...allowed.action, enum: allowed.action.enum.filter((type) => !mcpGoalActionTypeError(type, allowedHosts)) };

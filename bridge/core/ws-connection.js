@@ -6,7 +6,8 @@ import { agentSupportsImages, getAgentStatus, invalidateAgentStatus, resolveAgen
 import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';
 import { devLog, supportErrorType } from './dev-log.js';
 import { runLocalAction } from '../local/local-actions.js';
-import { imageAttachmentScopeMessage, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../../extension/shared/exec-scope.js';
+import { createDesktopController } from '../local/desktop-actions.js';
+import { DESKTOP_ACTIONS, imageAttachmentScopeMessage, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { publicPageUrl } from '../../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../../extension/settings/user-images.js';
 import { modelScreenFrameFits } from '../../extension/agent/media/screen-capture.js';
@@ -90,7 +91,7 @@ function guardMessageHandler(handler) {
   };
 }
 
-export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailure, bridgeIdentityFields }) {
+export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailure, bridgeIdentityFields, desktopControllerFactory = createDesktopController }) {
   const clientRuns = new WeakMap();
   const clientLocales = new WeakMap();
   const endedRuns = new Set();
@@ -176,6 +177,21 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     return clientRuns.get(ws)?.get(runId)?.scope ?? null;
   }
 
+  function resetDesktop(ws, runId) {
+    for (const [id, run] of clientRuns.get(ws) ?? []) {
+      if (runId && id !== runId) continue;
+      run.desktopController?.dispose();
+      run.desktopController = undefined;
+      run.desktopAction = undefined;
+      run.desktopFrameDigest = undefined;
+    }
+  }
+
+  function desktopFrameDigest(screenshot, meta) {
+    if (typeof screenshot?.data !== 'string' || !modelScreenFrameFits(screenshot.data)) return undefined;
+    return crypto.createHash('sha256').update(JSON.stringify([screenshot.mimeType, meta?.imageWidth, meta?.imageHeight, screenshot.data])).digest('hex');
+  }
+
   function assertScopeNotWider(ws, runId, scope, { requireRun = false } = {}) {
     const normalized = normalizeExecScope(scope);
     const runScope = clientRunScope(ws, runId);
@@ -191,6 +207,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
 
   async function closeTimedOutRun(ws, runId) {
     if (!runId) return;
+    resetDesktop(ws, runId);
     unmarkRunPaused(ws, runId);
     forgetRunImages(ws, runId);
     if (standbySessions.get(ws)?.runId === runId) await closeStandbySession(ws);
@@ -200,6 +217,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
   }
 
   function forgetClientRun(ws, runId) {
+    resetDesktop(ws, runId);
     clientRuns.get(ws)?.delete(runId);
     unmarkRunPaused(ws, runId);
   }
@@ -238,6 +256,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       let queryAbortCtrl = null;
       const receivedAt = Date.now();
       if (msg.type === 'abort_query') {
+        resetDesktop(ws, msg.runId);
         const timedOut = msg.reason === LIMIT_OUTCOME.TIME;
         if (!timedOut) markRunPaused(ws, msg.runId || '');
         abortQueries(ws, {
@@ -250,6 +269,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       }
       if (msg.type === 'abort_local') {
         if (typeof msg.queryId !== 'string' || !msg.queryId) return;
+        resetDesktop(ws, msg.runId);
         abortQueries(ws, {
           queryId: msg.queryId,
           runId: msg.runId || '',
@@ -257,15 +277,21 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
         return;
       }
       if (msg.type === 'pause_run') {
+        if (clientRunScope(ws, msg.runId) === 'computer') {
+          resetDesktop(ws, msg.runId);
+          abortQueries(ws, { runId: msg.runId, reason: PAUSE_ABORT_REASON });
+        }
         markRunPaused(ws, msg.runId || '');
         return;
       }
       if (msg.type === 'stop') {
+        resetDesktop(ws);
         unmarkRunPaused(ws);
         abortQueries(ws);
       }
       if (msg.type === 'end_run') {
         if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
+        resetDesktop(ws, msg.runId);
         if (!endedRuns.has(msg.runId)) {
           abortQueries(ws, {
             runId: msg.runId,
@@ -286,7 +312,23 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           const pinned = clientRuns.get(ws)?.get(msg.runId)?.backend;
           const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
           if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
+          if (normalizeExecScope(msg.scope) === 'computer') {
+            if (typeof msg.runId !== 'string' || !msg.runId.trim() || endedRuns.has(msg.runId)) throw new Error('Computer Use requires an active run ID');
+            if (!agentSupportsImages(backend) || msg.screenToModel !== true) throw new Error('Computer Use requires an image-capable agent session');
+          }
           msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
+          const runInfo = clientRuns.get(ws)?.get(msg.runId);
+          if (runInfo?.scope === 'computer') {
+            runInfo.desktopAction = undefined;
+            if (msg.scope === 'computer' && msg.screenMeta?.source === 'desktop') {
+              const digest = desktopFrameDigest(msg.screenshot, msg.screenMeta);
+              if (!digest || digest !== runInfo.desktopFrameDigest) {
+                resetDesktop(ws, msg.runId);
+                throw new Error('Desktop screenshot must match the latest desktop capture');
+              }
+              runInfo.desktopFrameDigest = undefined;
+            } else resetDesktop(ws, msg.runId);
+          }
         } catch (err) {
           console.log(`[Bridge] Step ${Number.isSafeInteger(msg.step) ? msg.step : '?'} rejected: ${supportErrorType(err)}`);
           if (ws.readyState === WebSocket.OPEN) {
@@ -439,7 +481,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
               data: { outcome: msg.outcome, steps: msg.steps, endedAt: msg.endedAt, preQueryFailure },
               toConsole: false,
             });
-            if (msg.outcome === LIMIT_OUTCOME.TIME) {
+            if (msg.outcome === LIMIT_OUTCOME.TIME || clientRunScope(ws, runId) === 'computer') {
               await closeTimedOutRun(ws, runId);
             } else {
               await closeRunSession(ws, runId);
@@ -479,10 +521,24 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
             }
             if (restriction) throw new Error('Local actions are forbidden for MCP goals');
             assertScopeNotWider(ws, msg.runId, scope, { requireRun: true });
-            const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
+            let result;
+            if (DESKTOP_ACTIONS.includes(msg.action?.action)) {
+              const run = clientRuns.get(ws)?.get(msg.runId);
+              if (scope !== 'computer' || run?.desktopAction !== msg.action.action) throw new Error('Desktop action requires the current Computer Use decision');
+              run.desktopAction = undefined;
+              run.desktopController ??= desktopControllerFactory();
+              result = await run.desktopController.run(msg.action, { signal: abortCtrl.signal });
+              abortCtrl.signal.throwIfAborted();
+              if (msg.action.action === 'desktop_snapshot') {
+                run.desktopFrameDigest = desktopFrameDigest(result.screenshot, result.screenMeta);
+              }
+            } else {
+              result = { detail: await runLocalAction(msg.action, { scope, signal: abortCtrl.signal }) };
+            }
+            abortCtrl.signal.throwIfAborted();
             console.log(`[Bridge] Local action completed (scope ${scope})`);
             if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
+              ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, ...result }));
             }
           } catch (err) {
             if (isShuttingDown() && err.code === 'localCleanupFailed') {
@@ -551,6 +607,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
               if (msg.screenToModel !== true) throw new Error(tForLocale(requestLocale, 'bridge.screen.disabled'));
               if (!imageAttachmentsAllowed(scope)) throw new Error(withLocale(requestLocale, imageAttachmentScopeMessage));
               if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error(tForLocale(requestLocale, 'bridge.session.screenTooLarge'));
+              if (msg.screenMeta?.source === 'desktop' && scope !== 'computer') throw new Error('Desktop screenshot requires the Computer Use scope');
             }
             const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
             console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
@@ -579,6 +636,10 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
 
             if (ws.readyState === WebSocket.OPEN) {
               const runInfo = clientRuns.get(ws)?.get(msg.runId);
+              if (runInfo?.scope === 'computer') {
+                if (scope === 'computer' && phase === 'action' && DESKTOP_ACTIONS.includes(result.action?.action)) runInfo.desktopAction = result.action.action;
+                else resetDesktop(ws, msg.runId);
+              }
               if (runInfo && phase === 'action' && Number.isSafeInteger(step) && step >= 1) {
                 runInfo.executionQuery = queryLog;
               }
@@ -618,6 +679,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
               });
             }
           } catch (err) {
+            resetDesktop(ws, msg.runId);
             untrackQuery(ws, abortCtrl);
             const aborted = abortCtrl.signal.aborted;
             const abortReason = abortCtrl.signal.reason;
@@ -713,6 +775,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
 
     ws.on('close', () => {
       abortQueries(ws);
+      resetDesktop(ws);
       for (const [runId] of clientRuns.get(ws) ?? []) {
         if (endedRuns.has(runId)) continue;
         devLog('run connection lost', '', {

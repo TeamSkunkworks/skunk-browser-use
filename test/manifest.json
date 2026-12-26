@@ -1,5 +1,7 @@
 {
   "unit": [
+    "test/test-computer-use-bridge.js",
+    "test/test-desktop-actions.js",
     "test/test-exec-scope.js",
     "test/test-coverage-report.js",
     "test/test-remote-share.js",

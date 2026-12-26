@@ -4923,7 +4923,7 @@ run('이미지 첨부: 브라우저 범위에서는 보내지 않고 실행 범�
     await waitForCount(page, '.attachment-item', 1);
     await page.fill('#promptInput', '이 화면 설명해줘');
     await page.press('#promptInput', 'Enter');
-    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만');
+    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회, 전체 허용 또는 컴퓨터 제어 범위에서');
     assert.strictEqual(await page.locator('.user-msg').count(), 0);
     assert.strictEqual(await page.locator('.attachment-item').count(), 1);
     assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
@@ -5963,6 +5963,26 @@ run('실행 범위: 읽기 전용으로 줄이면 확인 없이 바로 적용되
     assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 2);
     assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
 
+    await page.evaluate(() => { window.__confirmAnswer = false; });
+    await page.selectOption('#composerScopeSelect', 'computer');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 3);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
+    assert.match(await page.evaluate(() => window.__confirmCalls.at(-1)), /실제 마우스와 키보드/);
+
+    await page.evaluate(() => { window.__confirmAnswer = true; });
+    await page.selectOption('#composerScopeSelect', 'computer');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 4);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'computer');
+    assert.strictEqual(await page.locator('#composerScopeChip').evaluate((el) => el.classList.contains('is-elevated')), true);
+
+    await page.evaluate(() => { window.__confirmAnswer = false; });
+    await page.selectOption('#composerScopeSelect', 'full');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 5);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'computer');
+    await page.selectOption('#composerScopeSelect', 'browser');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 5);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
+
     await page.selectOption('#composerScopeSelect', 'read-only');
     await page.fill('#promptInput', '페이지 요약해줘');
     await page.press('#promptInput', 'Enter');
@@ -5982,7 +6002,7 @@ run('이미지 첨부: 읽기 전용 범위에서도 보내지 않고 실행 범
     await waitForCount(page, '.attachment-item', 1);
     await page.fill('#promptInput', '이 화면 설명해줘');
     await page.press('#promptInput', 'Enter');
-    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만');
+    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회, 전체 허용 또는 컴퓨터 제어 범위에서');
     assert.strictEqual(await page.locator('.user-msg').count(), 0);
     assert.strictEqual(await page.locator('.attachment-item').count(), 1);
     assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
