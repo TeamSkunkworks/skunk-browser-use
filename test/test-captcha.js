@@ -288,6 +288,36 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
   assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }), checkVisibility: () => false }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
   assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
   assert.equal('hostHidden' in evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '1' }), false);
+
+  const ancestorStyleMap = new WeakMap();
+  const ancestorDoc = { defaultView: { getComputedStyle: (node) => ancestorStyleMap.get(node) } };
+  const hiddenParent = {
+    ownerDocument: ancestorDoc,
+    getRootNode: () => ({ querySelectorAll: () => [] }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }),
+    clientLeft: 0,
+    clientTop: 0,
+    clientWidth: 300,
+    clientHeight: 400,
+    offsetWidth: 300,
+    offsetHeight: 400,
+    parentElement: null,
+  };
+  const visibleIframe = {
+    ownerDocument: ancestorDoc,
+    getRootNode: () => ({ querySelectorAll: () => [] }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }),
+    clientLeft: 0,
+    clientTop: 0,
+    clientWidth: 300,
+    clientHeight: 400,
+    offsetWidth: 300,
+    offsetHeight: 400,
+    parentElement: hiddenParent,
+  };
+  ancestorStyleMap.set(hiddenParent, { display: 'block', visibility: 'visible', opacity: '0' });
+  ancestorStyleMap.set(visibleIframe, { display: 'block', visibility: 'visible', opacity: '1' });
+  assert.equal(new Function(`return (${getFrameContextScript()}).call(this)`).call(visibleIframe).hostHidden, true);
 });
 
 test('summarizeCaptchas merges host widget, frame checkbox, and token state', () => {
@@ -924,4 +954,213 @@ test('interactive run pauses for a manual challenge and resumes without querying
   const result = await running;
   assert.equal(result.success, true);
   assert.equal(queries, 1);
+});
+
+test('read-only runs do not pause on challenge and omit click or submit instructions', async () => {
+  const base = { url: 'https://shop.example/join', title: 'Join', step: 1, snapshotText: 'form', interactiveElements: [] };
+  const readOnlyChallenge = buildObservation({
+    ...base,
+    scope: 'read-only',
+    captchas: [{ kind: 'hcaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+  });
+  assert.match(readOnlyChallenge, /read-only/);
+  assert.match(readOnlyChallenge, /done \{ goalAchieved: false \}/);
+
+  const readOnlyCheckbox = buildObservation({
+    ...base,
+    scope: 'read-only',
+    captchas: [{ kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 7, refs: [7] }],
+  });
+  assert.match(readOnlyCheckbox, /read-only; do not click it/);
+  assert.match(readOnlyCheckbox, /done \{ goalAchieved: false \}/);
+  assert.doesNotMatch(readOnlyCheckbox, /Click ref 7 once/);
+
+  const readOnlySubmitPending = buildObservation({
+    ...base,
+    scope: 'read-only',
+    captchas: [{ kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [], submitTrigger: true }],
+  });
+  assert.match(readOnlySubmitPending, /read-only; do not submit the form/);
+  assert.match(readOnlySubmitPending, /done \{ goalAchieved: false \}/);
+  assert.doesNotMatch(readOnlySubmitPending, /Submit the form once/);
+
+  const readOnlyPending = buildObservation({
+    ...base,
+    scope: 'read-only',
+    captchas: [{ kind: 'turnstile', state: 'pending', hasToken: false, ref: null, refs: [] }],
+  });
+  assert.match(readOnlyPending, /read-only; do not submit the form/);
+  assert.doesNotMatch(readOnlyPending, /submit once to trigger/);
+
+  const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  let queries = 0;
+  const loop = new AgentLoop({
+    cdpController: {
+      beginSession: async () => {},
+      endSession: async () => {},
+      takeSnapshot: async () => ({
+        url: tab.url,
+        title: tab.title,
+        visibleText: '보안 확인',
+        interactiveElements: [],
+        captchas: [{ kind: 'hcaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+      }),
+    },
+  });
+  const result = await loop.start({
+    goal: '내용 확인',
+    scope: 'read-only',
+    targetTabId: 1,
+    vision: false,
+    bridgeClient: {
+      queryAction: async () => {
+        queries += 1;
+        return {
+          success: true,
+          action: extractAndValidateAction(JSON.stringify({
+            action: 'done',
+            message: 'hcaptcha 챌린지로 인해 읽기 전용 실행을 완료할 수 없습니다.',
+            goalAchieved: false,
+          })),
+        };
+      },
+      stop() {},
+    },
+  });
+  assert.equal(loop.isPaused, false);
+  assert.equal(queries, 1);
+  assert.equal(result.success, false);
+});
+
+test('interactive challenge guidance forbids guessing after resume and tracks full challenge list', async () => {
+  const prompt = buildSessionPreamble({ goal: '가입하기' });
+  assert.match(prompt, /never try to solve a challenge yourself/);
+  assert.match(prompt, /if the challenge is still showing after resume/);
+
+  const interactiveLine = formatCaptchaLines([
+    { kind: 'recaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] },
+  ], { interactive: true })[0];
+  assert.match(interactiveLine, /Do not try to solve it yourself/);
+  assert.match(interactiveLine, /done \{ goalAchieved: false \}/);
+
+  const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  let snapshotIndex = 0;
+  const snapshots = [
+    {
+      url: tab.url,
+      title: tab.title,
+      visibleText: '보안 확인',
+      interactiveElements: [],
+      captchas: [{ kind: 'recaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] }],
+    },
+    {
+      url: tab.url,
+      title: tab.title,
+      visibleText: '보안 확인 2',
+      interactiveElements: [],
+      captchas: [
+        { kind: 'recaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] },
+        { kind: 'recaptcha', state: 'challenge', hasToken: false, ref: null, refs: [] },
+      ],
+    },
+    {
+      url: tab.url,
+      title: tab.title,
+      visibleText: '완료',
+      interactiveElements: [],
+      captchas: [{ kind: 'recaptcha', state: 'solved', hasToken: true, ref: null, refs: [] }],
+    },
+  ];
+  let pauseCount = 0;
+  let queries = 0;
+  const loop = new AgentLoop({
+    cdpController: {
+      beginSession: async () => {},
+      endSession: async () => {},
+      takeSnapshot: async () => snapshots[Math.min(snapshotIndex++, snapshots.length - 1)],
+    },
+    onPauseStateChange: (state) => {
+      if (state === 'paused') pauseCount += 1;
+    },
+  });
+  const running = loop.start({
+    goal: '가입하기',
+    targetTabId: 1,
+    vision: false,
+    bridgeClient: {
+      queryAction: async () => {
+        queries += 1;
+        return {
+          success: true,
+          action: extractAndValidateAction(JSON.stringify({ action: 'done', message: '완료', goalAchieved: true })),
+        };
+      },
+      stop() {},
+    },
+  });
+  for (let attempt = 0; attempt < 200 && pauseCount < 1; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(pauseCount, 1);
+  assert.equal(loop.resume('첫 번째 확인'), true);
+  for (let attempt = 0; attempt < 200 && pauseCount < 2; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(pauseCount, 2);
+  assert.equal(queries, 0);
+  assert.equal(loop.resume('두 번째도 완료'), true);
+  assert.equal((await running).success, true);
+  assert.equal(queries, 1);
+});
+
+test('plain generic containers without token fields are preserved alongside solved and submit-trigger widgets', () => {
+  const summary = summarizeCaptchas({
+    widgets: [
+      { kind: 'recaptcha', hasToken: true, seen: true },
+      { kind: 'recaptcha', hasToken: false, seen: true },
+      { kind: 'recaptcha', hasToken: null, submitTrigger: true, seen: true },
+      { kind: 'recaptcha', hasToken: null, seen: true },
+    ],
+    elements: [],
+  });
+  assert.deepEqual(summary, [
+    { kind: 'recaptcha', state: 'solved', hasToken: true, ref: null, refs: [] },
+    { kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [], submitTrigger: true },
+    { kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] },
+  ]);
+
+  const formA = {};
+  const formB = {};
+  const tokenA = {
+    ...fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' }),
+    form: formA,
+    closest: (sel) => (sel === 'form' ? formA : null),
+  };
+  const containerA = {
+    ...fakeElement({ className: 'g-recaptcha' }),
+    form: formA,
+    closest: (sel) => (sel === 'form' ? formA : null),
+    contains: () => false,
+  };
+  const containerB = {
+    ...fakeElement({ className: 'g-recaptcha' }),
+    form: formB,
+    closest: (sel) => (sel === 'form' ? formB : null),
+    contains: () => false,
+  };
+  const hostWidgets = withPageDocument({
+    url: 'https://shop.example/multi',
+    pathname: '/multi',
+    document: fakeDocument({
+      response: [tokenA],
+      '.g-recaptcha': [containerA, containerB],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.equal(hostWidgets.length, 2);
+  assert.deepEqual(summarizeCaptchas({ widgets: hostWidgets, elements: [] }), [
+    { kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] },
+    { kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] },
+  ]);
 });

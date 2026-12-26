@@ -272,6 +272,7 @@ export function detectCaptchaWidgets() {
     verifying: entry.verifying,
     challengeVisible: entry.challengeVisible,
     source: entry.source,
+    ...(entry._container ? { hasContainer: true } : {}),
     ...(entry.submitTrigger ? { submitTrigger: true } : {}),
     seen: Boolean(entry.seen),
   }));
@@ -325,6 +326,7 @@ function createCaptchaEntry(kind) {
     verifying: false,
     challengeVisible: false,
     seen: false,
+    hasContainer: false,
     submitTrigger: false,
     frameId: '',
     refs: [],
@@ -344,6 +346,7 @@ function mergeCaptchaFields(target, source) {
   else if (source.checkboxChecked === false && target.checkboxChecked !== true) target.checkboxChecked = false;
   if (source.verifying === true) target.verifying = true;
   if (source.challengeVisible === true) target.challengeVisible = true;
+  if (source.hasContainer === true) target.hasContainer = true;
   if (source.submitTrigger === true) target.submitTrigger = true;
   if (source.frameId && !target.frameId) target.frameId = source.frameId;
   for (const ref of source.refs || []) addEntryRef(target, ref);
@@ -458,6 +461,7 @@ function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
   for (let gi = 0; gi < genericEntries.length; gi += 1) {
     if (!genericEntries[gi].submitTrigger) continue;
     const tokenTarget = entries.find((entry) => !entry.submitTrigger
+      && !entry.hasContainer
       && entry.hasToken === false
       && entry.checkboxChecked === null
       && !entry.verifying
@@ -474,10 +478,10 @@ function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
     if (genericEntries[gi].submitTrigger) unconsumedSubmitGenerics.push(genericEntries[gi]);
     else plainGenerics.push(genericEntries[gi]);
   }
-  const unmatchedEntryCount = entries.length - consumedGenerics.size;
+  const absorbableCount = entries.filter((entry) => !entry.submitTrigger && !entry.hasContainer && entry.hasToken !== true).length;
   for (const entry of unconsumedSubmitGenerics) entries.push(entry);
-  if (unmatchedEntryCount < plainGenerics.length) {
-    for (const entry of plainGenerics.slice(unmatchedEntryCount)) entries.push(entry);
+  if (absorbableCount < plainGenerics.length) {
+    for (const entry of plainGenerics.slice(absorbableCount)) entries.push(entry);
   }
 
   for (const signal of challengeSignals) {
@@ -565,9 +569,13 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
       || (a.ref ?? Infinity) - (b.ref ?? Infinity));
 }
 
+export function manualCaptchasOf(captchas) {
+  if (!Array.isArray(captchas)) return [];
+  return captchas.filter((entry) => entry?.state === 'challenge');
+}
+
 export function manualCaptchaOf(captchas) {
-  if (!Array.isArray(captchas)) return null;
-  return captchas.find((entry) => entry?.state === 'challenge') || null;
+  return manualCaptchasOf(captchas)[0] || null;
 }
 
 export function needsManualCaptcha(captchas) {
@@ -587,7 +595,7 @@ export function captchaSignature(captchas) {
     .join(';');
 }
 
-export function formatCaptchaLines(captchas, { interactive = true } = {}) {
+export function formatCaptchaLines(captchas, { interactive = true, readOnly = false } = {}) {
   if (!Array.isArray(captchas) || !captchas.length) return [];
   const kindTotals = new Map();
   for (const entry of captchas) {
@@ -606,26 +614,48 @@ export function formatCaptchaLines(captchas, { interactive = true } = {}) {
         lines.push(`${label} solved${entry.hasToken ? ' (token ready)' : ''}.`);
         break;
       case 'checkbox':
-        lines.push(entry.ref != null
-          ? `${label} checkbox is not verified yet (ref ${entry.ref}). Click ref ${entry.ref} once, then wait for the next observation before submitting.`
-          : `${label} checkbox is present but no clickable ref was read. Click the visible checkbox with click_at from a screenshot when one is attached, then wait for the next observation.`);
+        if (readOnly) {
+          lines.push(`${label} checkbox is not verified yet${refNote}. This run is read-only; do not click it. If it blocks the goal, finish with done { goalAchieved: false }.`);
+        } else {
+          lines.push(entry.ref != null
+            ? `${label} checkbox is not verified yet (ref ${entry.ref}). Click ref ${entry.ref} once, then wait for the next observation before submitting.`
+            : `${label} checkbox is present but no clickable ref was read. Click the visible checkbox with click_at from a screenshot when one is attached, then wait for the next observation.`);
+        }
         break;
       case 'verifying':
         lines.push(`${label} verification is in progress. Wait for the next observation; do not click or submit yet.`);
         break;
       case 'challenge':
-        lines.push(`${label} challenge is showing and needs a person to complete it in the page${interactive ? '' : ' before the goal can continue'}.`);
+        if (readOnly) {
+          lines.push(`${label} challenge is showing and needs a person to complete it in the page before the goal can continue. This run is read-only; do not try to solve it, and finish with done { goalAchieved: false } if it blocks the goal.`);
+        } else if (interactive) {
+          lines.push(`${label} challenge is showing and needs a person to complete it in the page. Do not try to solve it yourself; finish with done { goalAchieved: false } unless the user note directs another path.`);
+        } else {
+          lines.push(`${label} challenge is showing and needs a person to complete it in the page before the goal can continue. Do not try to solve it yourself; finish with done { goalAchieved: false }.`);
+        }
         break;
       case 'pending':
-        lines.push(entry.submitTrigger
-          ? `${label} runs when the form is submitted (no token until you click submit). Submit the form once when ready, then wait for the next observation; do not submit repeatedly.`
-          : `${label} token is not ready yet (invisible or managed check). Wait briefly once and recheck; if the token is still empty after waiting and the form is ready, submit once to trigger on-submit execution, then wait for the next observation instead of submitting repeatedly.`);
+        if (readOnly) {
+          lines.push(`${label} token is not ready yet. This run is read-only; do not submit the form. If it blocks the goal, finish with done { goalAchieved: false }.`);
+        } else {
+          lines.push(entry.submitTrigger
+            ? `${label} runs when the form is submitted (no token until you click submit). Submit the form once when ready, then wait for the next observation; do not submit repeatedly.`
+            : `${label} token is not ready yet (invisible or managed check). Wait briefly once and recheck; if the token is still empty after waiting and the form is ready, submit once to trigger on-submit execution, then wait for the next observation instead of submitting repeatedly.`);
+        }
         break;
       case 'input':
-        lines.push(`text captcha input${refNote} needs the code shown on the page.`);
+        if (readOnly) {
+          lines.push(`text captcha input${refNote} is present. This run is read-only; do not type into it. If it blocks the goal, finish with done { goalAchieved: false }.`);
+        } else {
+          lines.push(`text captcha input${refNote} needs the code shown on the page.`);
+        }
         break;
       default:
-        lines.push(`${label} widget frame is present but its state could not be read. If a checkbox is visible in a screenshot, click it with click_at and then wait; otherwise wait and re-observe.`);
+        if (readOnly) {
+          lines.push(`${label} widget frame is present but its state could not be read. This run is read-only; do not click it. If it blocks the goal, finish with done { goalAchieved: false }.`);
+        } else {
+          lines.push(`${label} widget frame is present but its state could not be read. If a checkbox is visible in a screenshot, click it with click_at and then wait; otherwise wait and re-observe.`);
+        }
         break;
     }
   }

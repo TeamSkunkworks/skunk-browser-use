@@ -25,7 +25,7 @@ import { hashText, pageSignature, stallSignature } from '../snapshot/page-finger
 import { observationEntries } from '../snapshot/dom-snapshot.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from '../../shared/read-result-limits.js';
 import { dispatchActionSwitch } from './agent-action-dispatch.js';
-import { captchaSignature, manualCaptchaOf } from '../captcha/captcha-detection.js';
+import { captchaSignature, manualCaptchasOf } from '../captcha/captcha-detection.js';
 
 const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 
@@ -1358,11 +1358,12 @@ export class AgentLoop {
         if (!observation) continue;
         if (observation.result) return observation.result;
 
-        const manualCaptcha = manualCaptchaOf(observation.snapshot?.captchas);
+        const manualCaptchas = manualCaptchasOf(observation.snapshot?.captchas);
+        const manualCaptcha = manualCaptchas[0] || null;
         if (!manualCaptcha) {
           this.captchaManualKey = '';
-        } else if (!this.isScheduled && !this.mcpGoal) {
-          const captchaKey = captchaSignature([manualCaptcha]);
+        } else if (this.scope !== 'read-only' && !this.isScheduled && !this.mcpGoal) {
+          const captchaKey = captchaSignature(manualCaptchas);
           if (this.captchaManualKey !== captchaKey) {
             this.captchaManualKey = captchaKey;
             this.restoreStepState(observation.stepBackup);

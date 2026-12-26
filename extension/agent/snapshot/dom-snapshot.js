@@ -710,21 +710,26 @@ export function getFrameContextScript() {
     };
     const { registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(styleOf);
     const roots = new Set();
+    let opacityHidden = false;
     for (let el = this; el; el = parentNodeOf(el)) {
       const root = el.getRootNode();
       if (!roots.has(root)) {
         roots.add(root);
         registerCollapsedPanels(root);
       }
+      if (!opacityHidden) {
+        const elStyle = styleOf(el);
+        const opacity = elStyle?.opacity === '' || elStyle?.opacity == null ? 1 : Number(elStyle.opacity);
+        if (opacity === 0) opacityHidden = true;
+      }
     }
     const ownStyle = styleOf(this);
     const ownRect = this.getBoundingClientRect();
-    const ownOpacity = ownStyle?.opacity === '' || ownStyle?.opacity == null ? 1 : Number(ownStyle.opacity);
     const hostHidden = !(ownRect.width > 0 && ownRect.height > 0)
       || ownStyle?.display === 'none'
       || ownStyle?.visibility === 'hidden'
       || ownStyle?.visibility === 'collapse'
-      || ownOpacity === 0
+      || opacityHidden
       || (typeof this.checkVisibility === 'function' && !this.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     const box = clipBoxOf(this, true, true, true);
     const context = { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };

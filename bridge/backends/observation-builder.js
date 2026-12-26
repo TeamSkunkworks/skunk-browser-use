@@ -415,6 +415,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
   }
   const captchaLines = formatCaptchaLines(captchas, {
     interactive: scope !== 'read-only' && !isScheduled && !mcpGoal && !mcpAllowedHosts,
+    readOnly: scope === 'read-only',
   });
   if (captchaLines.length) {
     prompt += `\nCaptchas (extension-checked; token values are never included):\n${captchaLines.map((line) => `- ${line}`).join('\n')}\n`;
