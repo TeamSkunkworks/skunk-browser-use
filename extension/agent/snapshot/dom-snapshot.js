@@ -725,11 +725,23 @@ export function getFrameContextScript() {
     }
     const ownStyle = styleOf(this);
     const ownRect = this.getBoundingClientRect();
+    const view = this.ownerDocument?.defaultView;
+    const scrollX = Number.isFinite(view?.scrollX) ? view.scrollX : 0;
+    const scrollY = Number.isFinite(view?.scrollY) ? view.scrollY : 0;
+    const rectRight = Number.isFinite(ownRect.right) ? ownRect.right : ownRect.left + ownRect.width;
+    const rectBottom = Number.isFinite(ownRect.bottom) ? ownRect.bottom : ownRect.top + ownRect.height;
+    const isFixed = ownStyle?.position === 'fixed';
+    const offscreen = isFixed
+      ? (rectRight <= 0 || rectBottom <= 0
+        || (Number.isFinite(view?.innerWidth) && view.innerWidth > 0 && ownRect.left >= view.innerWidth)
+        || (Number.isFinite(view?.innerHeight) && view.innerHeight > 0 && ownRect.top >= view.innerHeight))
+      : (rectRight + scrollX <= 0 || rectBottom + scrollY <= 0);
     const hostHidden = !(ownRect.width > 0 && ownRect.height > 0)
       || ownStyle?.display === 'none'
       || ownStyle?.visibility === 'hidden'
       || ownStyle?.visibility === 'collapse'
       || opacityHidden
+      || offscreen
       || (typeof this.checkVisibility === 'function' && !this.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     const box = clipBoxOf(this, true, true, true);
     const context = { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };

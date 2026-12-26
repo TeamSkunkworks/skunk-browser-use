@@ -525,6 +525,24 @@ export function formatObservation(snapshot) {
   const elements = lines.slice(0, ELEMENT_LIMIT).join('\n');
   const unreadFrameCount = Array.isArray(snapshot?.unreadFrames) ? snapshot.unreadFrames.filter(Boolean).length : 0;
   const observationIncomplete = Boolean(snapshot?.observationIncomplete) || unreadFrameCount > 0;
+  const captchas = Array.isArray(snapshot?.captchas)
+    ? snapshot.captchas
+      .filter((entry) => entry && typeof entry === 'object' && typeof entry.kind === 'string' && entry.kind)
+      .map((entry) => {
+        const refs = Array.isArray(entry.refs)
+          ? entry.refs.map(Number).filter((ref) => Number.isInteger(ref) && ref > 0)
+          : [];
+        const ref = Number.isInteger(Number(entry.ref)) && Number(entry.ref) > 0 ? Number(entry.ref) : (refs[0] ?? null);
+        return {
+          kind: entry.kind,
+          state: typeof entry.state === 'string' ? entry.state : 'unknown',
+          hasToken: Boolean(entry.hasToken),
+          ref,
+          refs,
+          ...(entry.submitTrigger ? { submitTrigger: true } : {}),
+        };
+      })
+    : [];
   return {
     url: publicPageUrl(snapshot?.url || ''),
     title: clipAppendEllipsis(snapshot?.title || '', 300),
@@ -538,6 +556,7 @@ export function formatObservation(snapshot) {
     dialog: snapshot?.dialogMessage
       ? { type: snapshot.dialogType || 'alert', message: clipAppendEllipsis(snapshot.dialogMessage, 500) }
       : null,
+    captchas,
   };
 }
 

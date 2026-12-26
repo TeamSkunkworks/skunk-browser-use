@@ -311,8 +311,9 @@ function elementKeyFields(el) {
 function captchaStateOf(entry) {
   if (entry.challengeVisible) return 'challenge';
   if (entry.verifying) return 'verifying';
+  if (entry.hasToken === true) return 'solved';
+  if (entry.checkboxChecked === true) return entry.hasToken === false ? 'verifying' : 'solved';
   if (entry.checkboxChecked === false) return 'checkbox';
-  if (entry.hasToken !== false && (entry.hasToken === true || entry.checkboxChecked === true)) return 'solved';
   if (entry.kind === 'text') return 'input';
   if (entry.seen) return 'pending';
   return 'unknown';

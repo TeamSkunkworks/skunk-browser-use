@@ -19,6 +19,7 @@ import { pageSignature } from '../extension/agent/snapshot/page-fingerprint.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { getFrameContextScript } from '../extension/agent/snapshot/dom-snapshot.js';
+import { formatObservation } from '../extension/mcp/mcp-panel.js';
 
 test('captchaKindOfUrl recognizes provider frames and rejects lookalikes', () => {
   assert.equal(captchaKindOfUrl('https://www.google.com/recaptcha/api2/anchor?k=site'), 'recaptcha');
@@ -269,8 +270,8 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
   const nested = await ctl.frameContext({ tabId: 1 }, 'inner', new Map([['top', ''], ['outer', 'top'], ['inner', 'outer']]), new Map());
   assert.equal(nested.hostHidden, true);
 
-  const evalFrameContext = (el, style) => {
-    const view = { getComputedStyle: () => style };
+  const evalFrameContext = (el, style, viewOverrides = {}) => {
+    const view = { getComputedStyle: () => style, ...viewOverrides };
     Object.assign(el, {
       ownerDocument: { defaultView: view },
       getRootNode: () => ({ querySelectorAll: () => [] }),
@@ -287,6 +288,19 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
   assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '0' }).hostHidden, true);
   assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }), checkVisibility: () => false }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
   assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
+  assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: -9999, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
+  assert.equal(evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: -9999, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '1' }).hostHidden, true);
+  assert.equal(evalFrameContext(
+    { getBoundingClientRect: () => ({ left: 2000, top: 0, width: 300, height: 400 }) },
+    { display: 'block', visibility: 'visible', opacity: '1', position: 'fixed' },
+    { innerWidth: 1280, innerHeight: 800 },
+  ).hostHidden, true);
+  assert.equal('hostHidden' in evalFrameContext(
+    { getBoundingClientRect: () => ({ left: 0, top: -500, width: 300, height: 400 }) },
+    { display: 'block', visibility: 'visible', opacity: '1' },
+    { scrollY: 1000 },
+  ), false);
+  assert.equal('hostHidden' in evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 1200, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '1' }), false);
   assert.equal('hostHidden' in evalFrameContext({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 400 }) }, { display: 'block', visibility: 'visible', opacity: '1' }), false);
 
   const ancestorStyleMap = new WeakMap();
@@ -383,10 +397,19 @@ test('same-provider widgets report each widget separately and wait for token on 
     { kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 2, refs: [2] },
   ]);
 
-  const [pending] = summarizeCaptchas({
+  const [verifying] = summarizeCaptchas({
     widgets: [{ kind: 'recaptcha', hasToken: false }, { kind: 'recaptcha', checkboxChecked: true }],
   });
-  assert.equal(pending.state, 'pending');
+  assert.equal(verifying.state, 'verifying');
+  assert.match(formatCaptchaLines([verifying])[0], /Wait for the next observation; do not click or submit yet/);
+
+  const [tokenReady] = summarizeCaptchas({
+    widgets: [{ kind: 'recaptcha', hasToken: true }, { kind: 'recaptcha', checkboxChecked: false }],
+  });
+  assert.equal(tokenReady.state, 'solved');
+  assert.equal(tokenReady.hasToken, true);
+  assert.doesNotMatch(formatCaptchaLines([tokenReady])[0], /click/i);
+
   const [solved] = summarizeCaptchas({
     widgets: [{ kind: 'recaptcha', hasToken: true }, { kind: 'recaptcha', checkboxChecked: true }],
   });
@@ -1163,4 +1186,23 @@ test('plain generic containers without token fields are preserved alongside solv
     { kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] },
     { kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] },
   ]);
+});
+
+test('MCP formatObservation includes sanitized captcha state without token values', () => {
+  const observation = formatObservation({
+    url: 'https://shop.example/join',
+    title: 'Join',
+    visibleText: '가입',
+    interactiveElements: [],
+    captchas: [
+      { kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 12, refs: [12], token: 'secret-token-value' },
+      { kind: 'turnstile', state: 'pending', hasToken: false, ref: null, refs: [], submitTrigger: true },
+    ],
+  });
+  assert.deepEqual(observation.captchas, [
+    { kind: 'recaptcha', state: 'checkbox', hasToken: false, ref: 12, refs: [12] },
+    { kind: 'turnstile', state: 'pending', hasToken: false, ref: null, refs: [], submitTrigger: true },
+  ]);
+  assert.equal(JSON.stringify(observation).includes('secret-token-value'), false);
+  assert.deepEqual(formatObservation(null).captchas, []);
 });
