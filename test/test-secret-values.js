@@ -2390,12 +2390,28 @@ test('buildFindScript redacts body secrets, select options/values, and sensitive
   select.options = [
     { label: 'Basic', text: 'Basic', textContent: 'Basic', value: 'basic' },
     { label: 'Account 123456789012', text: 'Account 123456789012', textContent: 'Account 123456789012', value: 'sk_live_abcdefghijklmnop' },
+    { text: 'Fallback 987654321098', value: 'fallback' },
+    { label: 'api_key: labelsecret99', text: 'api_key: labelsecret99', value: 'api-key' },
   ];
+  Object.defineProperty(select, 'textContent', {
+    get() {
+      throw new Error('select textContent should not be read when options exist');
+    },
+  });
+  Object.defineProperty(select, 'innerText', {
+    get() {
+      throw new Error('select innerText should not be read when options exist');
+    },
+  });
   assert.equal(runFindValueScript('123456789012', select).ok, false);
+  assert.equal(runFindValueScript('987654321098', select).ok, false);
+  assert.equal(runFindValueScript('labelsecret99', select).ok, false);
   assert.equal(runFindValueScript('sk_live_abcdefghijklmnop', select).ok, false);
   const selectBasic = runFindValueScript('Basic', select);
   assert.equal(selectBasic.ok, true);
   assert.equal(selectBasic.text.includes('123456789012'), false);
+  assert.equal(selectBasic.text.includes('987654321098'), false);
+  assert.equal(selectBasic.text.includes('labelsecret99'), false);
   assert.equal(selectBasic.text.includes('sk_live_'), false);
 
   const selectNoOptions = findValueElement('select', { id: 'raw-select', value: 'api_key: mysecret123', text: 'Card 4111 2222 3333 4444' });

@@ -138,14 +138,15 @@ export function buildFindScript(query, storedSecretValues = []) {
       const maskedValue = isSelect
         ? maskSelectValue(maskSensitivePlainText(redactSensitiveBodyText(val)))
         : maskSensitivePlainText(redactSensitiveBodyText(val));
-      const text = isSelect || (!el.childNodes && !el.shadowRoot)
-        ? (el.textContent || el.innerText || '')
-        : safeContainerText(el);
       const maskedText = isSelect
         ? (el.options && el.options.length
           ? Array.from(el.options, (opt) => maskSelectOptionLabel(redactSensitiveBodyText(clean(opt.label || opt.text || opt.textContent || '')))).filter(Boolean).join(' ')
-          : maskSelectOptionLabel(redactSensitiveBodyText(clean(text))))
-        : maskSensitivePlainText(redactSensitiveBodyText(clean(text)));
+          : maskSelectOptionLabel(redactSensitiveBodyText(clean(el.textContent || el.innerText || ''))))
+        : maskSensitivePlainText(redactSensitiveBodyText(clean(
+          !el.childNodes && !el.shadowRoot
+            ? (el.textContent || el.innerText || '')
+            : safeContainerText(el),
+        )));
       return [...base, maskedText, maskedValue];
     }
     function blobOf(el) {
