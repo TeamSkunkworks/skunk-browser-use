@@ -197,7 +197,11 @@ export function detectCaptchaWidgets() {
       matchedContainers.add(el);
       continue;
     }
-    const unmatchedToken = widgets.find((w) => w.kind === kind && !w._container && w._tokenEl && typeof el.contains !== 'function');
+    const unmatchedToken = widgets.find((w) => w.kind === kind
+      && !w._container
+      && w._tokenEl
+      && typeof el.contains !== 'function'
+      && (!elForm || !ownerFormOf(w._tokenEl) || ownerFormOf(w._tokenEl) === elForm));
     if (unmatchedToken) {
       unmatchedToken._container = el;
       if (submitTrigger) unmatchedToken.submitTrigger = true;
@@ -454,7 +458,7 @@ function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
   for (let gi = 0; gi < genericEntries.length; gi += 1) {
     if (!genericEntries[gi].submitTrigger) continue;
     const tokenTarget = entries.find((entry) => !entry.submitTrigger
-      && entry.hasToken !== null
+      && entry.hasToken === false
       && entry.checkboxChecked === null
       && !entry.verifying
       && !entry.challengeVisible
@@ -463,10 +467,17 @@ function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
     tokenTarget.submitTrigger = true;
     consumedGenerics.add(gi);
   }
-  const remainingGenerics = genericEntries.filter((_entry, index) => !consumedGenerics.has(index));
+  const unconsumedSubmitGenerics = [];
+  const plainGenerics = [];
+  for (let gi = 0; gi < genericEntries.length; gi += 1) {
+    if (consumedGenerics.has(gi)) continue;
+    if (genericEntries[gi].submitTrigger) unconsumedSubmitGenerics.push(genericEntries[gi]);
+    else plainGenerics.push(genericEntries[gi]);
+  }
   const unmatchedEntryCount = entries.length - consumedGenerics.size;
-  if (unmatchedEntryCount < remainingGenerics.length) {
-    for (const entry of remainingGenerics.slice(unmatchedEntryCount)) entries.push(entry);
+  for (const entry of unconsumedSubmitGenerics) entries.push(entry);
+  if (unmatchedEntryCount < plainGenerics.length) {
+    for (const entry of plainGenerics.slice(unmatchedEntryCount)) entries.push(entry);
   }
 
   for (const signal of challengeSignals) {

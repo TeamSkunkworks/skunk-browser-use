@@ -705,6 +705,73 @@ test('on-submit reCAPTCHA v3 buttons and pending checks allow triggering submiss
     refs: [],
     submitTrigger: true,
   }]);
+
+  const solvedForm = {};
+  const pendingForm = {};
+  const solvedFormToken = {
+    ...fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: 'solved-token' }),
+    form: solvedForm,
+    closest: (sel) => (sel === 'form' ? solvedForm : null),
+  };
+  const secondFormSubmitBtn = {
+    ...fakeElement({ className: 'g-recaptcha', attrs: { 'data-sitekey': 'site-key-2', type: 'submit' } }),
+    tagName: 'BUTTON',
+    type: 'submit',
+    form: pendingForm,
+    closest: (sel) => (sel === 'form' ? pendingForm : null),
+    contains: () => false,
+  };
+  const twoFormWidgets = withPageDocument({
+    url: 'https://shop.example/account',
+    pathname: '/account',
+    document: fakeDocument({
+      response: [solvedFormToken],
+      '.g-recaptcha': [secondFormSubmitBtn],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(summarizeCaptchas({ widgets: twoFormWidgets, elements: [] }), [
+    {
+      kind: 'recaptcha',
+      state: 'solved',
+      hasToken: true,
+      ref: null,
+      refs: [],
+    },
+    {
+      kind: 'recaptcha',
+      state: 'pending',
+      hasToken: false,
+      ref: null,
+      refs: [],
+      submitTrigger: true,
+    },
+  ]);
+
+  const twoFormWithBadgeWidgets = withPageDocument({
+    url: 'https://shop.example/account',
+    pathname: '/account',
+    document: fakeDocument({
+      response: [solvedFormToken, outsideToken],
+      '.g-recaptcha': [secondFormSubmitBtn],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(summarizeCaptchas({ widgets: twoFormWithBadgeWidgets, elements: [] }), [
+    {
+      kind: 'recaptcha',
+      state: 'solved',
+      hasToken: true,
+      ref: null,
+      refs: [],
+    },
+    {
+      kind: 'recaptcha',
+      state: 'pending',
+      hasToken: false,
+      ref: null,
+      refs: [],
+      submitTrigger: true,
+    },
+  ]);
 });
 
 test('Turnstile interactive challenge pauses interactive runs and notifies scheduled and MCP runs', async () => {
