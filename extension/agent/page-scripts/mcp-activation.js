@@ -54,7 +54,7 @@ function installActivationGuard(hosts) {
     const form = event.target;
     const submitter = event.submitter;
     if (!(form instanceof HTMLFormElement) || !allowedSource()) return block(event);
-    const method = submitter?.getAttribute('formmethod') ?? form.method;
+    const method = submitter?.getAttribute('formmethod') ?? form.getAttribute('method') ?? '';
     if (method.toLowerCase() === 'dialog') return;
     const target = submitter?.getAttribute('formtarget') ?? form.getAttribute('target') ?? baseTarget();
     const action = submitter?.getAttribute('formaction') ?? form.getAttribute('action');
