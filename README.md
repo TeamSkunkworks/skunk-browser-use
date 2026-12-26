@@ -20,7 +20,7 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
 | `grok` | [Grok 지원 조건](#grok-지원-조건) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
-| `opencode` | [OpenCode](https://opencode.ai) 2.5.1 이상인 2.x | `opencode auth login`, `opencode auth list` |
+| `opencode` | [OpenCode](https://opencode.ai) (`--standalone`, `--archived` 지원) | `opencode auth login`, `opencode auth list` |
 | `meta` | [Muse Code](https://dev.meta.ai/docs/muse-code) 1.5.5 이상인 1.x | `muse login` 또는 `META_API_KEY` 환경 변수 |
 | `omp` | OMP (Oh My Pi) CLI | `omp login` 또는 공급자 API 키, `omp models` |
 
