@@ -76,6 +76,22 @@ test('findAgentCli resolves meta to muse binary and honors META_PATH', (t) => {
   assert.equal(findAgentCli('meta', { ...env, META_PATH: customPath })?.path, customPath);
 });
 
+test('findAgentCli resolves opencode.cmd wrapper entries on Windows', { skip: process.platform !== 'win32' }, (t) => {
+  for (const segments of [
+    ['@opencode', 'cli', 'bin', 'opencode.exe'],
+    ['opencode-ai', 'bin', 'opencode.exe'],
+  ]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-cli-find-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const wrapperPath = path.join(root, 'opencode.cmd');
+    const entryPath = path.join(root, 'node_modules', ...segments);
+    fs.mkdirSync(path.dirname(entryPath), { recursive: true });
+    fs.writeFileSync(wrapperPath, '');
+    fs.writeFileSync(entryPath, '', { mode: 0o755 });
+    assert.equal(findAgentCli('opencode', { PATH: root })?.path, wrapperPath);
+  }
+});
+
 function openCodeVersion() {
   return fakeProcess(['opencode v2.5.1']);
 }
