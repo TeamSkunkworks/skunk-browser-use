@@ -77,16 +77,25 @@ function hasClosingBackticks(s, from, run) {
   return false;
 }
 
+function hasOddBackslashes(s, index) {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && s[i] === '\\'; i--) count++;
+  return count % 2 === 1;
+}
+
 function splitRow(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  if (s.endsWith('|') && !hasOddBackslashes(s, s.length - 1)) s = s.slice(0, -1);
   const cells = [];
   let cell = '';
   let codeRun = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === '\\' && s[i + 1] === '|') {
+    if (c === '\\' && s[i + 1] === '\\') {
+      cell += '\\\\';
+      i++;
+    } else if (c === '\\' && s[i + 1] === '|') {
       cell += '|';
       i++;
     } else if (c === '\\' && s[i + 1] === '`' && !codeRun) {
