@@ -442,7 +442,7 @@ namespace AgyDesktop {
       if (!File.Exists(executable)) throw new InvalidOperationException("Application executable was not found.");
       CheckCancel(cancelPath);
       using (Process appProcess = Process.Start(new ProcessStartInfo {
-        FileName=executable, WorkingDirectory=Path.GetDirectoryName(executable), UseShellExecute=false
+        FileName=executable, WorkingDirectory=Path.GetDirectoryName(executable), UseShellExecute=true
       })) {}
       return new { detail="Started application. List windows or capture a desktop snapshot to inspect the result." };
     }
