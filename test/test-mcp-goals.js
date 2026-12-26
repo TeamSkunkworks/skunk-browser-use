@@ -1261,15 +1261,18 @@ test('MCP activation submit guard blocks external forms when input name="method"
       listeners.get(type).push({ handler, capture: Boolean(options?.capture) });
     },
   };
-  class FakeElement {}
-  class FakeHTMLFormElement extends FakeElement {
-    constructor(attrs = {}, clobbered = {}) {
-      super();
+  class FakeElement {
+    constructor(attrs = {}) {
       this._attrs = attrs;
-      Object.assign(this, clobbered);
     }
     getAttribute(name) {
       return Object.hasOwn(this._attrs, name) ? this._attrs[name] : null;
+    }
+  }
+  class FakeHTMLFormElement extends FakeElement {
+    constructor(attrs = {}, clobbered = {}) {
+      super(attrs);
+      Object.assign(this, clobbered);
     }
   }
   const location = { origin: 'https://example.com', href: 'https://example.com/page' };
@@ -1334,4 +1337,12 @@ test('MCP activation submit guard blocks external forms when input name="method"
   const allowedDialog = dispatchSubmit(realDialogForm);
   assert.equal(allowedDialog.defaultPrevented, false);
   assert.equal(allowedDialog.stopped, false);
+
+  const clobberedGetAttribute = new FakeHTMLFormElement(
+    { action: 'https://evil.com/steal' },
+    { getAttribute: { tagName: 'INPUT', name: 'getAttribute' } },
+  );
+  const blockedGetAttributeClobber = dispatchSubmit(clobberedGetAttribute);
+  assert.equal(blockedGetAttributeClobber.defaultPrevented, true);
+  assert.equal(blockedGetAttributeClobber.stopped, true);
 });
