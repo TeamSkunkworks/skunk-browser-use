@@ -776,14 +776,14 @@ test('concurrent host lookups for one frame share a single owner query', { timeo
 test('wait probe redacts sensitive body text and ignores inert subtrees', () => {
   const style = { display: 'block', visibility: 'visible', opacity: '1' };
   const textNode = (textContent) => ({ nodeType: 3, textContent });
-  const el = (tagName, childNodes, { inert = false, modal = false } = {}) => {
+  const el = (tagName, childNodes, { inert = false, modal = false, label = '' } = {}) => {
     const node = {
       nodeType: 1,
       tagName,
       inert,
       childNodes,
       hasAttribute: (name) => name === 'inert' && inert,
-      getAttribute: (name) => name === 'aria-modal' && modal ? 'true' : null,
+      getAttribute: (name) => name === 'aria-modal' && modal ? 'true' : name === 'aria-label' ? label : null,
       matches: (selector) => (selector === 'dialog:modal' && modal) || (selector === '[aria-modal="true"]' && modal),
       getBoundingClientRect: () => ({ width: 100, height: 40, left: 0, top: 0, right: 100, bottom: 40 }),
       checkVisibility: () => true,
@@ -817,6 +817,18 @@ test('wait probe redacts sensitive body text and ignores inert subtrees', () => 
   assert.equal(runProbe(secretDoc, 'Hunter2-Secret!').matched, false);
   assert.equal(runProbe(secretDoc, 'inert hidden text').matched, false);
   assert.equal(runProbe(secretDoc, 'visible text').matched, true);
+
+  const inertModal = el('DIALOG', [textNode('inert native modal text')], { inert: true, modal: true });
+  const inertModalDoc = makeDoc(el('BODY', [inertModal]), [inertModal]);
+  assert.equal(runProbe(inertModalDoc, 'inert native modal text').matched, false);
+
+  const sensitiveControl = el('PROGRESS', [
+    el('DIV', [el('BUTTON', [textNode('inert action text')])], { inert: true }),
+    el('BUTTON', [textNode('visible action text')]),
+  ], { label: 'Password' });
+  const controlDoc = makeDoc(el('BODY', [sensitiveControl]));
+  assert.equal(runProbe(controlDoc, 'inert action text').matched, false);
+  assert.equal(runProbe(controlDoc, 'visible action text').matched, true);
 
   const modal = el('DIALOG', [
     el('P', [textNode('sk_live_1234567890abcdef')]),

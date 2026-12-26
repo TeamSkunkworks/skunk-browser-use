@@ -37,17 +37,18 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
       function walk(node, parentShown = true, inertAncestor = false) {
         if (node.nodeType === 3) return parentShown && !inertAncestor ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|DATALIST|OPTION)$/i.test(node.tagName || '')) return '';
-        const inert = (inertAncestor || inertNode(node)) && !nativeModalNode(node);
+        const inert = inertNode(node) || (inertAncestor && !nativeModalNode(node));
         const style = getComputedStyle(node);
         if (hiddenStyle(style) || style.opacity === '0' || zeroAreaClip(style)) return '';
         if (isSensitiveValueControl(node)) {
           if (isEditableElement(node)) return '';
-          const actionsOf = (parent) => Array.from(visibleChildNodesOf(parent), (child) => {
+          const actionsOf = (parent, ancestorInert) => Array.from(visibleChildNodesOf(parent), (child) => {
             if (child.nodeType !== 1) return '';
-            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible', inert);
-            return actionsOf(child);
+            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible', ancestorInert);
+            const childInert = inertNode(child) || (ancestorInert && !nativeModalNode(child));
+            return actionsOf(child, childInert);
           }).join('');
-          return actionsOf(node);
+          return actionsOf(node, inert);
         }
         if (hasInheritedSensitiveAncestor(node)) return '';
         const shown = !inert && style.visibility === 'visible';
