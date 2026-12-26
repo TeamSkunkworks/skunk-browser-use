@@ -591,7 +591,7 @@ test('in-page detection recognizes visible Turnstile interactive challenges with
       pathname: '/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
       document: fakeDocument({ 'challenge-stage': [visibleBox] }),
     }, () => detectCaptchaWidgets());
-    assert.equal(stageOnly.find((w) => w.kind === 'turnstile')?.challengeVisible, true);
+    assert.equal(stageOnly.find((w) => w.kind === 'turnstile')?.challengeVisible, false);
 
     const checkboxStage = withPageDocument({
       url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
@@ -647,6 +647,64 @@ test('on-submit reCAPTCHA v3 buttons and pending checks allow triggering submiss
   const genericPendingLines = formatCaptchaLines([{ kind: 'recaptcha', state: 'pending', hasToken: false, ref: null, refs: [] }]);
   assert.match(genericPendingLines[0], /Wait briefly once and recheck/);
   assert.match(genericPendingLines[0], /submit once to trigger on-submit execution/);
+
+  const form = {};
+  const siblingToken = {
+    ...fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' }),
+    form,
+    closest: (sel) => (sel === 'form' ? form : null),
+  };
+  const siblingSubmitBtn = {
+    ...fakeElement({ className: 'g-recaptcha', attrs: { 'data-sitekey': 'site-key', type: 'submit' } }),
+    tagName: 'BUTTON',
+    type: 'submit',
+    form,
+    closest: (sel) => (sel === 'form' ? form : null),
+    contains: () => false,
+  };
+  const formWidgets = withPageDocument({
+    url: 'https://shop.example/contact',
+    pathname: '/contact',
+    document: fakeDocument({
+      response: [siblingToken],
+      '.g-recaptcha': [siblingSubmitBtn],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.equal(formWidgets.length, 1);
+  assert.equal(formWidgets[0]?.hasToken, false);
+  assert.equal(formWidgets[0]?.submitTrigger, true);
+
+  const formSummary = summarizeCaptchas({ widgets: formWidgets, elements: [] });
+  assert.deepEqual(formSummary, [{
+    kind: 'recaptcha',
+    state: 'pending',
+    hasToken: false,
+    ref: null,
+    refs: [],
+    submitTrigger: true,
+  }]);
+
+  const outsideToken = {
+    ...fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' }),
+    closest: () => null,
+  };
+  const outsideWidgets = withPageDocument({
+    url: 'https://shop.example/contact',
+    pathname: '/contact',
+    document: fakeDocument({
+      response: [outsideToken],
+      '.g-recaptcha': [siblingSubmitBtn],
+    }),
+  }, () => detectCaptchaWidgets());
+  const outsideSummary = summarizeCaptchas({ widgets: outsideWidgets, elements: [] });
+  assert.deepEqual(outsideSummary, [{
+    kind: 'recaptcha',
+    state: 'pending',
+    hasToken: false,
+    ref: null,
+    refs: [],
+    submitTrigger: true,
+  }]);
 });
 
 test('Turnstile interactive challenge pauses interactive runs and notifies scheduled and MCP runs', async () => {

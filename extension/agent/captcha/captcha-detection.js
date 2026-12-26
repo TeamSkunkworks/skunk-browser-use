@@ -109,12 +109,10 @@ export function detectCaptchaWidgets() {
     }
     const checkboxSelector = docKind === 'turnstile' ? '[role="checkbox"], input[type="checkbox"]' : '[role="checkbox"]';
     const checkboxes = [...document.querySelectorAll(checkboxSelector)];
-    let hasVisibleCheckbox = false;
     for (const el of checkboxes) {
       const checked = isCheckboxCheckedElement(el);
       const visible = isVisibleElement(el);
       if (!checked && !visible) continue;
-      if (visible) hasVisibleCheckbox = true;
       entry.seen = true;
       entry.checkboxChecked = entry.checkboxChecked === true || checked ? true : false;
     }
@@ -124,10 +122,7 @@ export function detectCaptchaWidgets() {
     } else if (docKind === 'hcaptcha') {
       entry.challengeVisible = [...document.querySelectorAll('#challenge-container, [data-hcaptcha-challenge], .challenge-container')].some(isVisibleElement);
     } else if (docKind === 'turnstile') {
-      const explicitChallenge = [...document.querySelectorAll('[data-turnstile-challenge], [class*="turnstile-challenge"], [class*="interactive-challenge"], [id*="challenge-dialog"], [class*="challenge-dialog"], .cf-challenge, .ctp-challenge, #turnstile-challenge')].some(isVisibleElement);
-      const stageVisible = [...document.querySelectorAll('#challenge-stage, .challenge-stage')].some(isVisibleElement);
-      const successVisible = [...document.querySelectorAll('#success, .success-icon, [data-testid="success"]')].some(isVisibleElement);
-      entry.challengeVisible = explicitChallenge || (stageVisible && !hasVisibleCheckbox && !entry.verifying && !successVisible && entry.checkboxChecked !== true);
+      entry.challengeVisible = [...document.querySelectorAll('[data-turnstile-challenge], [class*="turnstile-challenge"], [class*="interactive-challenge"], [id*="challenge-dialog"], [class*="challenge-dialog"], .cf-challenge, .ctp-challenge, #turnstile-challenge')].some(isVisibleElement);
     }
     if (entry.challengeVisible || entry.verifying) entry.seen = true;
     return [entry];
@@ -135,6 +130,11 @@ export function detectCaptchaWidgets() {
 
   const widgets = [];
   const matchedContainers = new Set();
+  const ownerFormOf = (el) => {
+    if (!el || typeof el !== 'object') return null;
+    if (el.form && typeof el.form === 'object') return el.form;
+    return typeof el.closest === 'function' ? el.closest('form') : null;
+  };
   const findKindForContainer = (el) => {
     const classes = String(el.className || '');
     if (classes.includes('cf-turnstile')) return 'turnstile';
@@ -184,6 +184,16 @@ export function detectCaptchaWidgets() {
     if (containing) {
       containing._container = el;
       if (submitTrigger) containing.submitTrigger = true;
+      matchedContainers.add(el);
+      continue;
+    }
+    const elForm = ownerFormOf(el);
+    const sameFormToken = elForm
+      ? widgets.find((w) => w.kind === kind && !w._container && w._tokenEl && ownerFormOf(w._tokenEl) === elForm)
+      : null;
+    if (sameFormToken) {
+      sameFormToken._container = el;
+      if (submitTrigger) sameFormToken.submitTrigger = true;
       matchedContainers.add(el);
       continue;
     }
@@ -440,8 +450,23 @@ function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
     if (!pairedFrames.has(fi)) entries.push(frameEntries[fi]);
   }
 
-  if (entries.length < genericEntries.length) {
-    for (const entry of genericEntries.slice(entries.length)) entries.push(entry);
+  const consumedGenerics = new Set();
+  for (let gi = 0; gi < genericEntries.length; gi += 1) {
+    if (!genericEntries[gi].submitTrigger) continue;
+    const tokenTarget = entries.find((entry) => !entry.submitTrigger
+      && entry.hasToken !== null
+      && entry.checkboxChecked === null
+      && !entry.verifying
+      && !entry.challengeVisible
+      && entry.refs.length === 0);
+    if (!tokenTarget) continue;
+    tokenTarget.submitTrigger = true;
+    consumedGenerics.add(gi);
+  }
+  const remainingGenerics = genericEntries.filter((_entry, index) => !consumedGenerics.has(index));
+  const unmatchedEntryCount = entries.length - consumedGenerics.size;
+  if (unmatchedEntryCount < remainingGenerics.length) {
+    for (const entry of remainingGenerics.slice(unmatchedEntryCount)) entries.push(entry);
   }
 
   for (const signal of challengeSignals) {
