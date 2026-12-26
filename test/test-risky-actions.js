@@ -11,7 +11,7 @@ import {
   originKeyOf,
   parseAllowedHosts,
 } from '../extension/agent/risky-actions.js';
-import { normalizeUrl } from '../extension/agent/loop/agent-loop.js';
+import { AgentLoop, normalizeUrl } from '../extension/agent/loop/agent-loop.js';
 import { clickNameSkeletons, latinSkeletons, mixesLatinWithCyrillicOrGreek } from '../extension/shared/confusables.js';
 
 test('parseAllowedHosts splits, lowercases, punycodes, and rejects non-hostnames', () => {
@@ -656,4 +656,74 @@ test('protocol-relative URLs take loopback only from the real host and URLs with
   assert.strictEqual(normalizeUrl('https://localhost@evil.com/'), null);
   assert.strictEqual(normalizeUrl('//evil.com/localhost:1'), 'https://evil.com/localhost:1');
   assert.strictEqual(normalizeUrl('//localhost:3000'), 'http://localhost:3000/');
+});
+
+test('click_at ignores ref and classifies inspected coordinate target', () => {
+  const currentUrl = 'https://shop.example.com/cart';
+  const state = createRiskyState({ allowedHosts: ['shop.example.com'] });
+  const safeRef = { ref: 1, tag: 'button', text: '취소', href: '' };
+  const riskyPoint = { activationBackendNodeId: 9, tag: 'button', text: '결제하기', href: '' };
+  const blockedPoint = { activationBackendNodeId: 10, tag: 'a', text: '외부 이동', resolvedHref: 'https://blocked.example.com/pay' };
+  const action = { action: 'click_at', ref: 1, x: 500, y: 300 };
+
+  assert.equal(
+    classifyRiskyAction({ action, targetElement: safeRef, inspectedElement: riskyPoint, currentUrl, state, normalizeUrl })?.kind,
+    'risky_click',
+  );
+  assert.deepEqual(
+    crossOriginDestinationUrls(action, { targetElement: safeRef, inspectedElement: blockedPoint, currentUrl, normalizeUrl }),
+    ['https://blocked.example.com/pay'],
+  );
+  assert.equal(
+    classifyRiskyAction({ action, targetElement: safeRef, inspectedElement: null, currentUrl, state, normalizeUrl })?.kind,
+    'unverified_click',
+  );
+});
+
+test('enforceRiskyAction inspects, blocks, and re-verifies coordinates for click_at even when ref is present', async () => {
+  const shopUrl = 'https://shop.example.com/cart';
+  const snapshot = { url: shopUrl, title: '', visibleText: '', interactiveElements: [] };
+  const safeRef = { ref: 1, tag: 'button', text: '취소', flags: {} };
+  const action = { action: 'click_at', ref: 1, x: 500, y: 300 };
+
+  const blockedHits = [];
+  const blockedLoop = new AgentLoop({
+    cdpController: {
+      inspectPoint: async (_tabId, point) => {
+        blockedHits.push(point);
+        return {
+          activationBackendNodeId: 11,
+          tag: 'a',
+          text: '이동',
+          resolvedHref: 'https://blocked.example.com/pay',
+        };
+      },
+    },
+    riskyHostRules: [{ host: 'blocked.example.com', mode: 'block' }],
+  });
+  const blockedResult = await blockedLoop.actionGuard.enforceRiskyAction(snapshot, action, safeRef);
+  assert.equal(blockedResult.status, 'blocked');
+  assert.deepEqual(blockedHits, [{ x: 500, y: 300 }]);
+
+  let inspectCount = 0;
+  const prompts = [];
+  const confirmLoop = new AgentLoop({
+    confirmRiskyActions: true,
+    cdpController: {
+      inspectPoint: async () => {
+        inspectCount += 1;
+        return inspectCount === 1
+          ? { activationBackendNodeId: 21, tag: 'button', text: '결제하기' }
+          : { activationBackendNodeId: 22, tag: 'button', text: '삭제하기' };
+      },
+    },
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  const confirmResult = await confirmLoop.actionGuard.enforceRiskyAction(snapshot, action, safeRef);
+  assert.deepEqual(prompts, ['risky_click']);
+  assert.equal(inspectCount, 2);
+  assert.equal(confirmResult.status, 'skip');
 });

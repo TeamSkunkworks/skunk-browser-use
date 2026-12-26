@@ -230,16 +230,17 @@ export class AgentActionGuard {
       }
     }
     let inspectedElement = null;
+    const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
     const needsPointInspect = (actionType === 'click_at' || actionType === 'click' || actionType === 'double_click' || actionType === 'right_click' || actionType === 'drag')
-      && (action?.ref === undefined || action?.ref === null || action?.ref === '')
+      && (actionType === 'click_at' || !hasRef)
       && action?.x != null
       && action?.y != null;
     if (needsPointInspect) {
       inspectedElement = await this.inspectPointTarget(action.x, action.y);
     }
-    let actionElement = targetElement;
-    if (this.tabs.goalHosts()?.length && action?.ref !== undefined && action?.ref !== null
-      && action.ref !== '' && typeof this.cdpController?.inspectRefDestination === 'function') {
+    let actionElement = actionType === 'click_at' ? null : targetElement;
+    if (actionType !== 'click_at' && this.tabs.goalHosts()?.length && hasRef
+      && typeof this.cdpController?.inspectRefDestination === 'function') {
       const currentTarget = await this.withRunTimeLimit(() => ignoreErrorAsync(
         () => this.cdpController.inspectRefDestination(this.tabs.targetTabId, {
           ref: action.ref, frameId: targetElement?.frameId, sessionId: targetElement?.sessionId,

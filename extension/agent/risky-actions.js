@@ -206,6 +206,10 @@ function safeLinkHref(href, base) {
 
 const LINK_CLICK_ACTIONS = new Set(['click', 'double_click', 'click_at', 'right_click']);
 
+function usesRefTarget(actionType, action) {
+  return actionType !== 'click_at' && action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
+}
+
 function linkDestinationUrls(action, { targetElement, inspectedElement, currentUrl, normalizeUrl, focusedDestination }) {
   const actionType = action?.action?.toLowerCase();
   if (actionType === 'navigate' || actionType === 'new_tab') {
@@ -215,7 +219,7 @@ function linkDestinationUrls(action, { targetElement, inspectedElement, currentU
   if (actionType === 'type' && Boolean(action.press_enter)) return [safeLinkHref(targetElement?.enterFormAction)];
   if (isActivationKeyPress(action)) return [safeLinkHref(focusedDestination)];
   if (!LINK_CLICK_ACTIONS.has(actionType)) return [];
-  const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
+  const hasRef = usesRefTarget(actionType, action);
   const element = hasRef ? targetElement : inspectedElement;
   if (!element) return [];
   const resolvedHref = typeof element.resolvedHref === 'string'
@@ -371,7 +375,7 @@ export function classifyRiskyAction({
   }
 
   if (actionType === 'click' || actionType === 'double_click' || actionType === 'click_at' || actionType === 'right_click') {
-    const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
+    const hasRef = usesRefTarget(actionType, action);
     const el = hasRef ? targetElement : inspectedElement;
     if (hasRef && !targetElement) {
       return { kind: 'unverified_click', action: actionType, actionLabel: t('risk.label.unverifiedClick'), targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
