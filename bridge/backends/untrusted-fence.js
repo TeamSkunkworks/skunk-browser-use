@@ -23,7 +23,7 @@ function neutralizeUntrustedMarkers(text) {
   const source = String(text || '');
   const found = new Map();
   for (const { skeleton, origin } of latinSkeletons(source)) {
-    for (const match of markerPhrases(skeleton)) {
+    for (const match of markerPhrases(skeleton, source, origin)) {
       const start = origin[match.index]?.start;
       const end = origin[match.end - 1]?.end;
       if (start == null || end == null || found.has(start)) continue;
@@ -49,7 +49,8 @@ const MARKER_BREAK = 0;
 const MARKER_WILD = 1;
 const MARKER_LATIN = 2;
 const MARKER_LOOKALIKE = 3;
-const MARKER_GAP = /\s+/y;
+const MARKER_GAP = /[\s\u2800]+/y;
+const INVISIBLE_GAP = /\p{Cf}/u;
 const MARKER_CLASS_CACHE_LIMIT = 4096;
 const markerClassCache = new Map();
 
@@ -123,15 +124,25 @@ function markerWordEnd(index, word, tables) {
   return i;
 }
 
-function markerPhraseAt(index, tables, skeleton) {
+function markerGapEnd(cursor, skeleton, source, origin) {
+  MARKER_GAP.lastIndex = cursor;
+  if (MARKER_GAP.test(skeleton)) return MARKER_GAP.lastIndex;
+  if (!source || !origin) return -1;
+  const prevEnd = origin[cursor - 1]?.end;
+  const nextStart = origin[cursor]?.start;
+  if (prevEnd == null || nextStart == null || prevEnd >= nextStart) return -1;
+  return INVISIBLE_GAP.test(source.slice(prevEnd, nextStart)) ? cursor : -1;
+}
+
+function markerPhraseAt(index, tables, skeleton, source, origin) {
   const startEnd = markerWordEnd(index, 'START', tables);
   const headEnd = startEnd >= 0 ? startEnd : markerWordEnd(index, 'END', tables);
   if (headEnd < 0) return null;
   let cursor = headEnd;
   for (const word of ['UNTRUSTED', 'PAGE', 'CONTENT']) {
-    MARKER_GAP.lastIndex = cursor;
-    if (!MARKER_GAP.test(skeleton)) return null;
-    cursor = markerWordEnd(MARKER_GAP.lastIndex, word, tables);
+    const wordStart = markerGapEnd(cursor, skeleton, source, origin);
+    if (wordStart < 0) return null;
+    cursor = markerWordEnd(wordStart, word, tables);
     if (cursor < 0) return null;
   }
   const head = skeleton.slice(index, headEnd);
@@ -139,7 +150,7 @@ function markerPhraseAt(index, tables, skeleton) {
   return { index, end: cursor, label };
 }
 
-function* markerPhrases(skeleton) {
+function* markerPhrases(skeleton, source, origin) {
   const tables = markerTables(skeleton);
   const { kind, next, n } = tables;
   let i = 0;
@@ -152,14 +163,17 @@ function* markerPhrases(skeleton) {
         continue;
       }
     }
-    const match = markerPhraseAt(i, tables, skeleton);
+    const match = markerPhraseAt(i, tables, skeleton, source, origin);
     if (match) yield match;
     i = match?.end ?? next[i];
   }
 }
 
 export function hasUntrustedFenceMarker(text) {
-  return latinSkeletonStrings(text).some((skeleton) => !markerPhrases(skeleton).next().done);
+  const source = String(text ?? '');
+  if (latinSkeletonStrings(source).some((skeleton) => !markerPhrases(skeleton).next().done)) return true;
+  if (!INVISIBLE_GAP.test(source)) return false;
+  return latinSkeletons(source).some(({ skeleton, origin }) => !markerPhrases(skeleton, source, origin).next().done);
 }
 
 export function neutralizedByteLength(text) {
