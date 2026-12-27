@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { isUploadPathAllowed } from '../extension/agent/cdp/cdp-upload-utils.js';
+import { isUploadPathAllowed, normalizeUploadPath } from '../extension/agent/cdp/cdp-upload-utils.js';
 import { upload } from '../extension/agent/cdp/cdp-upload.js';
 import { parseSettingsFile, SETTINGS_FILE_FORMAT, SETTINGS_FILE_VERSION } from '../extension/settings/settings-transfer.js';
 import { renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
@@ -215,4 +215,17 @@ test('UI templates and handlers cover unverified confirmation, threshold toggle,
 
   const riskyHostSettings = readFileSync(path.join(ROOT, 'extension/settings/risky-host-settings.js'), 'utf8');
   assert.match(riskyHostSettings, /appendSettingsListEmpty\(list, t\('riskyHost\.empty'\)\)/);
+});
+
+test('normalizeUploadPath removes nested quotes and surrounding whitespace idempotently', () => {
+  for (const [input, expected] of [
+    [`" ' C:/tmp/a.txt ' "`, 'C:/tmp/a.txt'],
+    [`' "/tmp/a b.txt" '`, '/tmp/a b.txt'],
+    ['   ', ''],
+    [`" '' "`, ''],
+    ['"unmatched', '"unmatched'],
+  ]) {
+    assert.equal(normalizeUploadPath(input), expected);
+    assert.equal(normalizeUploadPath(expected), expected);
+  }
 });
