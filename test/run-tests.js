@@ -5990,6 +5990,114 @@ function testGifLzwCodeSizeGrowth() {
   console.log('OK GIF frames decode pixel-exact past LZW code size growth.');
 }
 
+function testGifLzwEoiCodeSizeBoundary() {
+  console.log('\n[TEST] GIF LZW increments codeSize before EOI at power-of-two boundaries...');
+  const buildPixels = (count) => {
+    const out = [0];
+    const used = new Set();
+    let prev = 0;
+    for (let i = 1; i < count; i++) {
+      let next = -1;
+      for (let d = 1; d <= 256; d++) {
+        const cand = (prev + d) & 255;
+        if (!used.has((prev << 8) | cand)) {
+          next = cand;
+          break;
+        }
+      }
+      if (next < 0) throw new Error('exhausted unique pairs');
+      used.add((prev << 8) | next);
+      out.push(next);
+      prev = next;
+    }
+    return out;
+  };
+  const strictDecode = (gif, expectedLength) => {
+    let i = 0;
+    while (i < gif.length && gif[i] !== 0x2c) i += 1;
+    i += 10;
+    const minCodeSize = gif[i++];
+    const lzw = [];
+    while (i < gif.length) {
+      const n = gif[i++];
+      if (!n) break;
+      for (let j = 0; j < n; j++) lzw.push(gif[i++]);
+    }
+    const clearCode = 1 << minCodeSize;
+    const eoiCode = clearCode + 1;
+    let codeSize = minCodeSize + 1;
+    let nextCode = eoiCode + 1;
+    let table = [];
+    const reset = () => {
+      table = [];
+      for (let k = 0; k < clearCode; k++) table[k] = [k];
+      codeSize = minCodeSize + 1;
+      nextCode = eoiCode + 1;
+    };
+    reset();
+    let bitPos = 0;
+    const totalBits = lzw.length * 8;
+    const readCode = () => {
+      if (bitPos + codeSize > totalBits) {
+        throw new Error(`unexpected EOF reading ${codeSize}-bit code at ${bitPos}/${totalBits}`);
+      }
+      let code = 0;
+      for (let b = 0; b < codeSize; b++) {
+        if (lzw[bitPos >> 3] & (1 << (bitPos & 7))) code |= 1 << b;
+        bitPos += 1;
+      }
+      return code;
+    };
+    const out = [];
+    let prev = null;
+    let eoiCodeSize = null;
+    while (true) {
+      const sizeBefore = codeSize;
+      const code = readCode();
+      if (code === eoiCode) {
+        eoiCodeSize = sizeBefore;
+        break;
+      }
+      if (code === clearCode) {
+        reset();
+        prev = null;
+        continue;
+      }
+      let entry;
+      if (code < nextCode && table[code]) entry = table[code];
+      else if (code === nextCode && prev) entry = prev.concat([prev[0]]);
+      else throw new Error(`bad lzw code ${code}`);
+      for (const value of entry) out.push(value);
+      if (prev && nextCode < 4096) {
+        table[nextCode] = prev.concat([entry[0]]);
+        nextCode += 1;
+        if (nextCode === (1 << codeSize) && codeSize < 12) codeSize += 1;
+      }
+      prev = entry;
+    }
+    assert.strictEqual(out.length, expectedLength);
+    const trailingBits = totalBits - bitPos;
+    assert.ok(trailingBits < 8, `unexpected trailing padding bits: ${trailingBits}`);
+    return { out, eoiCodeSize };
+  };
+  for (const [count, expectedBits] of [[255, 10], [767, 11], [1791, 12]]) {
+    const pixels = buildPixels(count);
+    const rgba = new Uint8Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      const idx = pixels[i];
+      rgba[i * 4] = ((idx >> 5) & 7) << 5;
+      rgba[i * 4 + 1] = ((idx >> 2) & 7) << 5;
+      rgba[i * 4 + 2] = (idx & 3) << 6;
+      rgba[i * 4 + 3] = 255;
+    }
+    const gif = encodeGif([{ width: count, height: 1, rgba }]);
+    const { out, eoiCodeSize } = strictDecode(gif, count);
+    assert.strictEqual(eoiCodeSize, expectedBits, `EOI codeSize at ${count} pixels`);
+    assert.deepStrictEqual(out, pixels);
+  }
+  console.log('OK GIF LZW encodes EOI with incremented codeSize at 512/1024/2048.');
+}
+
 function gifTestFrame(width, height, kind, seed, extra = {}) {
   let state = seed >>> 0;
   const next = () => {
@@ -27504,6 +27612,7 @@ const TEST_SUITES = [
   ['GIF encoding', [
     testGifRecording,
     testGifLzwCodeSizeGrowth,
+    testGifLzwEoiCodeSizeBoundary,
     testGifPureWhitePalette,
     testGifEncodeTimeCeiling,
   ]],
