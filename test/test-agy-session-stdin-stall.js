@@ -508,6 +508,7 @@ for (const action of ['close', 'start']) {
       const error = new Error('startup reached');
       t.mock.method(session, 'prepareDirectory', async () => { throw error; });
       await assert.rejects(session.start(), error);
+      await session.close();
     } else {
       await session.close();
     }
