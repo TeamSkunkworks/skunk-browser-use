@@ -1,7 +1,7 @@
 import { PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, RunStoppedError, RunTimeLimitError, extractDoneAnswer, redactUrlsInText, urlsEqualIgnoreHash } from './agent-loop-utils.js';
 import { PARTIAL_READ_NOTICE, READ_CHUNK_ACTIONS, READ_ONLY_ACTIONS, TURN_STOPPED, failureDetail, requestsMoreReadChunks } from './agent-turn-utils.js';
 import { clipSnippet, clipText, publicPageUrl } from '../page-tools.js';
-import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from '../../shared/exec-scope.js';
+import { DESKTOP_ACTIONS, LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from '../../shared/exec-scope.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../run-metrics.js';
 import { createSecretVault } from '../../settings/secret-values.js';
 import { AgentTabManager } from './agent-tab-manager.js';
@@ -32,6 +32,7 @@ const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 const STABLE_DOCUMENT_POLLS = 10;
 
 const RASTER_SCREENSHOT_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const DESKTOP_INPUT_ACTIONS = new Set(['desktop_click', 'desktop_drag', 'desktop_scroll', 'desktop_type', 'desktop_key']);
 
 function hashRouteOf(url) {
   const index = url.indexOf('#');
@@ -278,6 +279,8 @@ export class AgentLoop {
   #pendingReadContinuation;
   #hasReadEvidence = false;
   #panelShots = new WeakMap();
+  #desktopFrame;
+  #desktopFrameSent = false;
 
   constructor({
     cdpController,
@@ -327,6 +330,7 @@ export class AgentLoop {
     this.stableDocumentPollMs = 50;
     this.runAttachments = [];
     this.attachmentConnectionGeneration = null;
+    this.desktopMode = false;
 
     this.isRunning = false;
     this.observedHosts = new Set();
@@ -415,6 +419,7 @@ export class AgentLoop {
       return false;
     }
     this.pauseRequested = true;
+    this.clearDesktopObservation();
     this.onPauseStateChange('pausing');
     this.onStatusChange({ status: 'pausing', text: t('agent.status.pausing') });
     this.turnAbortController?.abort('paused');
@@ -438,6 +443,7 @@ export class AgentLoop {
 
   async enterPause(reason = t('agent.status.paused')) {
     if (!this.isRunning || this.isStopped || this.isScheduled) return;
+    this.clearDesktopObservation();
     this.pauseRequested = false;
     this.isPaused = true;
     this.bridgeClient?.pauseRun?.(this.runId);
@@ -476,6 +482,7 @@ export class AgentLoop {
     const bounded = normalizeUserNote(combined);
     if (requireWholeNote && bounded !== combined) return 'limitExceeded';
     this.pendingUserNote = bounded;
+    this.clearDesktopObservation();
     this.replayRecordingInvalid = true;
     this.onStepLog({
       step: this.currentStep,
@@ -495,6 +502,7 @@ export class AgentLoop {
     }
     this.isStopped = true;
     this.isRunning = false;
+    this.clearDesktopObservation();
     if (!isLimitOutcome(outcome) || !isLimitOutcome(this.stopOutcome)) this.invalidateReadContinuation();
     this.pauseRequested = false;
     this.isPaused = false;
@@ -622,10 +630,28 @@ export class AgentLoop {
     if (typeof this.cdpController?.clearModelShot === 'function') {
       this.cdpController.clearModelShot(this.targetTabId);
     }
-    if (skipCapture || this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
+    if (skipCapture || this.mcpGoal || !shouldSendModelFrame({ enabled: this.browserScreenToModel ?? this.screenToModel, framesSent: this.modelFrames })) return undefined;
     const data = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), ''));
     if (!modelScreenFrameFits(data)) return undefined;
     return { mimeType: 'image/jpeg', data };
+  }
+
+  clearDesktopObservation() {
+    this.#desktopFrame = undefined;
+    this.#desktopFrameSent = false;
+    if (Array.isArray(this.lastResults)) this.lastResults = this.lastResults.filter((entry) => !DESKTOP_ACTIONS.includes(entry?.action));
+  }
+
+  takeDesktopFrame() {
+    this.#desktopFrameSent = false;
+    const frame = this.#desktopFrame;
+    this.#desktopFrame = undefined;
+    if (!this.desktopMode || this.secretVault.entries.length || this.pendingUserNote || this.pauseRequested || this.isStopped) return undefined;
+    return frame;
+  }
+
+  markDesktopFrameSent(frame) {
+    this.#desktopFrameSent = Boolean(frame && this.desktopMode && !this.pendingUserNote && !this.pauseRequested && !this.isStopped);
   }
 
   panelShotOf(snapshot) {
@@ -633,7 +659,7 @@ export class AgentLoop {
   }
 
   startPanelShot(snapshot) {
-    if (this.mcpGoal || !this.vision || this.panelShotPending || this.panelShotTimeouts >= 2 || typeof this.cdpController?.capturePanelShot !== 'function') {
+    if (this.desktopMode || this.mcpGoal || !this.vision || this.panelShotPending || this.panelShotTimeouts >= 2 || typeof this.cdpController?.capturePanelShot !== 'function') {
       return { promise: Promise.resolve(''), discard() {} };
     }
     this.assertRunTimeRemaining();
@@ -798,6 +824,8 @@ export class AgentLoop {
     if (this.secretVault.entries.length) {
       this.vision = false;
       this.screenToModel = false;
+      this.browserScreenToModel = false;
+      this.clearDesktopObservation();
     }
   }
 
@@ -911,6 +939,8 @@ export class AgentLoop {
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
       this.runAttachments = [];
+      this.clearDesktopObservation();
+      this.desktopMode = false;
       this.clearRetainedReadResults();
       this.#pendingReadContinuation = undefined;
       this.#readContinuationIdentity = undefined;
@@ -966,6 +996,7 @@ export class AgentLoop {
     this.observeFailureReason = backup.observeFailureReason;
     this.lastElements = backup.lastElements;
     if (lastResults !== undefined) this.lastResults = lastResults;
+    if (this.scope === 'computer') this.clearDesktopObservation();
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = normalizeUserNote([userNote, this.pendingUserNote].filter(Boolean).join('\n'));
     this.emitMetrics();
@@ -1256,8 +1287,13 @@ export class AgentLoop {
     this.mcpAllowedHosts = this.mcpGoal ? normalizeMcpAllowedHosts(allowedHosts) : [];
     this.mcp = mcp === true || this.mcpGoal;
     this.scope = this.mcp ? 'browser' : normalizeExecScope(scope);
+    if (this.scope === 'computer' && this.isScheduled) throw new Error(t('agent.computerScheduledError'));
+    if (this.scope === 'computer' && this.secretVault.entries.length) throw new Error(t('agent.computerSecretError'));
+    this.desktopMode = this.scope === 'computer';
+    this.clearDesktopObservation();
     this.vision = !this.mcpGoal && this.secretVault.entries.length === 0 && vision !== false;
-    this.screenToModel = !this.mcp && this.secretVault.entries.length === 0 && modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
+    this.browserScreenToModel = !this.mcp && this.secretVault.entries.length === 0 && modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
+    this.screenToModel = this.scope === 'computer' || this.browserScreenToModel;
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.conversationId = conversationId || '';
     this.userInstructions = userInstructions || '';
@@ -1291,12 +1327,12 @@ export class AgentLoop {
     this.downloads.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
-    this.activeReplay = resume || this.resultSchema ? null : normalizeReplayPath(replayPath);
+    this.activeReplay = resume || this.resultSchema || this.scope === 'computer' ? null : normalizeReplayPath(replayPath);
     this.replayIndex = 0;
     this.replayPending = null;
     this.replaySteps = [];
     this.replayInputValues = [];
-    this.replayRecordingInvalid = Boolean(resume);
+    this.replayRecordingInvalid = Boolean(resume) || this.scope === 'computer';
     const turnState = { discardedObservations: 0, stabilizedDiscardedObservations: 0, recoveringActionFailure: false };
     let discardedObservationStep;
     const discardObservation = async () => {
@@ -1316,6 +1352,9 @@ export class AgentLoop {
     try {
       if (this.tabs.tracksScheduledActivation) await this.tabs.startWatchingActivation();
       await this.tabs.rememberOpenTabs();
+      if (Number.isInteger(targetTabId)) {
+        await this.tabs.ensureAgentTabGroup(targetTabId, { preserveExistingGroup: true });
+      }
       this.onStatusChange({ status: 'running', text: t('agent.status.running') });
       if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
         this.activeReplay = null;
@@ -1413,6 +1452,7 @@ export class AgentLoop {
         resolve('');
       }
       abortController.abort();
+      this.clearDesktopObservation();
       await (turnState.debuggerRelease ?? this.releaseDebugger());
       this.isRunning = false;
     }
@@ -1644,16 +1684,19 @@ export class AgentLoop {
 
   recordHistory(snapshot, action, status, reason, result, options) {
     const actionType = action?.action?.toLowerCase() || '';
+    const desktopAction = DESKTOP_ACTIONS.includes(actionType);
     this.rememberAction(action, options);
     this.history.push(this.secretVault.redact({
       step: this.currentStep,
       action: actionType,
       ref: action?.ref,
-      text: redactUrlsInText(this.secretVault.redact(action?.text)),
-      url: publicPageUrl(snapshot?.url),
-      reason: redactUrlsInText(this.secretVault.redact(reason)),
+      text: desktopAction ? undefined : redactUrlsInText(this.secretVault.redact(action?.text)),
+      url: desktopAction ? '' : publicPageUrl(snapshot?.url),
+      reason: desktopAction
+        ? t(status === 'success' ? 'history.markdown.stepAutoSucceeded' : status === 'skipped' ? 'history.markdown.stepBlocked' : 'step.status.failed')
+        : redactUrlsInText(this.secretVault.redact(reason)),
       status,
-      result: result ? clipSnippet(redactUrlsInText(this.secretVault.redact(String(result))), 200) : undefined,
+      result: result && !desktopAction ? clipSnippet(redactUrlsInText(this.secretVault.redact(String(result))), 200) : undefined,
     }));
   }
 
@@ -1683,6 +1726,17 @@ export class AgentLoop {
       this.retainReadResult(snapshot, action, outcome.detail);
     }
     this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, { yielded });
+    if (DESKTOP_ACTIONS.includes(actionType)) {
+      this.onStepLog({
+        step: this.currentStep,
+        url: '',
+        action: actionType,
+        reason: t('history.markdown.stepAutoSucceeded'),
+        badge: 'auto',
+        status: t('history.markdown.stepAutoSucceeded'),
+      });
+      return;
+    }
     const inputValue = typeof action.text === 'string' && ['type', 'form_input', 'dialog'].includes(actionType)
       ? this.secretVault.redact(action.text)
       : undefined;
@@ -1730,9 +1784,11 @@ export class AgentLoop {
     const actionType = action?.action?.toLowerCase() || '';
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
-    const actionKey = LOCAL_ACTIONS.includes(actionType)
-      ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
-      : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
+    const actionKey = DESKTOP_ACTIONS.includes(actionType)
+      ? JSON.stringify([actionType, action.id, actionType === 'desktop_launch' ? action.text?.trim() : undefined, String(reason || '').split('\n')[0]])
+      : LOCAL_ACTIONS.includes(actionType)
+        ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
+        : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
     if (this.consecutiveFailures?.key === actionKey) {
       this.consecutiveFailures.count += 1;
     } else {
@@ -1768,12 +1824,13 @@ export class AgentLoop {
     const shownStep = capFailureText(this.secretVault.redact(stepReason));
     const shownAbort = aborted ? capFailureText(this.secretVault.redact(abortReason)) : '';
 
+    const desktopAction = DESKTOP_ACTIONS.includes(actionType);
     this.recordHistory(snapshot, action, 'failed', shownHistory);
     this.onStepLog({
       step: this.currentStep,
-      url: snapshot?.url || '',
+      url: desktopAction ? '' : snapshot?.url || '',
       action: actionType,
-      reason: shownStep,
+      reason: desktopAction ? t(aborted ? 'step.status.aborted' : 'step.status.failed') : shownStep,
       ...(observationOnly ? { observationOnly } : {}),
       badge: 'blocked',
       status: t(aborted ? 'step.status.aborted' : 'step.retry'),
@@ -1788,6 +1845,7 @@ export class AgentLoop {
 
   async afterAction(snapshotBefore, action, { quietMs } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
+    if (DESKTOP_ACTIONS.includes(actionType)) return;
     const key = String(action?.key || '').toLowerCase();
     const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'extract_table' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     await this.timeAction('settleMs', async () => {
@@ -1976,7 +2034,7 @@ export class AgentLoop {
     };
   }
 
-  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly }) {
+  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, screenMeta, userNote, planOnly }) {
     const readResultArchive = this.readResultArchiveSummary();
     const snapshotRedacted = isSnapshotRedactedBy(snapshot, this.secretVault);
     const { url, ...queryContext } = this.actionQueryContext(snapshot);
@@ -2017,11 +2075,19 @@ export class AgentLoop {
       repeatNote: this.readChunkLimitReached()
         ? [repeatNote, `The read chunk limit for this page has been reached. Do not request more reads, table extraction, or save_download with all=true. Use the results already collected to answer or save a complete cached result.${this.lastReadChunkPartial ? ' Tell the user that the read result is partial.' : ''}`].filter(Boolean).join('\n')
         : repeatNote || '',
-      controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
+      controlNote: this.desktopMode
+        ? [
+          'Desktop mode. There is no current browser observation. Use snapshot to switch to browser mode before using browser actions.',
+          screenMeta?.source === 'desktop'
+            ? 'The attached desktop screenshot is the current input target. Obtain a new desktop_snapshot before each subsequent desktop input.'
+            : 'There is no current desktop screenshot. Use desktop_snapshot before desktop input.',
+        ].join(' ')
+        : [observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
+          this.scope === 'computer' ? 'Browser mode. Any desktop action switches to desktop mode; use desktop_snapshot to get a fresh desktop input target.' : ''].filter(Boolean).join(' '),
       lastResults,
       ...(readResultArchive ? { readResultArchive } : {}),
       screenshot: screenshotMeta,
-      screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
+      screenMeta: screenshot ? screenMeta ?? this.cdpController.getModelShotInfo(this.targetTabId) ?? undefined : undefined,
       siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
@@ -2190,9 +2256,19 @@ export class AgentLoop {
     snapshot.downloadText = '';
   }
   actionScopeError(action) {
-    return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(action?.action?.toLowerCase())
-      ? t('agent.readOnlyScopeError')
-      : '';
+    const actionType = action?.action?.toLowerCase();
+    if (DESKTOP_ACTIONS.includes(actionType)) {
+      if (this.scope !== 'computer' || this.mcp || this.mcpGoal) return t('agent.computerScopeError');
+      if (this.isScheduled) return t('agent.computerScheduledError');
+      if (this.secretVault.entries.length) return t('agent.computerSecretError');
+      if (DESKTOP_INPUT_ACTIONS.has(actionType) && (!this.desktopMode || !this.#desktopFrameSent)) return t('agent.computerCaptureRequired');
+    }
+    if (actionType === 'batch' && Array.isArray(action.actions) && action.actions.some((sub) => DESKTOP_ACTIONS.includes(sub?.action?.toLowerCase()))) return t('agent.computerBatchError');
+    if (this.scope === 'computer') {
+      if (LOCAL_ACTIONS.includes(actionType) && !DESKTOP_ACTIONS.includes(actionType)) return t('agent.computerLocalError');
+      if (this.desktopMode && !DESKTOP_ACTIONS.includes(actionType) && actionType !== 'snapshot' && actionType !== 'done') return t('agent.computerBrowserSnapshotRequired');
+    }
+    return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(actionType) ? t('agent.readOnlyScopeError') : '';
   }
 
   async withTurnApproval(confirm) {
@@ -2232,9 +2308,15 @@ export class AgentLoop {
 
     let result;
     try {
-      const dispatch = () => this.pauseRequested
-        ? { paused: true }
-        : this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval, document);
+      const dispatch = () => {
+        if (this.pauseRequested) return { paused: true };
+        if (DESKTOP_ACTIONS.includes(actionType)) return this.runDesktopAction(action, connectionGeneration);
+        if (this.scope === 'computer') {
+          this.clearDesktopObservation();
+          if (actionType === 'snapshot') this.desktopMode = false;
+        }
+        return this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval, document);
+      };
       result = this.actionGuard.usesMcpActivationPolicy(actionType)
         ? await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch)
         : await dispatch();
@@ -2276,5 +2358,53 @@ export class AgentLoop {
       return { ok: true, detail: this.secretVault.redactChunk(read.body, read.continued, read.truncated) + read.suffix };
     }
     return { ok: true, detail: reply.detail };
+  }
+
+  async runDesktopAction(action, connectionGeneration) {
+    if (!DESKTOP_ACTIONS.includes(action?.action)) return { ok: false, reason: t('agent.computerScopeError') };
+    await this.refreshSecretVault();
+    const scopeError = this.actionScopeError(action);
+    if (scopeError) return { ok: false, reason: scopeError };
+    if (this.pauseRequested) return { paused: true };
+    this.assertRunTimeRemaining(this.abortController?.signal);
+    if (!this.desktopMode) {
+      this.desktopMode = true;
+      this.downloads.clearDownloadSources({ pageMayHaveChanged: true });
+      this.#readContinuationDocument = undefined;
+      await this.withRunTimeLimit(() => this.releaseDebugger());
+      if (this.pauseRequested) return { paused: true };
+    }
+    this.clearDesktopObservation();
+    const { action: name, id, text, x, y, toX, toY, button, count, direction, amount, key, modifiers } = action;
+    if (name === 'desktop_snapshot' && !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) {
+      return { ok: false, reason: t('agent.computerFrameUnavailable') };
+    }
+    const remaining = this.runTimeRemaining();
+    const reply = await this.bridgeClient.runLocalAction(
+      { action: name, id, text, x, y, toX, toY, button, count, direction, amount, key, modifiers },
+      this.scope,
+      this.runId,
+      {
+        conversationId: this.conversationId,
+        signal: this.abortController?.signal,
+        runDeadlineAt: Number.isFinite(remaining) ? Date.now() + remaining : undefined,
+        connectionGeneration,
+      },
+    );
+    if (!reply.success) throw new Error(reply.error || 'desktop_action_failed');
+    if (name === 'desktop_snapshot' && !this.isStopped && !this.pauseRequested && !this.pendingUserNote) {
+      const { screenshot, screenMeta } = reply;
+      const imageWidth = screenMeta?.imageWidth ?? screenMeta?.width;
+      const imageHeight = screenMeta?.imageHeight ?? screenMeta?.height;
+      if (!RASTER_SCREENSHOT_MIME_TYPES.has(screenshot?.mimeType) || !modelScreenFrameFits(screenshot?.data)
+        || !Number.isSafeInteger(imageWidth) || imageWidth <= 0 || !Number.isSafeInteger(imageHeight) || imageHeight <= 0) {
+        return { ok: false, reason: t('agent.computerFrameUnavailable') };
+      }
+      this.#desktopFrame = {
+        screenshot: { mimeType: screenshot.mimeType, data: screenshot.data },
+        screenMeta: { ...screenMeta, imageWidth, imageHeight, source: 'desktop' },
+      };
+    }
+    return { ok: true, detail: typeof reply.detail === 'string' && !this.pauseRequested && !this.pendingUserNote ? reply.detail : undefined };
   }
 }

@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import timersPromises from 'node:timers/promises';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { customRolePagePrelude, formatObservationLine, formatObservationLines, getFrameContextScript, getSnapshotScript } from '../extension/agent/snapshot/dom-snapshot.js';
@@ -173,7 +174,7 @@ async function openPage(client, body, readyExpression, viewport) {
   const deadline = Date.now() + 15000;
   while (!(await evaluate(readyExpression))) {
     if (Date.now() > deadline) throw new Error('Test page did not load');
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await timersPromises.setTimeout(100);
   }
   const controller = new CdpController();
   controller.session = { tabId: 1, target: { tabId: 1, sessionId } };

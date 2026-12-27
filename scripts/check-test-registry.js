@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadTestManifest } from './test-manifest.js';
+import { findTestGroupConflicts, loadTestManifest } from './test-manifest.js';
 
 function ciTestGroups(root) {
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
@@ -37,26 +37,45 @@ function ciTestGroups(root) {
 }
 
 export function checkTestRegistry(root) {
-  const { unit, chromium, separate, aliases, helpers } = loadTestManifest(root);
+  const manifest = loadTestManifest(root);
+  const { unit, chromium, separate, aliases, helpers } = manifest;
   const actual = new Set(fs.readdirSync(path.join(root, 'test'), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
     .map((entry) => `test/${entry.name}`).sort());
   const primary = new Set();
   const executable = new Set();
-  const problems = [];
+  const problems = findTestGroupConflicts(manifest);
+  const sections = [
+    { label: 'unit', files: unit, isPrimary: true, isExecutable: true, isHelpers: false },
+    { label: 'chromium', files: chromium, isPrimary: true, isExecutable: true, isHelpers: false },
+    ...Object.entries(separate).map(([group, files]) => ({
+      label: `separate.${group}`,
+      files,
+      isPrimary: false,
+      isExecutable: true,
+      isHelpers: false,
+    })),
+    ...Object.entries(aliases).map(([group, files]) => ({
+      label: `aliases.${group}`,
+      files,
+      isPrimary: false,
+      isExecutable: false,
+      isHelpers: false,
+    })),
+    { label: 'helpers', files: helpers, isPrimary: true, isExecutable: false, isHelpers: true },
+  ];
 
-  for (const [group, files] of Object.entries({ unit, chromium, ...separate, ...aliases, helpers })) {
+  for (const { label, files, isPrimary, isExecutable, isHelpers } of sections) {
     const seen = new Set();
-    const isPrimary = group === 'unit' || group === 'chromium' || group === 'helpers';
     for (const file of files) {
       if (seen.has(file) || (isPrimary && primary.has(file))) {
-        problems.push(`duplicate test file in ${group}: ${file}`);
+        problems.push(`duplicate test file in ${label}: ${file}`);
       }
-      if (!actual.has(file)) problems.push(`missing test file in ${group}: ${file}`);
-      if (group !== 'helpers' && helpers.includes(file)) problems.push(`helper scheduled in ${group}: ${file}`);
+      if (!actual.has(file)) problems.push(`missing test file in ${label}: ${file}`);
+      if (!isHelpers && helpers.includes(file)) problems.push(`helper scheduled in ${label}: ${file}`);
       seen.add(file);
       if (isPrimary) primary.add(file);
-      if (group !== 'helpers' && !Object.hasOwn(aliases, group)) executable.add(file);
+      if (isExecutable) executable.add(file);
     }
   }
 

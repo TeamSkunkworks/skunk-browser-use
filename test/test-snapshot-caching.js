@@ -519,8 +519,8 @@ test('interactionScope modalsOf avoids wildcard scans and composePageText reuses
   assert.ok(readsWithKnownRoots < readsWithoutKnownRoots);
 });
 
-test('interactionScope detects open popovers via :popover-open and falls back to [popover] when unsupported', () => {
-  const createPopoverEnv = ({ failPopoverOpenSelector = false } = {}) => {
+test('interactionScope detects open popovers via :popover-open', () => {
+  const createPopoverEnv = () => {
     const queries = [];
     const popover = createMockElement('div', {
       id: 'menu-popover',
@@ -555,10 +555,7 @@ test('interactionScope detects open popovers via :popover-open and falls back to
       elementFromPoint: () => popover,
       querySelectorAll(selector) {
         queries.push(selector);
-        if (failPopoverOpenSelector && selector.includes(':popover-open')) {
-          throw new SyntaxError('Unsupported selector :popover-open');
-        }
-        if (selector.includes(':popover-open') || selector.includes('[popover]')) {
+        if (selector.includes(':popover-open')) {
           return [popover];
         }
         return [];
@@ -584,15 +581,6 @@ test('interactionScope detects open popovers via :popover-open and falls back to
   assert.equal(modernBlockedBy(modern.backgroundButton), 'modal');
   assert.equal(modernBlockedBy(modern.popoverButton), '');
   assert.deepEqual(modern.queries, ['dialog, [aria-modal="true"], :popover-open']);
-
-  const legacy = createPopoverEnv({ failPopoverOpenSelector: true });
-  const legacyBlockedBy = createInteractionScope({ rootsOf: () => [legacy.doc] });
-  assert.equal(legacyBlockedBy(legacy.backgroundButton), 'modal');
-  assert.equal(legacyBlockedBy(legacy.popoverButton), '');
-  assert.deepEqual(legacy.queries, [
-    'dialog, [aria-modal="true"], :popover-open',
-    'dialog, [aria-modal="true"], [popover]',
-  ]);
 });
 
 test('inPageSnapshot clearAgyRefs cleans stale refs across closed details iframes and shadow-root iframes', () => {

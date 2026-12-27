@@ -1,4 +1,12 @@
-const CLI_NAMES = Object.freeze({ agy: 'agy', codex: 'Codex', claude: 'Claude Code', grok: 'Grok' });
+const CLI_NAMES = Object.freeze({
+  agy: 'agy',
+  codex: 'Codex',
+  claude: 'Claude Code',
+  grok: 'Grok',
+  opencode: 'OpenCode',
+  meta: 'Meta (Muse Code)',
+  omp: 'OMP',
+});
 export const AGENT_BACKENDS = Object.freeze(Object.keys(CLI_NAMES));
 
 export function normalizeAgentBackend(value) {

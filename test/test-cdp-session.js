@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import timersPromises from 'node:timers/promises';
 import * as cdpController from '../extension/agent/cdp/cdp-controller.js';
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
@@ -1349,7 +1350,7 @@ test('modal table frame lookup shares its deadline with every CDP command', asyn
   commandOptions = { deadline: Date.now() + 10, signal: new AbortController().signal };
 
   await controller.extractTable(1, {});
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await timersPromises.setTimeout(60);
 
   assert.deepEqual(calls, ['DOM.getFrameOwner']);
   assert.deepEqual(commands.map(({ method }) => method), ['DOM.getFrameOwner']);
@@ -2579,7 +2580,7 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
     assert.equal(activeSession?.tabId, 10);
 
     resolveAttach();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await timersPromises.setTimeout(10);
     assert.deepEqual(detached, [11]);
     assert.equal(controller.session, activeSession);
     await controller.endSession();
@@ -2614,7 +2615,7 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
     assert.deepEqual(detached, []);
 
     resolveAttach();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await timersPromises.setTimeout(10);
     assert.deepEqual(detached, [12]);
   });
 
@@ -2647,7 +2648,7 @@ test('abandoned attach detaches the target once a late attach resolves in beginS
     await controller.attachPopupTab(21, 20, controller.session);
     assert.equal(controller.popupTabs.has(21), false);
     resolvePopupAttach();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await timersPromises.setTimeout(10);
     assert.deepEqual(detached, [21]);
 
     detached.length = 0;

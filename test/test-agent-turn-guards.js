@@ -726,3 +726,191 @@ test('prepareTurnQuery uses scheduled stall limit reason when isScheduled is tru
     ['stop', expectedReason, LIMIT_OUTCOME.STALL],
   ]);
 });
+
+test('Computer Use switches between desktop and browser with fresh one-use desktop screenshots', async () => {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 2, url: 'https://example.test/', title: 'Browser' };
+  globalThis.chrome = {
+    tabs: { async get() { return tab; }, async query() { return [tab]; } },
+  };
+  const queries = [];
+  const nativeActions = [];
+  const browserActions = [];
+  const stepLogs = [];
+  const observations = [];
+  const screenshot = { mimeType: 'image/png', data: Buffer.from('sensitive desktop pixels').toString('base64') };
+  const actions = [
+    { action: 'desktop_click', x: 1, y: 1 },
+    { action: 'desktop_list_windows' },
+    { action: 'desktop_focus', id: '456' },
+    { action: 'desktop_snapshot' },
+    { action: 'desktop_click', x: 10, y: 20, button: 'right', count: 1, reason: 'Sensitive desktop UIA text' },
+    { action: 'desktop_click', x: 10, y: 20 },
+    { action: 'desktop_snapshot' },
+    { action: 'desktop_drag', x: 5, y: 6, toX: 35, toY: 36 },
+    { action: 'desktop_snapshot' },
+    { action: 'click', ref: 1 },
+    { action: 'snapshot' },
+    { action: 'click', ref: 1 },
+    { action: 'desktop_snapshot' },
+    { action: 'desktop_type', text: 'Sensitive desktop input' },
+    { action: 'desktop_snapshot' },
+    { action: 'done', goalAchieved: true, message: 'Completed' },
+  ];
+  const bridgeClient = {
+    async queryAction(params, options) {
+      queries.push(params);
+      options.onSent?.(`query-${queries.length}`);
+      return { success: true, action: actions.shift(), usage: { totalTokens: 1 } };
+    },
+    async runLocalAction(action, scope) {
+      assert.equal(scope, 'computer');
+      nativeActions.push(action);
+      return {
+        success: true,
+        detail: 'Sensitive desktop UIA text',
+        ...(action.action === 'desktop_snapshot' ? {
+          screenshot,
+          screenMeta: { imageWidth: 100, imageHeight: 80, windowId: '456' },
+        } : {}),
+      };
+    },
+  };
+  const cdpController = {
+    async readMainDocument() { return { id: 'browser-document', url: tab.url }; },
+    async takeSnapshot() {
+      return { url: tab.url, title: tab.title, visibleText: 'Browser content', interactiveElements: [{ ref: 1, text: 'Browser button', tag: 'button' }] };
+    },
+    async click(_tabId, action) {
+      browserActions.push(action.ref);
+      return { ok: true };
+    },
+    async capturePanelShot() {
+      return '';
+    },
+  };
+  try {
+    const loop = new AgentLoop({
+      cdpController, maxUnchangedSteps: 2,
+      onStepLog: (entry) => stepLogs.push(entry),
+      onObservation: (entry) => observations.push(entry),
+    });
+    const result = await loop.start({ goal: 'Use desktop and browser', scope: 'computer', targetTabId: 1, bridgeClient });
+    assert.equal(result.success, true);
+    assert.equal(result.replayPath, null);
+    assert.equal(actions.length, 0);
+    assert.deepEqual(browserActions, [1]);
+    assert.deepEqual(nativeActions.map(({ action }) => action), [
+      'desktop_list_windows', 'desktop_focus', 'desktop_snapshot', 'desktop_click',
+      'desktop_snapshot', 'desktop_drag', 'desktop_snapshot', 'desktop_snapshot',
+      'desktop_type', 'desktop_snapshot',
+    ]);
+    assert.equal(nativeActions[1].id, '456');
+    assert.deepEqual([nativeActions[3].x, nativeActions[3].y, nativeActions[3].button, nativeActions[3].count], [10, 20, 'right', 1]);
+    assert.deepEqual([nativeActions[5].toX, nativeActions[5].toY], [35, 36]);
+    assert.equal(nativeActions[8].text, 'Sensitive desktop input');
+    assert.deepEqual(queries.flatMap((query, index) => query.screenshot ? [index] : []), [4, 7, 9, 13, 15]);
+    for (const query of queries.filter((entry) => entry.screenshot)) {
+      assert.deepEqual(query.screenshot, screenshot);
+      assert.deepEqual(query.screenMeta, { imageWidth: 100, imageHeight: 80, windowId: '456', source: 'desktop' });
+      assert.equal(query.url, '');
+      assert.deepEqual(query.interactiveElements, []);
+      assert.equal(query.screenToModel, true);
+    }
+    assert.equal(queries[0].url, '');
+    assert.equal(queries[0].screenToModel, true);
+    assert.match(queries[0].controlNote, /No|no current desktop screenshot/);
+    assert.equal(queries[4].lastResults[0].detail, 'Sensitive desktop UIA text');
+    assert.equal(queries[5].screenshot, undefined);
+    assert.equal(queries[11].url, tab.url);
+    assert.equal(queries[11].interactiveElements[0].ref, 1);
+    const stored = JSON.stringify([loop.history, stepLogs, observations, queries.map((query) => query.history)]);
+    assert.doesNotMatch(stored, /Sensitive desktop UIA text|Sensitive desktop input/);
+    assert.ok(!stored.includes(screenshot.data));
+    assert.equal(loop.takeDesktopFrame(), undefined);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('Computer Use denies desktop actions in other scopes and manual scope without a usable frame', () => {
+  const loop = new AgentLoop({ cdpController: {} });
+  loop.desktopMode = true;
+  for (const scope of ['read-only', 'browser', 'local-read', 'full']) {
+    loop.scope = scope;
+    assert.equal(loop.actionScopeError({ action: 'desktop_snapshot' }), t('agent.computerScopeError'));
+  }
+  loop.scope = 'computer';
+  assert.equal(loop.actionScopeError({ action: 'desktop_snapshot' }), '');
+  assert.equal(loop.actionScopeError({ action: 'desktop_click' }), t('agent.computerCaptureRequired'));
+  assert.equal(loop.actionScopeError({ action: 'shell' }), t('agent.computerLocalError'));
+  assert.equal(loop.actionScopeError({ action: 'batch', actions: [{ action: 'desktop_snapshot' }] }), t('agent.computerBatchError'));
+  assert.equal(loop.actionScopeError({ action: 'click' }), t('agent.computerBrowserSnapshotRequired'));
+  loop.markDesktopFrameSent(true);
+  assert.equal(loop.actionScopeError({ action: 'desktop_click' }), '');
+  loop.clearDesktopObservation();
+  assert.equal(loop.actionScopeError({ action: 'desktop_click' }), t('agent.computerCaptureRequired'));
+  loop.isScheduled = true;
+  assert.equal(loop.actionScopeError({ action: 'desktop_snapshot' }), t('agent.computerScheduledError'));
+  loop.isScheduled = false;
+  loop.mcpGoal = true;
+  assert.equal(loop.actionScopeError({ action: 'desktop_snapshot' }), t('agent.computerScopeError'));
+});
+
+test('Computer Use redacts desktop action reason in history for non-success statuses', () => {
+  const loop = new AgentLoop({ cdpController: {} });
+  const snapshot = { url: 'https://example.test/' };
+  loop.currentStep = 1;
+  loop.recordHistory(snapshot, { action: 'desktop_click', reason: 'Sensitive window title' }, 'failed', 'Sensitive window title');
+  loop.recordHistory(snapshot, { action: 'desktop_focus', id: '42', reason: 'Sensitive focus title' }, 'skipped', 'Sensitive focus title');
+  loop.recordHistory(snapshot, { action: 'desktop_snapshot', reason: 'Sensitive snapshot title' }, 'success', 'Sensitive snapshot title');
+  assert.deepEqual(
+    loop.history.map(({ action, status, reason }) => ({ action, status, reason })),
+    [
+      { action: 'desktop_click', status: 'failed', reason: t('step.status.failed') },
+      { action: 'desktop_focus', status: 'skipped', reason: t('history.markdown.stepBlocked') },
+      { action: 'desktop_snapshot', status: 'success', reason: t('history.markdown.stepAutoSucceeded') },
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(loop.history), /Sensitive/);
+});
+
+test('Computer Use masks desktop action url and reason in step log on failure and abort', () => {
+  const stepLogs = [];
+  const loop = new AgentLoop({
+    cdpController: {},
+    maxConsecutiveFailures: 2,
+    onStepLog: (entry) => stepLogs.push(entry),
+  });
+  const snapshot = { url: 'https://example.test/private' };
+  loop.currentStep = 1;
+  assert.deepEqual(loop.reportFailure(snapshot, { action: 'desktop_click' }, 'Sensitive desktop error', 1), { aborted: false });
+  assert.equal(loop.reportFailure(snapshot, { action: 'desktop_focus', id: '42' }, 'Sensitive focus error', 2).aborted, true);
+  assert.equal(loop.reportFailure(snapshot, { action: 'click', ref: 1 }, 'Browser error', 1).aborted, false);
+  assert.deepEqual(
+    stepLogs.slice(0, 2).map(({ action, url, reason, status }) => ({ action, url, reason, status })),
+    [
+      { action: 'desktop_click', url: '', reason: t('step.status.failed'), status: t('step.retry') },
+      { action: 'desktop_focus', url: '', reason: t('step.status.aborted'), status: t('step.status.aborted') },
+    ],
+  );
+  assert.equal(stepLogs[2].url, 'https://example.test/private');
+  assert.match(stepLogs[2].reason, /Browser error/);
+  assert.doesNotMatch(JSON.stringify(stepLogs.slice(0, 2)), /Sensitive|example\.test/);
+});
+
+test('Computer Use groups repeated desktop input failures while separating focus ids and launch targets', () => {
+  const loop = new AgentLoop({ cdpController: {}, maxConsecutiveFailures: 3 });
+  const snapshot = { url: 'https://example.test/' };
+  loop.recordFailure(snapshot, { action: 'desktop_focus', id: '1' }, 'Window is no longer available.');
+  loop.recordFailure(snapshot, { action: 'desktop_focus', id: '2' }, 'Window is no longer available.');
+  assert.equal(loop.consecutiveFailures.count, 1);
+  loop.recordFailure(snapshot, { action: 'desktop_launch', text: 'C:\\a.exe' }, 'Application executable was not found.');
+  loop.recordFailure(snapshot, { action: 'desktop_launch', text: '  C:\\a.exe  ' }, 'Application executable was not found.');
+  assert.equal(loop.consecutiveFailures.count, 2);
+  loop.recordFailure(snapshot, { action: 'desktop_launch', text: 'C:\\b.exe' }, 'Application executable was not found.');
+  assert.equal(loop.consecutiveFailures.count, 1);
+  loop.recordFailure(snapshot, { action: 'desktop_click', x: 10, y: 20 }, 'Capture a fresh desktop snapshot');
+  loop.recordFailure(snapshot, { action: 'desktop_click', x: 30, y: 40 }, 'Capture a fresh desktop snapshot');
+  assert.equal(loop.consecutiveFailures.count, 2);
+});

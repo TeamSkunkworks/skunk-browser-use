@@ -12,6 +12,7 @@ import { messages as panelMessages } from '../extension/locales/panel.js';
 import { effectiveTheme, normalizeThemePreference } from '../extension/ui/ui-theme.js';
 import { messages as moduleMessages } from '../extension/locales/modules.js';
 import { EventEmitter } from 'node:events';
+import timersPromises from 'node:timers/promises';
 import { getLocale, normalizeLocale, normalizeLocalePreference, resolveLocale, setLocale, t, tForLocale, withLocale } from '../extension/shared/i18n.js';
 import { createWsConnectionHandler } from '../bridge/core/ws-connection.js';
 import { resetSessionFactory, setSessionFactory } from '../bridge/core/session-registry.js';
@@ -254,7 +255,7 @@ class MockSocket extends EventEmitter {
     for (let i = 0; i < 100; i += 1) {
       const found = this.sent.find(predicate);
       if (found) return found;
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await timersPromises.setTimeout(10);
     }
     throw new Error('Timed out waiting for socket message');
   }

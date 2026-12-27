@@ -6,6 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import timersPromises from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { USER_IMAGE_MAX_BYTES } from '../extension/settings/user-images.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
@@ -431,7 +432,7 @@ async function waitForThreadId(page) {
       return key ? data[key].id : null;
     });
     if (id) return id;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await timersPromises.setTimeout(25);
   }
   throw new Error(`Timed out after ${WAIT_MS}ms waiting for thread id`);
 }
@@ -805,6 +806,52 @@ run('에이전트 백엔드: 선택한 CLI의 설치 및 로그인 문제와 연
     await page.click('#btnCloseSettings');
     assert.strictEqual(await page.locator('#composerModelSelect').inputValue(), 'gemini-3.8-flash');
     assert.strictEqual(await page.locator('#composerEffortSelect').inputValue(), 'high');
+  });
+});
+
+run('에이전트 백엔드: OpenCode 버전과 Muse Code 로그인 문제를 구분한다', () => {
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type, backend = 'opencode' } = JSON.parse(String(raw));
+    if (type !== 'check_status') return;
+    const status = backend === 'meta'
+      ? { reason: 'notLoggedIn', errorKey: 'bridge.status.meta.notLoggedIn' }
+      : { reason: 'incompatible', errorKey: 'bridge.status.opencode.incompatible' };
+    ws.send(JSON.stringify({ type: 'status_result', id, backend, installed: true, loggedIn: false, ...status }));
+  });
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', agentBackend: 'opencode' } }, async (page) => {
+    await waitForText(page, '#connectionBannerTitle', 'Unsupported CLI version');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+    await page.click('#btnOpenSettings');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', 'Install OpenCode 2.5.1');
+    await page.selectOption('#drawerBackendSelect', 'meta');
+    await waitForText(page, '#connectionBannerTitle', 'not signed in');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', 'Run muse login or set META_API_KEY.');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+  });
+});
+
+run('에이전트 백엔드: OMP 미로그인 상태를 안내하고 전송을 막는다', () => {
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type, backend = 'omp' } = JSON.parse(String(raw));
+    if (type !== 'check_status') return;
+    ws.send(JSON.stringify({
+      type: 'status_result',
+      id,
+      backend,
+      installed: true,
+      loggedIn: false,
+      reason: 'notLoggedIn',
+      errorKey: 'bridge.status.omp.notLoggedIn',
+    }));
+  });
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', agentBackend: 'omp' } }, async (page) => {
+    await waitForText(page, '#connectionBannerTitle', 'not signed in');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+    await page.click('#btnOpenSettings');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', 'Run omp login or configure a provider API key.');
   });
 });
 
@@ -2618,7 +2665,7 @@ run('실행 중인 대화를 기록에서 지워도 끝난 턴은 새 스레드�
 
     await submitGoal(page, '두 번째 질문');
     await waitForCount(page, '.agent-turn.is-running', 1);
-    while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (!finishTurn) await timersPromises.setTimeout(10);
 
     await page.click('#btnOpenHistory');
     await waitForText(page, '#historyList', '첫 번째 질문');
@@ -4613,7 +4660,7 @@ run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로
     await waitForText(page, '#savedShortcutsList', '09:00');
     await daily.click();
     for (let i = 0; i < 100 && !(await read())[0].schedule.enabled; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await timersPromises.setTimeout(25);
     }
     const after = await read();
     assert.deepEqual(after.map(({ id, prompt, schedule }) => [id, prompt, schedule.time, schedule.enabled]), [
@@ -4622,7 +4669,7 @@ run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로
     ]);
     await daily.click();
     for (let i = 0; i < 100 && (await read())[0].schedule.enabled; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await timersPromises.setTimeout(25);
     }
     assert.strictEqual((await read())[0].schedule.enabled, false);
   }),
@@ -4876,7 +4923,7 @@ run('이미지 첨부: 브라우저 범위에서는 보내지 않고 실행 범�
     await waitForCount(page, '.attachment-item', 1);
     await page.fill('#promptInput', '이 화면 설명해줘');
     await page.press('#promptInput', 'Enter');
-    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만');
+    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회, 전체 허용 또는 컴퓨터 제어 범위에서');
     assert.strictEqual(await page.locator('.user-msg').count(), 0);
     assert.strictEqual(await page.locator('.attachment-item').count(), 1);
     assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
@@ -5410,7 +5457,7 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await isHidden(page, 'btnSend'), false);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
-    while (!messages.some((m) => m.type === 'query_action')) await new Promise((r) => setTimeout(r, 10));
+    while (!messages.some((m) => m.type === 'query_action')) await timersPromises.setTimeout(10);
 
     await page.click('#btnPause');
     await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
@@ -5498,7 +5545,7 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
     await page.waitForFunction(() => !document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
-    while (!releaseScheduled) await new Promise((r) => setTimeout(r, 10));
+    while (!releaseScheduled) await timersPromises.setTimeout(10);
     releaseScheduled();
     await waitForText(page, '.turn-answer', '예약 완료');
 
@@ -5916,6 +5963,26 @@ run('실행 범위: 읽기 전용으로 줄이면 확인 없이 바로 적용되
     assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 2);
     assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
 
+    await page.evaluate(() => { window.__confirmAnswer = false; });
+    await page.selectOption('#composerScopeSelect', 'computer');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 3);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
+    assert.match(await page.evaluate(() => window.__confirmCalls.at(-1)), /실제 마우스와 키보드/);
+
+    await page.evaluate(() => { window.__confirmAnswer = true; });
+    await page.selectOption('#composerScopeSelect', 'computer');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 4);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'computer');
+    assert.strictEqual(await page.locator('#composerScopeChip').evaluate((el) => el.classList.contains('is-elevated')), true);
+
+    await page.evaluate(() => { window.__confirmAnswer = false; });
+    await page.selectOption('#composerScopeSelect', 'full');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 5);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'computer');
+    await page.selectOption('#composerScopeSelect', 'browser');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 5);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
+
     await page.selectOption('#composerScopeSelect', 'read-only');
     await page.fill('#promptInput', '페이지 요약해줘');
     await page.press('#promptInput', 'Enter');
@@ -5935,7 +6002,7 @@ run('이미지 첨부: 읽기 전용 범위에서도 보내지 않고 실행 범
     await waitForCount(page, '.attachment-item', 1);
     await page.fill('#promptInput', '이 화면 설명해줘');
     await page.press('#promptInput', 'Enter');
-    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만');
+    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회, 전체 허용 또는 컴퓨터 제어 범위에서');
     assert.strictEqual(await page.locator('.user-msg').count(), 0);
     assert.strictEqual(await page.locator('.attachment-item').count(), 1);
     assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);

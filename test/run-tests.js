@@ -12,6 +12,7 @@ import { format as formatLog, parseEnv } from 'node:util';
 import WebSocket from 'ws';
 
 import http from 'node:http';
+import timersPromises from 'node:timers/promises';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModelLine, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
@@ -3381,6 +3382,8 @@ async function testDebuggerSession() {
   assert.deepStrictEqual(destroyedHover, { ok: false, reason: 'context_destroyed' });
   const destroyedType = await cdpDestroyed.type(9, { ref: 2, text: 'hi' });
   assert.deepStrictEqual(destroyedType, { ok: false, reason: 'context_destroyed' });
+  const destroyedFormInput = await cdpDestroyed.formInput(9, { ref: 2, text: 'hi' });
+  assert.deepStrictEqual(destroyedFormInput, { ok: false, reason: 'context_destroyed' });
   const destroyedUpload = await cdpDestroyed.upload(9, { ref: 2, path: path.resolve('test/run-tests.js') });
   assert.deepStrictEqual(destroyedUpload, { ok: false, reason: 'context_destroyed' });
   await cdpDestroyed.endSession();
@@ -4169,7 +4172,7 @@ async function testIdleRunImagesExpire() {
   rememberRunImages(owner, 'run-busy', image);
   armRunImagesIdle(owner, 'run-busy', 20);
   rememberRunImages(owner, 'run-busy', []);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await timersPromises.setTimeout(60);
   assert.deepStrictEqual(runImagesFor(owner, 'run-busy'), image, 'A run that starts a new query keeps its images');
   forgetRunImages(owner, 'run-busy');
   forgetRunImages(owner, 'run-expiring');
@@ -5879,16 +5882,6 @@ async function testGifFramesDecodeOneAtATime() {
   assert.strictEqual(encoded[0].rgba[0], 1);
   assert.strictEqual(encoded[frameCount - 1].rgba[0], frameCount);
   assert.ok(frames.every((frame) => frame === jpegBase64(1920, 1080)));
-
-  const odd = await rasterizeGifFrames(['aaaa'], {
-    decodeFrame: async () => ({
-      width: 1, height: 1, naturalWidth: 640, naturalHeight: 480, r: 4, g: 5, b: 6,
-    }),
-    createCanvas: fakeGifCanvas,
-  });
-  assert.strictEqual(odd[0].width, 320);
-  assert.strictEqual(odd[0].height, 240);
-  assert.strictEqual(odd[0].rgba[1], 5);
 
   let closed = 0;
   let calls = 0;
@@ -8610,21 +8603,21 @@ async function testObservationGaps() {
     'parent-reported frame document request is not duplicated by the iframe child session',
   );
   assert.strictEqual(cdp.documentRequestSessions.get('doc-1'), '');
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'doc-parent-first',
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/parent-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
     requestId: 'doc-parent-first',
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/parent-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'doc-parent-first',
@@ -8632,15 +8625,13 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/parent-first', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
-  assert.strictEqual(cdp.inflight, 1, 'finishing dropped child duplicate does not decrement inflight');
-  assert.strictEqual(cdp.pendingRequests.size, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped child duplicate does not decrement pendingRequests.size');
   listener({ tabId: 12 }, 'Network.responseReceived', {
     requestId: 'doc-parent-first',
     type: 'Document',
     response: { url: 'https://nested.example/parent-first', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
-  assert.strictEqual(cdp.inflight, 0);
   assert.strictEqual(cdp.pendingRequests.size, 0);
   const parentFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/parent-first');
   assert.strictEqual(parentFirstRows.length, 1);
@@ -8651,14 +8642,14 @@ async function testObservationGaps() {
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/child-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'doc-child-first',
     type: 'Document',
     request: { method: 'GET', url: 'https://nested.example/child-first' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   assert.strictEqual(
     cdp.documentRequestSessions.get('doc-child-first'),
     'grand-child',
@@ -8670,15 +8661,13 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/child-first', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
-  assert.strictEqual(cdp.inflight, 1, 'finishing dropped parent duplicate does not decrement inflight');
-  assert.strictEqual(cdp.pendingRequests.size, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'finishing dropped parent duplicate does not decrement pendingRequests.size');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'doc-child-first',
     type: 'Document',
     response: { url: 'https://nested.example/child-first', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
-  assert.strictEqual(cdp.inflight, 0);
   assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
   const childFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/child-first');
@@ -8694,7 +8683,7 @@ async function testObservationGaps() {
     type: 'Fetch',
     request: { method: 'GET', url: 'https://nested.example/frame-api?token=frame-secret' },
   });
-  assert.strictEqual(cdp.inflight, 1, 'iframe subrequest counts as in-flight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'iframe subrequest counts as in-flight');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'iframe subrequest counts toward settle');
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
     requestId: 'sub-1',
@@ -8702,7 +8691,7 @@ async function testObservationGaps() {
     response: { url: 'https://nested.example/frame-api?token=frame-secret', status: 200 },
   });
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'sub-1' });
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.ok(cdp.networkDetail().includes('GET 200 https://nested.example/frame-api'));
   assert.doesNotMatch(cdp.networkDetail(), /token=/);
 
@@ -8711,9 +8700,9 @@ async function testObservationGaps() {
     type: 'Fetch',
     request: { method: 'GET', url: 'https://nested.example/pending' },
   });
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   listener({ tabId: 12 }, 'Target.detachedFromTarget', { sessionId: 'grand-child' });
-  assert.strictEqual(cdp.inflight, 0, 'detaching an iframe child session clears its pending requests');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'detaching an iframe child session clears its pending requests');
 
   for (const [sessionId, requestId, url] of [
     ['iframe-same-1', 'same-doc-1', 'https://nested.example/same'],
@@ -8808,7 +8797,7 @@ async function testObservationGaps() {
     errorText: 'net::ERR_FAILED',
   });
   assert.strictEqual(cdp.networkLogs.length, logsBeforeOopifScope, 'OOPIF image/script/beacon requests are excluded from networkLogs');
-  assert.strictEqual(cdp.inflight, 0, 'OOPIF image/script/beacon requests do not change inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF image/script/beacon requests do not change pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 0, 'OOPIF image/script/beacon requests do not block settle');
   assert.strictEqual(cdp.lastNetAt, 0, 'OOPIF ignored requests and their completions do not update lastNetAt');
 
@@ -8823,7 +8812,7 @@ async function testObservationGaps() {
       request: { method: 'GET', url },
     });
   }
-  assert.strictEqual(cdp.inflight, 3, 'OOPIF Document/XHR/Fetch requests count toward inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 3, 'OOPIF Document/XHR/Fetch requests count toward pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 3, 'OOPIF Document/XHR/Fetch requests count toward settle');
   assert.ok(cdp.lastNetAt > 0, 'OOPIF Document/XHR/Fetch requests update lastNetAt');
   for (const [requestId, type, url] of [
@@ -8838,7 +8827,7 @@ async function testObservationGaps() {
     });
     listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId });
   }
-  assert.strictEqual(cdp.inflight, 0, 'OOPIF Document/XHR/Fetch completions restore inflight to 0');
+  assert.strictEqual(cdp.pendingRequests.size, 0, 'OOPIF Document/XHR/Fetch completions restore pendingRequests.size to 0');
   for (const url of ['https://widget.example/page', 'https://widget.example/xhr', 'https://widget.example/fetch']) {
     assert.ok(cdp.networkLogs.some((row) => row.url === url && row.status === 200), `OOPIF ${url} recorded in networkLogs`);
   }
@@ -8859,14 +8848,14 @@ async function testObservationGaps() {
   assert.ok(cdp.networkLogs.some((row) => row.url === 'wss://widget.example/ws' && !row.sourceOrigin), 'ordinary logs retain unattributed OOPIF WebSockets');
   listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId: 'oopif-sse' });
   listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.webSocketClosed', { requestId: 'oopif-ws' });
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'top-img',
     type: 'Image',
     request: { method: 'GET', url: 'https://example.com/hero.png' },
   });
-  assert.strictEqual(cdp.inflight, 1, 'top-frame Image request still counts toward inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'top-frame Image request still counts toward pendingRequests.size');
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'top-frame Image request still counts toward settle');
   listener({ tabId: 12 }, 'Network.responseReceived', {
     requestId: 'top-img',
@@ -8874,27 +8863,27 @@ async function testObservationGaps() {
     response: { url: 'https://example.com/hero.png', status: 200 },
   });
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'top-img' });
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.ok(cdp.networkLogs.some((row) => row.url === 'https://example.com/hero.png' && row.status === 200), 'top-frame Image still recorded in networkLogs');
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'req-1',
     request: { method: 'GET', url: 'https://example.com/save' },
   });
-  assert.strictEqual(cdp.inflight, 1, 'in-flight requests count before settle starts watching');
+  assert.strictEqual(cdp.pendingRequests.size, 1, 'in-flight requests count before settle starts watching');
   const beforeSettle = calls.length;
   let settled = false;
   const pending = cdp.waitForSettle(12, { timeoutMs: 800, quietMs: 40 }).then((value) => {
     settled = true;
     return value;
   });
-  await new Promise((resolve) => setTimeout(resolve, 140));
+  await timersPromises.setTimeout(140);
   assert.strictEqual(settled, false, 'settle waits for the click request');
-  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.pendingRequests.size, 1);
   listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'req-1' });
   await pending;
   assert.strictEqual(settled, true);
-  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
   assert.ok(!calls.slice(beforeSettle).some((call) => call.method === 'Network.enable'), 'settle does not re-enable Network');
 
   const beforeUpload = calls.length;
@@ -11367,10 +11356,9 @@ async function testShortcutWritesDoNotClobber() {
       { id: 'drop', command: '/drop', title: 'drop', prompt: 'drop', schedule: { enabled: true, type: 'daily', time: '09:00' } },
     ],
   };
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   globalThis.chrome.storage.local = {
     async get(keys) {
-      await wait(25);
+      await timersPromises.setTimeout(25);
       const res = {};
       for (const key of [].concat(keys)) {
         if (key in store) res[key] = structuredClone(store[key]);
@@ -11378,7 +11366,7 @@ async function testShortcutWritesDoNotClobber() {
       return res;
     },
     async set(items) {
-      await wait(25);
+      await timersPromises.setTimeout(25);
       for (const [key, value] of Object.entries(items)) store[key] = structuredClone(value);
     },
   };
@@ -12020,7 +12008,7 @@ async function testOverlappingMessagesAreSerialized() {
 
   send({ type: 'query_action', id: 'a1', runId: 'run-serial', step: 1, goal: 'g', url: 'https://example.com' });
   send({ type: 'query_action', id: 'a2', runId: 'run-serial', step: 2, goal: 'g', url: 'https://example.com' });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await timersPromises.setTimeout(100);
   assert.deepStrictEqual(events, ['start:a1'], 'the second query waits for the in-flight turn');
   assert.strictEqual(sessions.get(serverWs), fakeSession, 'the live session is not torn down by an overlapping query');
   releaseFirst();
@@ -12031,7 +12019,7 @@ async function testOverlappingMessagesAreSerialized() {
   assert.deepStrictEqual(events, ['start:a1', 'end:a1', 'start:a2', 'end:a2']);
 
   send({ type: 'query_action', id: 'a3', runId: 'run-serial', step: 3, goal: 'g', url: 'https://example.com' });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await timersPromises.setTimeout(100);
   send({ type: 'stop', id: 's1' });
   const aborted = await waitFor('a3');
   const stopped = await waitFor('s1');
@@ -12761,7 +12749,7 @@ async function testPopupAttachTimeoutDetachesLateSuccess() {
     debugger: {
       attach: async (target) => {
         if (target.tabId === 12) {
-          await new Promise((resolve) => setTimeout(resolve, 120));
+          await timersPromises.setTimeout(120);
         }
         attached.add(target.tabId);
       },
@@ -12785,7 +12773,7 @@ async function testPopupAttachTimeoutDetachesLateSuccess() {
     assert.ok(attached.has(4));
 
     tabCreatedListener({ id: 12, openerTabId: 4 });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await timersPromises.setTimeout(200);
 
     assert.ok(!cdp.popupTabs.has(12), 'timed-out popup must not remain tracked');
     assert.ok(detached.includes(12), 'late attach success must be detached');
@@ -13026,7 +13014,7 @@ async function testDialogOpeningRacesEvaluateAndSnapshotCapture() {
     held.set('Runtime.evaluate', []);
     const snapshotPromise = cdp.takeSnapshot(4);
     for (let i = 0; i < 20 && !held.get('Runtime.evaluate').length; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await timersPromises.setTimeout(5);
     }
     assert.ok(held.get('Runtime.evaluate').length, 'snapshot evaluate must be in flight');
     listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'mid capture' });
@@ -13392,7 +13380,7 @@ async function waitForPidFile(pidFile, timeoutMs = 5000) {
       const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
       if (Number.isInteger(pid) && pid > 0) return pid;
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await timersPromises.setTimeout(50);
   }
   return null;
 }
@@ -13400,7 +13388,7 @@ async function waitForProcessExit(pid, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!isProcessAlive(pid)) return true;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await timersPromises.setTimeout(50);
   }
   return !isProcessAlive(pid);
 }
@@ -13480,7 +13468,7 @@ async function testWindowsCmdShimProcessTreeTermination() {
   const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
   try {
     killProcessTree({ pid: bystander.pid, exitCode: 0, signalCode: null, kill() {} });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await timersPromises.setTimeout(300);
     assert.strictEqual(isProcessAlive(bystander.pid), true, 'an already exited proc must not be taskkilled by a possibly reused pid');
     killProcessTree(bystander);
     assert.strictEqual(await waitForProcessExit(bystander.pid), true);
@@ -13562,7 +13550,7 @@ async function waitUntilTrue(predicate, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error('condition was not reached in time');
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await timersPromises.setTimeout(5);
   }
 }
 
@@ -13884,13 +13872,13 @@ async function testPauseAbortKeepsRunSessionAlive() {
       model: 'flash',
     }, { signal: pauseCtrl.signal });
 
-    while (asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (asked.length === 0) await timersPromises.setTimeout(10);
     rememberRunImages(serverWs, 'run-pause-keep', [{ mimeType: 'image/png', data: 'AAAA' }]);
     armIdleClose(serverWs, 20);
     armRunImagesIdle(serverWs, 'run-pause-keep', 20);
     pauseCtrl.abort('paused');
     await assert.rejects(firstQuery, (err) => Boolean(err.aborted));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await timersPromises.setTimeout(60);
 
     assert.strictEqual(created.length, 1);
     assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open beyond idle limit');
@@ -13900,7 +13888,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
     client.pauseRun('run-pause-keep');
     armIdleClose(serverWs, 20);
     armRunImagesIdle(serverWs, 'run-pause-keep', 20);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await timersPromises.setTimeout(60);
     assert.strictEqual(created[0].closed, false, 'pause_run blocks idle close between queries');
     assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 1, 'pause_run blocks run image idle drop');
 
@@ -13920,7 +13908,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
     assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
     armRunImagesIdle(serverWs, 'run-pause-keep', 20);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await timersPromises.setTimeout(60);
     assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
   } finally {
     forgetRunImages(serverWs, 'run-pause-keep');
@@ -14003,7 +13991,7 @@ async function testIdleAgySessionCloses() {
   });
   armIdleClose(finishedWs, 20);
   await closeSession(finishedWs);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await timersPromises.setTimeout(60);
   assert.strictEqual(finishedClosed, 1, 'closing the session clears its idle timer');
   console.log('OK Idle agy sessions close on their own, and closing one cancels its idle timer.');
 }
@@ -14188,7 +14176,7 @@ async function testStopAbortsInFlightWait() {
   loop.abortController = new AbortController();
   const started = Date.now();
   const pending = loop.executeAction({ action: 'wait', text: 'never', timeoutMs: 15000 }, null);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await timersPromises.setTimeout(30);
   loop.stop();
   const result = await pending;
   assert.deepStrictEqual({ ok: result.ok, reason: result.reason }, { ok: false, reason: 'aborted' });
@@ -14215,7 +14203,7 @@ async function testStopAbortsInFlightWait() {
   const controller = new AbortController();
   const realStarted = Date.now();
   const realPending = real.waitFor(1, { text: 'never', timeoutMs: 15000, signal: controller.signal });
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await timersPromises.setTimeout(30);
   controller.abort();
   const realResult = await realPending;
   assert.deepStrictEqual(realResult, { ok: false, reason: 'aborted' });
@@ -16187,7 +16175,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
 
   const abortCaptured = await captureConsoleLog(async () => {
     const queryPromise = query('q-abort-1', 2);
-    await new Promise((r) => setTimeout(r, 50));
+    await timersPromises.setTimeout(50);
     const stopPromise = stop('s-abort-1');
     const [qRes] = await Promise.all([queryPromise, stopPromise]);
     return qRes;
@@ -16951,7 +16939,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
         }
       }
       while (heldLocks.has(name)) {
-        await new Promise((r) => setTimeout(r, 5));
+        await timersPromises.setTimeout(5);
       }
       heldLocks.add(name);
       try {
@@ -16994,14 +16982,14 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   runner1.run(item, (res) => { r1Result = res; });
   runner2.run(item, (res) => { r2Result = res; });
 
-  await new Promise((r) => setTimeout(r, 20));
+  await timersPromises.setTimeout(20);
 
   assert.deepStrictEqual(r1Result, { accepted: true });
   assert.deepStrictEqual(r2Result, { accepted: false, reason: 'locked_by_another_panel' });
   assert.strictEqual(runCount, 1);
 
   release();
-  await new Promise((r) => setTimeout(r, 20));
+  await timersPromises.setTimeout(20);
   assert.strictEqual(runCount, 1);
   console.log('OK Concurrent broadcast runs are rejected by the lock so only one panel executes.');
 }
@@ -17536,7 +17524,7 @@ async function testBridgeHostAndStatusGuard() {
 
   const waitForSpawns = async (expected) => {
     const deadline = Date.now() + 5000;
-    while (spawnCount() < expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    while (spawnCount() < expected && Date.now() < deadline) await timersPromises.setTimeout(25);
     return spawnCount();
   };
 
@@ -19406,18 +19394,17 @@ async function testAgentLoopCollectsStepMetrics() {
   try {
     const tab = { id: 101, url: 'https://example.com/page' };
     globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const cdp = {
-      async takeSnapshot() { await sleep(20); return { url: tab.url, interactiveElements: [{ ref: 1, tag: 'button' }] }; },
-      async click() { await sleep(20); return { ok: true }; },
-      async waitForSettle() { await sleep(30); },
+      async takeSnapshot() { await timersPromises.setTimeout(20); return { url: tab.url, interactiveElements: [{ ref: 1, tag: 'button' }] }; },
+      async click() { await timersPromises.setTimeout(20); return { ok: true }; },
+      async waitForSettle() { await timersPromises.setTimeout(30); },
       hasBlockingDialog() { return false; },
     };
     let turns = 0;
     const bridge = {
       async queryAction() {
         turns += 1;
-        await sleep(25);
+        await timersPromises.setTimeout(25);
         const usage = { inputTokens: 1000 * turns, outputTokens: 10, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 1000 * turns + 10 };
         const timings = { queueMs: 1, sessionMs: turns === 1 ? 400 : 0, modelMs: 20 };
         return turns === 1
@@ -20416,6 +20403,87 @@ async function testAgentTabGroupFollowsTabWindow() {
     globalThis.chrome = previousChrome;
   }
   console.log('OK AgentLoop tab group follows each tab into its own window.');
+}
+
+async function testAgentRunGroupsInitialTabUnlessInUserGroup() {
+  console.log('\n[TEST] AgentLoop groups the initial tab on run start unless it belongs to a user tab group...');
+  const previousChrome = globalThis.chrome;
+  const tabById = new Map([
+    [1, { id: 1, windowId: 7, groupId: -1 }],
+    [2, { id: 2, windowId: 7, groupId: 200 }],
+    [3, { id: 3, windowId: 7, groupId: -1 }],
+  ]);
+  const groups = [{ id: 200, windowId: 7, title: '업무', color: 'blue' }];
+  const groupCalls = [];
+  let nextGroupId = 300;
+  globalThis.chrome = {
+    tabs: {
+      get: async (id) => {
+        const tab = tabById.get(id);
+        if (!tab) throw new Error('No tab with id');
+        return tab;
+      },
+      query: async () => [...tabById.values()],
+      group: async ({ tabIds, groupId }) => {
+        groupCalls.push({ tabIds, groupId });
+        if (groupId !== undefined) {
+          for (const id of tabIds) tabById.get(id).groupId = groupId;
+          return groupId;
+        }
+        const created = { id: nextGroupId++, windowId: tabById.get(tabIds[0]).windowId, title: '', color: '' };
+        groups.push(created);
+        for (const id of tabIds) tabById.get(id).groupId = created.id;
+        return created.id;
+      },
+    },
+    windows: {
+      get: async (windowId) => ({ id: windowId, type: 'normal' }),
+    },
+    tabGroups: {
+      TAB_GROUP_ID_NONE: -1,
+      get: async (id) => {
+        const group = groups.find((item) => item.id === id);
+        if (!group) throw new Error('No group with id');
+        return group;
+      },
+      query: async ({ windowId, title }) => groups.filter((item) => item.windowId === windowId && item.title === title),
+      update: async (id, props) => Object.assign(groups.find((item) => item.id === id), props),
+    },
+  };
+
+  try {
+    const manager = new AgentLoop({}).tabs;
+    assert.strictEqual(await manager.ensureAgentTabGroup(2, { preserveExistingGroup: true }), null);
+    assert.strictEqual(tabById.get(2).groupId, 200);
+    assert.strictEqual(groupCalls.length, 0);
+
+    const createdId = await manager.ensureAgentTabGroup(1, { preserveExistingGroup: true });
+    assert.strictEqual(createdId, 300);
+    assert.strictEqual(tabById.get(1).groupId, 300);
+    assert.strictEqual(groups.find((item) => item.id === 300).title, 'agy-browser-use');
+
+    const freshManager = new AgentLoop({}).tabs;
+    assert.strictEqual(await freshManager.ensureAgentTabGroup(1, { preserveExistingGroup: true }), 300);
+    assert.strictEqual(freshManager.agentGroupId, 300);
+
+    const loop = new AgentLoop({ cdpController: { detach: async () => {} } });
+    loop.abortController = new AbortController();
+    const runGroupCalls = [];
+    loop.tabs.ensureAgentTabGroup = async (tabId, options) => {
+      runGroupCalls.push({ tabId, options });
+      return 300;
+    };
+    loop.isStopped = false;
+    loop.pauseRequested = false;
+    loop.onStatusChange = ({ status }) => {
+      if (status === 'running') loop.isStopped = true;
+    };
+    await loop.runLoop({ goal: 'check initial tab group', targetTabId: 3 });
+    assert.deepStrictEqual(runGroupCalls, [{ tabId: 3, options: { preserveExistingGroup: true } }]);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('OK AgentLoop groups the initial tab on run start unless it belongs to a user tab group.');
 }
 
 async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
@@ -21426,11 +21494,11 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   cdp.noteRequestStart('sse', 'EventSource');
   cdp.noteRequestStart('beacon', 'Ping');
   cdp.noteRequestStart('poll', 'Fetch');
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await timersPromises.setTimeout(5);
   let started = Date.now();
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
   assert.ok(Date.now() - started < 400, 'requests opened before the action do not block settle');
-  assert.strictEqual(cdp.inflight, 3);
+  assert.strictEqual(cdp.pendingRequests.size, 3);
 
   started = Date.now();
   cdp.noteRequestStart('save', 'XHR');
@@ -21981,7 +22049,7 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
       if (options.contextId) {
         frameReads += 1;
         if (failFrameRead) throw new Error('frame read error');
-        if (delayFrameReadMs > 0) await new Promise((resolve) => setTimeout(resolve, delayFrameReadMs));
+        if (delayFrameReadMs > 0) await timersPromises.setTimeout(delayFrameReadMs);
         const result = {
           url: `https://frame-${options.contextId - 10}.example/`,
           interactiveElements: [{ ref: options.contextId * 100, text: `frame-btn-${options.contextId - 10}`, tag: 'button' }],
@@ -22514,7 +22582,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       timeoutMs: 80,
     }, async (scope, meta) => {
       const frameId = meta.sessionId.replace('session-', 'frame-');
-      await new Promise((resolve) => setTimeout(resolve, delays[frameId] || 0));
+      await timersPromises.setTimeout(delays[frameId] || 0);
       return { read: true, id: frameId };
     });
     const hangDuration = Date.now() - hangStart;
@@ -22559,7 +22627,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       const basesMatch = String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/);
       const bases = basesMatch ? JSON.parse(basesMatch[1]) : [0];
       const isFirst = evalTarget.sessionId === 'session-1';
-      await new Promise((resolve) => setTimeout(resolve, isFirst ? 40 : 5));
+      await timersPromises.setTimeout(isFirst ? 40 : 5);
       if (bases.length < 2) {
         return { refBlocksRequired: 2 };
       }
@@ -22638,7 +22706,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
         if (hang.has(params.frameId)) return new Promise(() => {});
         stats.active += 1;
         stats.peak = Math.max(stats.peak, stats.active);
-        await new Promise((resolve) => setTimeout(resolve, worldDelay(params.frameId)));
+        await timersPromises.setTimeout(worldDelay(params.frameId));
         stats.active -= 1;
         return { executionContextId: ids.indexOf(params.frameId) + 1 };
       }
@@ -22708,7 +22776,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
 
   const slowFind = makeCtl({ ids: ['frame-1', 'frame-2'] });
   slowFind.ctl.evaluate = async (evalTarget, script, { contextId } = {}) => {
-    if (contextId === 1) await new Promise((resolve) => setTimeout(resolve, 1600));
+    if (contextId === 1) await timersPromises.setTimeout(1600);
     return { ok: true, listed: true, blocked: false, text: `found in ${contextId}` };
   };
   const slowMatch = await slowFind.ctl.findInChildFrames({ tabId: 12 }, 'mock-find-script');
@@ -23023,7 +23091,7 @@ async function testQueryDistinctCrossOriginFrames() {
     lookupCount += 1;
     activeLookups += 1;
     peakLookups = Math.max(peakLookups, activeLookups);
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await timersPromises.setTimeout(1);
     activeLookups -= 1;
     return lookupFrame(target);
   };
@@ -25037,7 +25105,7 @@ async function testSaveDownloadAction() {
       nowMs = 5000;
       await stampLoop.dispatchAction({ action: 'read', cursor: 'n1' }, null);
       assert.strictEqual(stampLoop.downloads.availableDownloadSource(), 'read');
-      assert.strictEqual(stampLoop.downloads.availableDownloadSourceStoredAt(), 1000);
+      assert.strictEqual(stampLoop.downloads.completedDownload()?.storedAt, 1000);
     } finally {
       Date.now = realNow;
     }
@@ -25187,7 +25255,7 @@ async function testSaveDownloadAction() {
     const beforeRead = Date.now();
     await readLastLoop.dispatchAction({ action: 'read' }, null);
     assert.strictEqual(readLastLoop.downloads.availableDownloadSource(), 'read');
-    assert.ok(readLastLoop.downloads.availableDownloadSourceStoredAt() >= beforeRead);
+    assert.ok(readLastLoop.downloads.completedDownload()?.storedAt >= beforeRead);
 
     const incompleteLoop = new AgentLoop({
       cdpController: {
@@ -26276,13 +26344,11 @@ async function testWorkerSessionDetachClearsFetch() {
     });
 
     assert.strictEqual(ctl.pendingRequests.size, 1);
-    assert.strictEqual(ctl.inflight, 1);
     assert.ok(ctl.networkLogs.some((row) => row.method === 'WS' && row.status === 101 && !row.sourceOrigin));
 
     listener({ tabId: 103 }, 'Target.detachedFromTarget', { sessionId: 'worker-1' });
 
     assert.strictEqual(ctl.pendingRequests.size, 0);
-    assert.strictEqual(ctl.inflight, 0);
   } finally {
     await ctl.endSession().catch(() => {});
     if (hadChrome) globalThis.chrome = previousChrome;
@@ -27469,6 +27535,7 @@ const TEST_SUITES = [
     testAgentTabGroupReusesWindowGroup,
     testAgentTabActionsStayInTargetWindow,
     testAgentTabGroupFollowsTabWindow,
+    testAgentRunGroupsInitialTabUnlessInUserGroup,
     testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout,
     testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth,
     testForcedStatusCheckOutlivesDefaultTimeout,

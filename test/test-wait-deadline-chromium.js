@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test, { before, after, describe } from 'node:test';
+import timersPromises from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 
@@ -119,7 +120,7 @@ for (const scenario of [
       const sent = calls.length;
       assert.ok(busy);
       await busy.finished;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await timersPromises.setTimeout(50);
       assert.equal(calls.length, sent, 'unblocking the page must not send any more commands');
       assert.equal(ctl._dialogWaiters.size, 0);
     });

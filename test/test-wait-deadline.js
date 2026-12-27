@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { runInNewContext } from 'node:vm';
+import timersPromises from 'node:timers/promises';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { buildClearRefsScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { MAX_FRAME_PROBES } from '../extension/agent/snapshot/snapshot-frames.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('wait probe finds a visible ref in a frame shadow root and detects its absence', () => {
   const button = {
@@ -195,12 +195,12 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
     assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
     const sent = calls.length;
     reply(blocked);
-    await sleep(20);
+    await timersPromises.setTimeout(20);
     assert.equal(calls.length, sent, 'late success must not trigger another probe or scope refresh');
     chrome.runtime.lastError = { message: 'late failure' };
     blocked.callback();
     delete chrome.runtime.lastError;
-    await sleep(0);
+    await timersPromises.setTimeout(0);
     assert.equal(ctl._dialogWaiters.size, 0);
   });
 }
@@ -238,7 +238,7 @@ for (const frame of ['main', 'child']) {
       const policyChecks = checked.length;
       const lateUrl = reason === 'aborted' ? mainUrl : 'https://outside.test';
       blocked.callback({ result: { value: lateUrl } });
-      await sleep(0);
+      await timersPromises.setTimeout(0);
       assert.equal(calls.length, sent, 'late URL must not trigger another command');
       assert.equal(checked.length, policyChecks, 'late URL must not reach the host policy');
     });
@@ -249,7 +249,7 @@ test('wait polling stops without sending a probe at the deadline', { timeout: 20
   const { ctl, calls } = harness(t, reply);
   assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
   const sent = calls.length;
-  await sleep(200);
+  await timersPromises.setTimeout(200);
   assert.equal(calls.length, sent, 'no command may be sent after the wait times out');
 });
 
@@ -269,14 +269,14 @@ for (const phase of ['scope', 'probe', 'child probe', 'sleep']) {
     });
     const abort = new AbortController();
     const pending = ctl.waitFor(1, { text: 'missing', timeoutMs: 1000, signal: abort.signal });
-    await sleep(20);
+    await timersPromises.setTimeout(20);
     abort.abort();
     assert.deepEqual(await pending, { ok: false, reason: 'aborted' });
     assert.equal(ctl._dialogWaiters.size, 0);
     assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
     const sent = calls.length;
     if (blocked) reply(blocked);
-    await sleep(20);
+    await timersPromises.setTimeout(20);
     assert.equal(calls.length, sent);
   });
 }
@@ -385,7 +385,7 @@ test('deadline clears all concurrent child probes before returning', { timeout: 
   assert.equal(ctl._dialogWaiters.size, 0);
   const sent = calls.length;
   for (const call of blocked) reply(call);
-  await sleep(20);
+  await timersPromises.setTimeout(20);
   assert.equal(calls.length, sent);
 });
 
@@ -452,7 +452,7 @@ for (const phase of ['attach', 'detach']) {
         ? { ok: true, detail: 'matched' }
         : { ok: false, reason: outcome });
       release();
-      await sleep(0);
+      await timersPromises.setTimeout(0);
       assert.equal(detached, 1);
       assert.equal(calls.length, 0);
       assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
@@ -740,7 +740,7 @@ for (const [label, frames, scope, hiddenHost] of [
     assert.deepEqual(await ctl.waitFor(1, { ...args, url: '/not-here', state: 'hidden' }), { ok: false, reason: 'timeout' });
 
     const visibleWait = ctl.waitFor(1, { ...args, timeoutMs: 1000 });
-    await sleep(50);
+    await timersPromises.setTimeout(50);
     hosts[hiddenHost].style.visibility = 'visible';
     assert.deepEqual(await visibleWait, { ok: true, detail: 'visible' });
   });
@@ -771,4 +771,77 @@ test('concurrent host lookups for one frame share a single owner query', { timeo
   assert.equal(first, true);
   assert.equal(second, true);
   assert.equal(calls.filter((call) => call.method === 'DOM.getFrameOwner' && call.params.frameId === 'child').length, 1);
+});
+
+test('wait probe redacts sensitive body text and ignores inert subtrees', () => {
+  const style = { display: 'block', visibility: 'visible', opacity: '1' };
+  const textNode = (textContent) => ({ nodeType: 3, textContent });
+  const el = (tagName, childNodes, { inert = false, modal = false, label = '' } = {}) => {
+    const node = {
+      nodeType: 1,
+      tagName,
+      inert,
+      childNodes,
+      hasAttribute: (name) => name === 'inert' && inert,
+      getAttribute: (name) => name === 'aria-modal' && modal ? 'true' : name === 'aria-label' ? label : null,
+      matches: (selector) => (selector === 'dialog:modal' && modal) || (selector === '[aria-modal="true"]' && modal),
+      getBoundingClientRect: () => ({ width: 100, height: 40, left: 0, top: 0, right: 100, bottom: 40 }),
+      checkVisibility: () => true,
+    };
+    for (const child of childNodes) child.parentElement = node;
+    return node;
+  };
+  const makeDoc = (body, modals = []) => {
+    const doc = {
+      body,
+      documentElement: { clientWidth: 100, clientHeight: 40 },
+      querySelectorAll: (selector) => selector === 'dialog, [aria-modal="true"]' ? modals : [],
+    };
+    doc.defaultView = { getComputedStyle: () => style, innerWidth: 100, innerHeight: 40 };
+    return doc;
+  };
+  const runProbe = (doc, text) => runInNewContext(buildWaitProbeScript({ text }), {
+    document: doc,
+    window: doc.defaultView,
+    getComputedStyle: () => style,
+  });
+
+  const secretBody = el('BODY', [
+    el('P', [textNode('sk_live_1234567890abcdef')]),
+    el('P', [textNode('Password: Hunter2-Secret!')]),
+    el('DIV', [textNode('inert hidden text')], { inert: true }),
+    el('P', [textNode('visible text')]),
+  ]);
+  const secretDoc = makeDoc(secretBody);
+  assert.equal(runProbe(secretDoc, 'sk_live_1234567890abcdef').matched, false);
+  assert.equal(runProbe(secretDoc, 'Hunter2-Secret!').matched, false);
+  assert.equal(runProbe(secretDoc, 'inert hidden text').matched, false);
+  assert.equal(runProbe(secretDoc, 'visible text').matched, true);
+
+  const inertModal = el('DIALOG', [textNode('inert native modal text')], { inert: true, modal: true });
+  const inertModalDoc = makeDoc(el('BODY', [inertModal]), [inertModal]);
+  assert.equal(runProbe(inertModalDoc, 'inert native modal text').matched, false);
+
+  const sensitiveControl = el('PROGRESS', [
+    el('DIV', [el('BUTTON', [textNode('inert action text')])], { inert: true }),
+    el('BUTTON', [textNode('visible action text')]),
+  ], { label: 'Password' });
+  const controlDoc = makeDoc(el('BODY', [sensitiveControl]));
+  assert.equal(runProbe(controlDoc, 'inert action text').matched, false);
+  assert.equal(runProbe(controlDoc, 'visible action text').matched, true);
+
+  const modal = el('DIALOG', [
+    el('P', [textNode('sk_live_1234567890abcdef')]),
+    el('DIV', [textNode('inert modal text')], { inert: true }),
+    el('P', [textNode('modal visible text')]),
+  ], { modal: true });
+  const modalBody = el('BODY', [
+    el('P', [textNode('outside modal text')]),
+    el('DIV', [modal], { inert: true }),
+  ]);
+  const modalDoc = makeDoc(modalBody, [modal]);
+  assert.equal(runProbe(modalDoc, 'outside modal text').matched, false);
+  assert.equal(runProbe(modalDoc, 'sk_live_1234567890abcdef').matched, false);
+  assert.equal(runProbe(modalDoc, 'inert modal text').matched, false);
+  assert.equal(runProbe(modalDoc, 'modal visible text').matched, true);
 });

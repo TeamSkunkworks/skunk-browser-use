@@ -7,6 +7,7 @@ import { runLocalAction } from '../bridge/local/local-actions.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { QUERY_ACTION_HISTORY_LIMIT } from '../extension/shared/query-action-limits.js';
 import { freezeSnapshotTree } from '../extension/agent/snapshot/dom-snapshot.js';
+import { flatTextOf } from '../extension/agent/snapshot/snapshot-masking.js';
 import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 import { buildFindScript } from '../extension/agent/page-scripts/read.js';
@@ -2334,4 +2335,116 @@ test('freezeSnapshotTree deeply freezes unfrozen subtrees including children of 
   cyclic.self = cyclic;
   freezeSnapshotTree(cyclic);
   assert.equal(Object.isFrozen(cyclic), true);
+});
+
+test('buildFindScript redacts body secrets, select options/values, and sensitive input values', () => {
+  const runWithTreeWalker = (query, textNode) => {
+    let returned = false;
+    const doc = {
+      querySelectorAll() {
+        return [];
+      },
+      createTreeWalker() {
+        return {
+          nextNode() {
+            if (returned) return null;
+            returned = true;
+            return textNode;
+          },
+        };
+      },
+    };
+    textNode.parentElement.ownerDocument = doc;
+    return new Function('document', `return ${buildFindScript(query)}`)(doc);
+  };
+
+  const apiHolder = findValueElement('p', {});
+  apiHolder.matches = () => false;
+  const apiTextNode = { nodeType: 3, data: 'api_key: mysecret123', textContent: 'api_key: mysecret123', parentElement: apiHolder };
+  const apiResult = runWithTreeWalker('api_key', apiTextNode);
+  assert.equal(apiResult.ok, true);
+  assert.equal(apiResult.text, 'api_key: (filled, 11 chars)');
+  assert.equal(apiResult.text.includes('mysecret123'), false);
+  assert.equal(runWithTreeWalker('mysecret123', apiTextNode).ok, false);
+
+  const tokenHolder = findValueElement('p', {});
+  tokenHolder.matches = () => false;
+  const tokenTextNode = { nodeType: 3, data: 'token sk_live_abcdefghijklmnop', textContent: 'token sk_live_abcdefghijklmnop', parentElement: tokenHolder };
+  assert.equal(runWithTreeWalker('sk_live_abcdefghijklmnop', tokenTextNode).ok, false);
+  const tokenMatch = runWithTreeWalker('token', tokenTextNode);
+  assert.equal(tokenMatch.ok, true);
+  assert.equal(tokenMatch.text.includes('sk_live_'), false);
+
+  const optionHolder = findValueElement('option', {});
+  optionHolder.matches = () => false;
+  const optionTextNode = { nodeType: 3, data: 'Account 123456789012', textContent: 'Account 123456789012', parentElement: optionHolder };
+  assert.equal(runWithTreeWalker('123456789012', optionTextNode).ok, false);
+
+  const memo = findValueElement('input', { id: 'memo', type: 'text', value: 'password Secret123' });
+  const memoMatch = runFindValueScript('password', memo);
+  assert.equal(memoMatch.ok, true);
+  assert.equal(memoMatch.text, 'password (filled, 9 chars)');
+  assert.equal(memoMatch.text.includes('Secret123'), false);
+  assert.equal(runFindValueScript('Secret123', memo).ok, false);
+
+  const select = findValueElement('select', { id: 'plan', value: 'sk_live_abcdefghijklmnop' });
+  select.options = [
+    { label: 'Basic', text: 'Basic', textContent: 'Basic', value: 'basic' },
+    { label: 'Account 123456789012', text: 'Account 123456789012', textContent: 'Account 123456789012', value: 'sk_live_abcdefghijklmnop' },
+    { text: 'Fallback 987654321098', value: 'fallback' },
+    { label: 'api_key: labelsecret99', text: 'api_key: labelsecret99', value: 'api-key' },
+  ];
+  Object.defineProperty(select, 'textContent', {
+    get() {
+      throw new Error('select textContent should not be read when options exist');
+    },
+  });
+  Object.defineProperty(select, 'innerText', {
+    get() {
+      throw new Error('select innerText should not be read when options exist');
+    },
+  });
+  assert.equal(runFindValueScript('123456789012', select).ok, false);
+  assert.equal(runFindValueScript('987654321098', select).ok, false);
+  assert.equal(runFindValueScript('labelsecret99', select).ok, false);
+  assert.equal(runFindValueScript('sk_live_abcdefghijklmnop', select).ok, false);
+  const selectBasic = runFindValueScript('Basic', select);
+  assert.equal(selectBasic.ok, true);
+  assert.equal(selectBasic.text.includes('123456789012'), false);
+  assert.equal(selectBasic.text.includes('987654321098'), false);
+  assert.equal(selectBasic.text.includes('labelsecret99'), false);
+  assert.equal(selectBasic.text.includes('sk_live_'), false);
+
+  const selectNoOptions = findValueElement('select', { id: 'raw-select', value: 'api_key: mysecret123', text: 'Card 4111 2222 3333 4444' });
+  assert.equal(runFindValueScript('mysecret123', selectNoOptions).ok, false);
+  assert.equal(runFindValueScript('4111 2222 3333 4444', selectNoOptions).ok, false);
+  const selectMasked = runFindValueScript('api_key', selectNoOptions);
+  assert.equal(selectMasked.ok, true);
+  assert.equal(selectMasked.text.includes('mysecret123'), false);
+});
+
+test('find does not expose select option secrets through a containing element', () => {
+  const container = findValueElement('p', {});
+  const select = findValueElement('select', {});
+  const option = findValueElement('option', { text: 'Basic 123456789012' });
+  container.childNodes = [select];
+  select.parentElement = container;
+  const safeOption = findValueElement('option', { text: 'Standard' });
+  select.childNodes = [safeOption, option];
+  safeOption.parentElement = select;
+  option.parentElement = select;
+  assert.equal(runFindValueScript('Standard', container).ok, true);
+  assert.equal(runFindValueScript('123456789012', container).ok, false);
+});
+
+test('find masks selected option secrets in embedded accessible names', () => {
+  const button = findValueElement('button', {});
+  const select = findValueElement('select', {});
+  select.selectedOptions = [{ label: 'Basic' }, { label: 'Account 123456789012' }];
+  select.ownerDocument = {};
+  select.parentElement = button;
+  button.childNodes = [select];
+  const name = flatTextOf(button, false, true, 'visible', true);
+  assert.match(name, /Basic/);
+  assert.doesNotMatch(name, /123456789012/);
 });

@@ -183,7 +183,7 @@ export function createSettingsController({ state, dom, services, api }) {
       const key = !scopeAllows ? 'settings.modelScreenHintDisabled'
         : !state.agentState.backend ? 'settings.checking'
         : !backendAllows ? 'settings.modelScreenHintBackend'
-        : 'settings.modelScreenHint';
+        : state.execScope === 'computer' ? 'settings.modelScreenHintComputer' : 'settings.modelScreenHint';
       dom.drawerModelScreenHint.textContent = t(key, { cli: agentCliName(effectiveAgentBackend()) });
     }
   }
@@ -490,7 +490,7 @@ export function createSettingsController({ state, dom, services, api }) {
         if (state.editingShortcutId === item.id) resetShortcutForm();
         await renderShortcutsList();
         if (nextFocusId) {
-          const targetRow = dom.savedShortcutsList.querySelector(`.shortcut[data-shortcut-id="${CSS.escape ? CSS.escape(nextFocusId) : nextFocusId}"]`);
+          const targetRow = dom.savedShortcutsList.querySelector(`.shortcut[data-shortcut-id="${CSS.escape(nextFocusId)}"]`);
           (targetRow?.querySelector('.btn-del') || targetRow?.querySelector('.btn-edit') || dom.schedPrompt)?.focus?.();
         } else {
           dom.schedPrompt?.focus?.();

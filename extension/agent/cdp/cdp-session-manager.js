@@ -320,7 +320,6 @@ export class CdpSessionManager {
     this.childSessions = new Map();
     this.pendingRequests = new Map();
     this.discardedRequestIds = new Set();
-    this.inflight = 0;
     this.lastNetAt = 0;
     this.slowSettleTabId = null;
     this._dialogWaiters = new Set();
@@ -406,7 +405,6 @@ export class CdpSessionManager {
       worker: Boolean(worker),
       sessionId,
     });
-    this.inflight = this.pendingRequests.size;
     if (kind === 'Document') this.slowSettleTabId = null;
     if (!worker && !LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
   }
@@ -415,7 +413,6 @@ export class CdpSessionManager {
     if (!this.pendingRequests) this.pendingRequests = new Map();
     const request = requestId ? this.pendingRequests.get(requestId) : null;
     if (request) this.pendingRequests.delete(requestId);
-    this.inflight = this.pendingRequests.size;
     if (!request?.worker && !LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
   }
 
@@ -439,7 +436,6 @@ export class CdpSessionManager {
     for (const key of this.discardedRequestIds || []) {
       if (key.startsWith(prefix)) this.discardedRequestIds.delete(key);
     }
-    this.inflight = this.pendingRequests?.size || 0;
   }
 
   blockingRequestCount(options) {
@@ -687,7 +683,6 @@ export class CdpSessionManager {
           this.#discardRequest(requestId);
         }
       }
-      this.inflight = this.pendingRequests.size;
       this.lastNetAt = Date.now();
       return;
     }

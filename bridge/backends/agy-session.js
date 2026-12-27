@@ -10,7 +10,6 @@ import { isAgyLoginFailure } from './agy-login.js';
 import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { stopCliGroup, stopUnmanagedCliProcessTree } from './cli-process-group.js';
 import { killProcessTree } from './process-tree.js';
-import { activeSessionDirs, cleanupDirAsync } from './session-directories.js';
 import { normalizeUsage, usageSincePrevious } from './session-usage.js';
 
 export { formatRawResponse, logRejected, RESULT_SILENCE_LIMIT_MS } from './agent-session.js';
@@ -220,17 +219,7 @@ export class AgySession extends AgentSession {
         this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
     } catch (err) {
-      if (generation === undefined || this.lifecycleGeneration === generation) {
-        const dirClearedBeforeClose = Boolean(dir && this.dir !== dir);
-        await this.close();
-        if (dirClearedBeforeClose) await cleanupDirAsync(dir);
-      } else {
-        if (this.#closing) await this.#closing;
-        if (dir && this.dir !== dir) {
-          activeSessionDirs.delete(dir);
-          await cleanupDirAsync(dir);
-        }
-      }
+      await this.rollbackFailedStart({ generation, dir, closing: this.#closing });
       throw err;
     }
   }

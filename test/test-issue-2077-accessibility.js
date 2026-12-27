@@ -97,3 +97,16 @@ test('dark and light mode text tokens meet WCAG AA 4.5:1 contrast and confirm ic
   }
   assert.match(chatCss, /\.confirm-card-icon\s*\{[^}]*background-color:\s*var\(--warn-tint\);/);
 });
+
+test('composer dragover outline uses a defined theme token', () => {
+  const darkBlock = tokensCss.match(/:root\s*\{([^}]+)\}/)?.[1] || '';
+  const lightBlock = tokensCss.match(/:root\[data-theme="light"\]\s*\{([^}]+)\}/)?.[1] || '';
+  const dark = parseVars(darkBlock);
+  const light = parseVars(lightBlock);
+
+  const match = composerCss.match(/\.composer\.is-dragover\s*\{[^}]*outline:\s*2px dashed var\((--[a-z0-9-]+)\);/);
+  assert.ok(match, 'missing .composer.is-dragover dashed outline rule');
+  const token = match[1];
+  assert.ok(dark[token], `undefined dark theme token ${token} in .composer.is-dragover`);
+  assert.ok(light[token], `undefined light theme token ${token} in .composer.is-dragover`);
+});

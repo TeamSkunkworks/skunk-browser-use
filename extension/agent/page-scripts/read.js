@@ -17,7 +17,7 @@ export function buildFindScript(query, storedSecretValues = []) {
       const style = computedStyleOf(el);
       if (style && (hiddenStyle(style) || style.opacity === '0' || visibilityHidden(el))) return false;
       if (typeof el.checkVisibility !== 'function') return true;
-      try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
+      try { return el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
     }
     function isToggleInput(el) {
       if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return false;
@@ -61,7 +61,10 @@ export function buildFindScript(query, storedSecretValues = []) {
         if (isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
         if (insideClosedDetails(node)) continue;
-        const text = maskSensitivePlainText(String(node.data || '').replace(/\\s+/g, ' '));
+        const rawText = String(node.data || '').replace(/\\s+/g, ' ');
+        const text = String(holder.tagName || '').toUpperCase() === 'OPTION'
+          ? maskSelectOptionLabel(redactSensitiveBodyText(rawText))
+          : maskSensitivePlainText(redactSensitiveBodyText(rawText));
         const at = text.toLowerCase().indexOf(needle);
         if (at >= 0) { const from = Math.max(0, at - 20); const low = text.charCodeAt(from); const start = from > 0 && low >= 0xDC00 && low <= 0xDFFF ? from - 1 : from; texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(start) }); }
       }
@@ -111,6 +114,7 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (style && (hiddenStyle(style) || style.opacity === '0')) return '';
       const shown = !visibilityHidden(node);
       if (node.tagName === 'BR') return shown ? '\\n' : '';
+      if (node.tagName === 'OPTION') return shown ? maskSelectOptionLabel(redactSensitiveBodyText(clean(node.textContent || ''))) : '';
       if (shown && !node.childNodes && !node.shadowRoot) return node.textContent || node.innerText || '';
       const content = Array.from(visibleChildNodesOf(node) || [], (child) => safeContainerText(child, shown)).join('');
       return style && ['inline', 'contents', 'inline-block'].includes(style.display) ? content : ' ' + content + ' ';
@@ -131,10 +135,20 @@ export function buildFindScript(query, storedSecretValues = []) {
         const rawText = clean(el.innerText || el.textContent || '');
         return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
       }
-      const text = el.tagName === 'SELECT' || (!el.childNodes && !el.shadowRoot)
-        ? (el.textContent || el.innerText || '')
-        : safeContainerText(el);
-      return [...base, maskSensitivePlainText(clean(text)), val];
+      const isSelect = String(el.tagName || '').toUpperCase() === 'SELECT';
+      const maskedValue = isSelect
+        ? maskSelectValue(maskSensitivePlainText(redactSensitiveBodyText(val)))
+        : maskSensitivePlainText(redactSensitiveBodyText(val));
+      const maskedText = isSelect
+        ? (el.options && el.options.length
+          ? Array.from(el.options, (opt) => maskSelectOptionLabel(redactSensitiveBodyText(clean(opt.label || opt.text || opt.textContent || '')))).filter(Boolean).join(' ')
+          : maskSelectOptionLabel(redactSensitiveBodyText(clean(el.textContent || el.innerText || ''))))
+        : maskSensitivePlainText(redactSensitiveBodyText(clean(
+          !el.childNodes && !el.shadowRoot
+            ? (el.textContent || el.innerText || '')
+            : safeContainerText(el),
+        )));
+      return [...base, maskedText, maskedValue];
     }
     function blobOf(el) {
       return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();

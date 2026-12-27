@@ -3,8 +3,8 @@
 Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 함께 동작합니다. 패널에 목표를 입력하면 브리지가 선택한
 로컬 CLI에 묻고, CLI가 돌려준 액션을 확장 프로그램이
-실행합니다. 기본 백엔드는 `agy`이며 `codex`, `claude`, `grok`으로
-바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
+실행합니다. 기본 백엔드는 `agy`이며 `codex`, `claude`, `grok`,
+`opencode`, `meta`, `omp`로 바꿀 수 있습니다. Grok은 [지원 조건](#grok-지원-조건)을 확인하세요.
 
 ## 빠른 시작
 
@@ -20,10 +20,17 @@ Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
 | `grok` | [Grok 지원 조건](#grok-지원-조건) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
+| `opencode` | [OpenCode](https://opencode.ai) (`--standalone`, `--archived` 지원) | `opencode auth login`, `opencode auth list` |
+| `meta` | [Muse Code](https://dev.meta.ai/docs/muse-code) 1.5.5 이상인 1.x | `muse login` 또는 `META_API_KEY` 환경 변수 |
+| `omp` | OMP (Oh My Pi) CLI | `omp login` 또는 공급자 API 키, `omp models` |
 
 Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 재개 모두에서 지원하는 최신 버전을, Claude Code는
 `--safe-mode`를 지원하는 2.1.169 이상을 쓰세요.
+Muse Code(`meta`)는 세션마다 `auth.json`을 임시 디렉터리에
+복사해 격리 실행하므로, 세션 중 OAuth 토큰이 갱신되면 원본 파일에
+반영되지 않습니다. 기존 토큰이 만료되면 `muse login`으로 다시
+로그인하세요.
 
 패널은 페이지를 보내기 전에 로그인과 CLI 호환성을 확인합니다.
 버전이 맞지 않으면 아래 지원 조건에 맞는 CLI를 설치한 뒤 다시 확인하세요.
@@ -148,14 +155,15 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
-| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
+| `AGENT_BACKEND` | `agy` | 패널에서 **브리지 기본값**을 골랐을 때의 CLI (`agy`, `codex`, `claude`, `grok`, `opencode`, `meta`, `omp`). Grok은 [지원 조건](#grok-지원-조건)을 충족해야 합니다. |
 | `AGY_PATH` | 자동 탐색 | `agy` 실행 파일 경로 |
-| `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. |
+| `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH`, `OPENCODE_PATH`, `META_PATH`, `OMP_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. Windows에서 Claude Code와 Grok Build는 `.exe`가 필요합니다. `meta`는 기본적으로 `muse` 실행 파일을 찾습니다. |
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
 | `AGY_BRIDGE_PORT` | `8765` | 브리지가 바인딩하는 포트 |
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 먼저 씁니다. |
 | `AGY_BRIDGE_TOKEN_FILE` | `bridge/secret.token` | 공유 토큰 파일의 절대 경로. 상대 경로는 거부합니다. |
 | `XAI_API_KEY` | 비어 있음 | `grok` 백엔드 API 키. `grok login` 대신 사용할 수 있으며 `GROK_DISABLE_API_KEY_AUTH`로 API 키 인증을 끄면 무시합니다. |
+| `META_API_KEY` | 비어 있음 | `meta`(Muse Code) 백엔드 API 키. 브라우저 로그인 대신 사용할 수 있습니다. |
 | `AGY_EXTENSION_ID` | (내장 확장 ID) | 브리지에서 허용할 확장 ID 목록(쉼표 구분). 포크한 빌드를 로드했을 때 그 빌드의 ID를 넣으세요. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1`이면 지원용 dev 로그를 남깁니다. `npm run dev`가 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | 지원용 JSONL 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
@@ -211,10 +219,39 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 | 브라우저 (기본) | 페이지 조작만 허용합니다. 로컬 파일과 명령 실행은 거부합니다. |
 | 로컬 조회 | 브라우저 범위 + 시스템 정보, 폴더 목록, 텍스트 파일 읽기. 파일 쓰기와 명령 실행은 거부합니다. |
 | 전체 허용 | 로컬 조회 + 파일 쓰기와 셸 명령 실행. 확인 없이 이 PC에서 무엇이든 실행할 수 있습니다. |
+| 컴퓨터 제어 (Computer Use) | 브라우저 + Windows 데스크톱 화면 관찰, 창 전환, 앱 실행, 마우스와 키보드 조작. 별도 권한 확인 후 사용합니다. |
 
 범위를 넓힐 때는 확인을 받고, 실행 중에는 바꿀 수
 없습니다. 예약 실행은 범위와 상관없이 항상
 **브라우저**로만 실행합니다.
+
+### Computer Use (Windows)
+
+Windows의 잠금이 해제된 사용자 세션에서 브리지를 실행하고,
+이미지를 지원하는 CLI 백엔드를 선택하세요. 사이드 패널에서
+실행 범위를 **컴퓨터 제어**로 바꾼 뒤 목표를 전송하면 됩니다.
+예를 들어 `메모장을 열고 현재 웹 페이지의 제목을 입력해 줘`라고
+요청하면 브라우저 관찰과 데스크톱 조작을 같은 실행에서 수행합니다.
+
+- 활성 창의 스크린샷과 UI Automation 정보를 관찰합니다.
+  창을 전환하거나 입력한 뒤에는 다음 조작 전에 다시 관찰합니다.
+- 화면은 선택한 창의 실제 화면 영역을 캡처하므로 그 위에 놓인
+  다른 창의 내용도 모델에 전달될 수 있습니다. 화면을 가리거나
+  작업 중 직접 마우스와 키보드를 조작하면 실행에 영향을 줄 수 있습니다.
+- 실행 중 중지 버튼을 눌러 추가 조작을 막을 수 있습니다.
+  브리지 연결이 끊기면 진행 중인 데스크톱 명령도 취소합니다.
+- 데스크톱에서 클릭하거나 입력하면 파일·시스템 설정도 바꿀 수 있습니다.
+  브라우저의 위험 동작 확인과 호스트별 규칙은 브라우저 액션에 적용합니다.
+- 앱 실행은 지원하는 Windows 기본 앱 이름 또는 로컬 실행 파일의
+  절대 경로를 사용합니다. Windows 보안 데스크톱과 관리자 권한이
+  필요한 화면은 제어 대상으로 삼지 않습니다.
+- 데스크톱 화면은 명시적인 관찰 액션에서만 캡처하며, 이미지 전송
+  한도 내에서 선택한 CLI의 모델에 보냅니다. 스크린샷은 실행 기록에
+  저장하지 않습니다. CLI가 파일로 이미지를 전달하는 경우 세션용
+  임시 파일을 사용합니다. 원문 개발 로그를 켜면 관찰 텍스트와 모델
+  응답이 기록될 수 있습니다.
+- 예약 실행과 MCP에서는 Computer Use를 쓸 수 없습니다. 등록된
+  비밀 값이 있는 프로필에서는 Computer Use를 시작할 수 없습니다.
 
 ## 안전하게 쓰기
 
@@ -295,7 +332,7 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 ## 외부 에이전트 (MCP)
 
 코딩 에이전트가 이 브라우저를 쓰려면 브리지를 띄운 뒤
-MCP로 연결합니다. 셸·파일 읽기·쓰기는 노출하지
+MCP로 연결합니다. 셸·파일 읽기·쓰기·데스크톱 제어는 노출하지
 않습니다. MCP 목표와 단축어는 패널 대화의 문맥을
 참고하지 않으며, 결과는 별도 기록에 남습니다.
 

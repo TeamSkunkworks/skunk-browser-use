@@ -13,6 +13,34 @@ const EXIT_TIMEOUT_MS = 5_000;
 const BACKEND_ENV = {
   codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
   claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
+  opencode: new Set(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY']),
+  meta: new Set(['META_API_KEY', 'MUSE_SAFETY_IDENTIFIER']),
+  omp: new Set([
+    'OMP_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_PACKAGE_DIR', 'PI_NO_PTY',
+    'ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_FOUNDRY_API_KEY',
+    'CLAUDE_CODE_USE_FOUNDRY', 'FOUNDRY_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+    'OPENAI_API_KEY', 'GEMINI_API_KEY', 'COPILOT_GITHUB_TOKEN',
+    'AZURE_OPENAI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'XAI_API_KEY',
+    'OPENROUTER_API_KEY', 'KILO_API_KEY', 'MISTRAL_API_KEY', 'ZAI_API_KEY',
+    'UMANS_AI_CODING_PLAN_API_KEY', 'ABLITERATION_API_KEY', 'KIRO_API_KEY',
+    'MINIMAX_API_KEY', 'OPENCODE_API_KEY', 'CURSOR_ACCESS_TOKEN',
+    'CLINE_API_KEY', 'COMMAND_CODE_API_KEY', 'CHARM_HYPER_API_KEY',
+    'AI_GATEWAY_API_KEY', 'STEPFUN_API_KEY', 'HELMCODE_API_KEY',
+    'WAFER_SERVERLESS_API_KEY', 'YOLO_AUTO_API_KEY',
+    'SINGULARITYAPI_DEV_API_KEY', 'SINGULARITYAPI_TECH_API_KEY',
+    'ARKANECLOUD_API_KEY', 'SCW_SECRET_KEY', 'OTARI_API_KEY', 'OTARI_BASE_URL',
+    'VERDA_INFERENCE_API_KEY', 'OLLAMA_HOST',
+    'AWS_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+    'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS',
+  ]),
+};
+
+const WINDOWS_WRAPPER_ENTRIES = {
+  codex: [['@openai', 'codex', 'bin', 'codex.js']],
+  opencode: [
+    ['@opencode', 'cli', 'bin', 'opencode.exe'],
+    ['opencode-ai', 'bin', 'opencode.exe'],
+  ],
 };
 
 function childEnvironment(source, backend) {
@@ -53,17 +81,18 @@ function executable(file) {
 
 function inspectCliFile(name, file) {
   if (WINDOWS && /\.(cmd|bat|ps1)$/i.test(file)) {
-    if (name !== 'codex' || /\.ps1$/i.test(file)) {
+    if (!Object.hasOwn(WINDOWS_WRAPPER_ENTRIES, name) || /\.ps1$/i.test(file)) {
       return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script: ${file}` };
     }
-    const entry = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-    if (!fs.existsSync(entry)) {
-      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing codex.js entry): ${file}` };
+    const entries = WINDOWS_WRAPPER_ENTRIES[name].map((segments) => path.join(path.dirname(file), 'node_modules', ...segments));
+    const entry = entries.find((candidate) => fs.existsSync(candidate));
+    if (!entry) {
+      return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script (missing ${path.basename(entries[0])} entry): ${file}` };
     }
     if (!executable(entry)) {
       return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
     }
-    return { ok: true, command: process.execPath, prefix: [entry] };
+    return name === 'codex' ? { ok: true, command: process.execPath, prefix: [entry] } : { ok: true, command: entry, prefix: [] };
   }
   let stats;
   try {
@@ -118,15 +147,22 @@ export function diagnoseAgentCli(name, env = process.env) {
 export function findAgentCli(name, env = process.env) {
   const configured = env[`${name.toUpperCase()}_PATH`]?.trim();
   if (configured) return cliAt(name, path.resolve(configured), env);
-  const basename = WINDOWS ? `${name}.exe` : name;
+  const binName = name === 'meta' ? 'muse' : name;
+  const basename = WINDOWS ? `${binName}.exe` : binName;
   const home = os.homedir();
   const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   if (name === 'claude') dirs.push(path.join(home, '.local', 'bin'));
   if (name === 'grok') dirs.push(path.join(home, '.grok', 'bin'), path.join(home, '.local', 'bin'));
+  if (name === 'opencode') dirs.push(path.join(home, '.opencode', 'bin'), path.join(home, '.local', 'bin'));
+  if (name === 'meta') dirs.push(path.join(home, '.muse', 'bin'), path.join(home, '.local', 'bin'));
+  if (name === 'omp') {
+    dirs.push(path.join(home, '.omp', 'bin'), path.join(home, '.local', 'bin'));
+    if (WINDOWS) dirs.push(path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'omp'));
+  }
   for (const dir of dirs) {
     const base = path.resolve(dir.replace(/^"(.*)"$/, '$1'));
     const cli = cliAt(name, path.join(base, basename), env)
-      || (WINDOWS && name === 'codex' ? cliAt(name, path.join(base, 'codex.cmd'), env) : null);
+      || (WINDOWS && Object.hasOwn(WINDOWS_WRAPPER_ENTRIES, name) ? cliAt(name, path.join(base, `${binName}.cmd`), env) : null);
     if (cli) return cli;
   }
   return null;
