@@ -18,6 +18,8 @@ import { codexModelGuidance, renderDiagnosticRows } from '../connection/connecti
 import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentSettingKey } from '../shared/agent-backend.js';
 
 export function createSettingsController({ state, dom, services, api }) {
+  const copyStatus = dom.settingsDrawer.ownerDocument?.getElementById('copyStatus');
+  const copyStatusHome = copyStatus?.parentElement;
   function renderConfirmRiskyActionsUI() {
     if (!state.confirmRiskyActions && dom.schedAllowRisky) dom.schedAllowRisky.checked = false;
     if (dom.drawerConfirmRiskyActionsToggle) {
@@ -364,6 +366,10 @@ export function createSettingsController({ state, dom, services, api }) {
   function openSettingsDrawer({ trigger = dom.btnOpenSettings, watchResult } = {}) {
     if (dom.settingsDrawer.classList.contains('hidden')) state.settingsOpener = trigger;
     dom.settingsDrawer.classList.remove('hidden');
+    if (copyStatus) {
+      copyStatus.textContent = '';
+      dom.settingsDrawer.append(copyStatus);
+    }
     syncBackgroundInert(dom.settingsDrawer);
     api.renderConfirmationPendingBanner();
     state.settingsWatchResult = watchResult;
@@ -390,6 +396,10 @@ export function createSettingsController({ state, dom, services, api }) {
 
   function closeSettingsDrawer() {
     dom.settingsDrawer.classList.add('hidden');
+    if (copyStatus && copyStatus.parentElement === dom.settingsDrawer) {
+      copyStatus.textContent = '';
+      copyStatusHome.append(copyStatus);
+    }
     state.settingsWatchResult = undefined;
     state.shortcutsRenderSeq += 1;
     syncBackgroundInert(dom.settingsDrawer);
