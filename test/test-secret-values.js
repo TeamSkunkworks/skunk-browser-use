@@ -2454,3 +2454,10 @@ test('find masks selected option secrets in embedded accessible names', () => {
   assert.match(name, /Basic/);
   assert.doesNotMatch(name, /123456789012/);
 });
+
+test('redact masks registered values in nested object keys', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  const input = { fields: [{ [SECRET]: { type: 'string' }, safe: 1 }] };
+  assert.deepEqual(vault.redact(input), { fields: [{ '{{secret:pw}}': { type: 'string' }, safe: 1 }] });
+  assert.ok(Object.hasOwn(input.fields[0], SECRET));
+});

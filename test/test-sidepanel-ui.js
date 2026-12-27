@@ -4438,6 +4438,23 @@ run('token budget: 예약을 추가하거나 수정할 때 잘못된 예산은 �
   }),
 );
 
+run('단축키: 결과 스키마 필드 이름의 비밀 값과 참조를 저장하지 않는다', () =>
+  openSidepanel({ storage: { secretValues: [{ name: 'pw', value: 'schema-secret-123', domains: [] }] } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.fill('#schedCmd', 'schema');
+    await page.fill('#schedPrompt', '결과 확인');
+    for (const field of ['schema-secret-123', '{{secret:pw}}']) {
+      await page.fill('#schedResultSchema', JSON.stringify({ fields: { [field]: { type: 'string' } } }));
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '#schedFormError', '결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다.');
+      assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts?.some((shortcut) => shortcut.command === '/schema') ?? false), false);
+    }
+    await page.fill('#schedResultSchema', JSON.stringify({ fields: { safe: { type: 'string' } } }));
+    await page.click('#btnCreateShortcut');
+    await waitForText(page, '.shortcut-cmd', '/schema');
+  }),
+);
+
 run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하지 않는다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');
@@ -7210,4 +7227,3 @@ if (serialUiTests.length) {
     for (const { name, scenario } of serialUiTests) test(name, scenario);
   });
 }
-
