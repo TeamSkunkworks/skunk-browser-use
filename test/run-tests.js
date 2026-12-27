@@ -6080,7 +6080,16 @@ function testGifLzwEoiCodeSizeBoundary() {
     assert.ok(trailingBits < 8, `unexpected trailing padding bits: ${trailingBits}`);
     return { out, eoiCodeSize };
   };
-  for (const [count, expectedBits] of [[255, 10], [767, 11], [1791, 12]]) {
+  const pixelsPerDictionary = 3839;
+  for (const [count, expectedBits] of [
+    [255, 10],
+    [767, 11],
+    [1791, 12],
+    [5 * pixelsPerDictionary + 255, 10],
+    [2 * pixelsPerDictionary + 767, 11],
+    [7 * pixelsPerDictionary + 1791, 12],
+    [5 * pixelsPerDictionary, 12],
+  ]) {
     const pixels = buildPixels(count);
     const rgba = new Uint8Array(count * 4);
     for (let i = 0; i < count; i++) {
@@ -6095,7 +6104,7 @@ function testGifLzwEoiCodeSizeBoundary() {
     assert.strictEqual(eoiCodeSize, expectedBits, `EOI codeSize at ${count} pixels`);
     assert.deepStrictEqual(out, pixels);
   }
-  console.log('OK GIF LZW encodes EOI with incremented codeSize at 512/1024/2048.');
+  console.log('OK GIF LZW encodes EOI at code size boundaries, including dictionary resets.');
 }
 
 function gifTestFrame(width, height, kind, seed, extra = {}) {
