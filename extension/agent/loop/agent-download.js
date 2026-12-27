@@ -409,7 +409,9 @@ export class AgentDownload {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
-    if (document && (!await this.downloadSourcePageMatches(tabId, data.url, document) || (data.documentId != null && data.documentId !== document.id))) {
+    const verifyDocument = typeof this.cdpController.readMainDocument === 'function';
+    if ((verifyDocument || document) && (!document?.id || !data.documentId
+      || data.documentId !== document.id || !await this.downloadSourcePageMatches(tabId, data.url, document))) {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
