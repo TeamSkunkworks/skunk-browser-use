@@ -621,6 +621,7 @@ export class CdpSessionManager {
         }
         return;
       }
+      this.clearPendingDialog({ tabId: source.tabId, sessionId: source.sessionId });
       for (const waiter of this._crashWaiters) {
         if (waiter.sessionId === source.sessionId) {
           ignoreError(() => { waiter.reject(); });
