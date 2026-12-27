@@ -504,7 +504,12 @@ export function createScheduledRunner({
       try {
         completed = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
           onExecutionStarted: async () => {
-            if (!(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp))) {
+            try {
+              started = Boolean(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp));
+            } catch {
+              started = false;
+            }
+            if (!started) {
               recordingFailed = true;
               throw Object.assign(new Error('watch_run_not_recorded'), { watchReason: 'not_recorded' });
             }
