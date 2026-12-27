@@ -58,6 +58,7 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     repeatState: loop.repeatState,
     observeFailures: loop.observeFailures,
     observeFailureReason: loop.observeFailureReason,
+    openedUncontrollableUrl: loop.openedUncontrollableUrl,
     lastElements: loop.lastElements,
     activeReplay: loop.activeReplay,
     replayRecordingInvalid: loop.replayRecordingInvalid,
@@ -73,6 +74,7 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     reportPendingReobservation(state);
     loop.observeFailureReason = '';
     loop.observeFailures = { key: '', count: 0 };
+    loop.openedUncontrollableUrl = '';
     const snapshot = { url: '', title: 'Desktop workspace', visibleText: '', interactiveElements: [] };
     return { stepBackup, snapshot, document: null };
   }
@@ -144,6 +146,7 @@ export async function observeTurn(loop, state, { abortController, discardObserva
       snapshot = await loop.observePage();
     }
     loop.observeFailures = { key: '', count: 0 };
+    loop.openedUncontrollableUrl = '';
   } catch (e) {
     if (e instanceof RunTimeLimitError) throw e;
     loop.assertRunTimeRemaining();

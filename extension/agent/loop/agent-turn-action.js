@@ -35,7 +35,8 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
   }
 
   if (actionType === 'done') {
-    let goalAchieved = !loop.observeFailureReason && action.goalAchieved !== false;
+    const openedUncontrollable = Boolean(loop.canCompleteOpenedUncontrollable?.(snapshot));
+    let goalAchieved = (!loop.observeFailureReason || openedUncontrollable) && action.goalAchieved !== false;
     let answer = extractDoneAnswer(bridgeResponse.action, loop.resultSchema)
       || (goalAchieved
         ? (typeof bridgeResponse.action.reason === 'string' && bridgeResponse.action.reason) || '목표를 성공적으로 완수했습니다.'

@@ -1,4 +1,4 @@
-import { PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, RunStoppedError, RunTimeLimitError, extractDoneAnswer, redactUrlsInText, urlsEqualIgnoreHash } from './agent-loop-utils.js';
+import { PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, RunStoppedError, RunTimeLimitError, extractDoneAnswer, isUncontrollableUrl, redactUrlsInText, urlsEqualIgnoreHash } from './agent-loop-utils.js';
 import { PARTIAL_READ_NOTICE, READ_CHUNK_ACTIONS, READ_ONLY_ACTIONS, TURN_STOPPED, failureDetail, requestsMoreReadChunks } from './agent-turn-utils.js';
 import { clipSnippet, clipText, publicPageUrl } from '../page-tools.js';
 import { DESKTOP_ACTIONS, LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from '../../shared/exec-scope.js';
@@ -168,11 +168,14 @@ function formatRetryFailureReason(actionType, reason) {
   return t('agent.retry.generic', { reason });
 }
 
-function observeControlNote(reason, mcpAllowedHosts) {
+function observeControlNote(reason, mcpAllowedHosts, openedUncontrollable = false) {
   if (mcpAllowedHosts && (reason === PAGE_UNCONTROLLABLE || reason === PAGE_UNREADABLE)) {
     return mcpAllowedHosts.length
       ? 'The page could not be observed. Use list_tabs to find another tab owned by this run, navigate or open a tab on an allowed host, or report the problem with done and goalAchieved: false.'
       : 'The page could not be observed. Report the problem with done and goalAchieved: false.';
+  }
+  if (reason === PAGE_UNCONTROLLABLE && openedUncontrollable) {
+    return 'This browser internal page cannot be controlled. If opening this page or explaining how to use it satisfies the user\'s goal, you may finish with done and goalAchieved: true. Otherwise, leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or report that you cannot complete the task with done and goalAchieved: false.';
   }
   const note = reason === PAGE_UNCONTROLLABLE ? UNCONTROLLABLE_NOTE : reason === PAGE_UNREADABLE ? UNREADABLE_NOTE : '';
   return note ? `${note} If reporting this problem with done, set goalAchieved: false.` : '';
@@ -994,6 +997,7 @@ export class AgentLoop {
     this.repeatState = backup.repeatState;
     this.observeFailures = backup.observeFailures;
     this.observeFailureReason = backup.observeFailureReason;
+    this.openedUncontrollableUrl = backup.openedUncontrollableUrl ?? '';
     this.lastElements = backup.lastElements;
     if (lastResults !== undefined) this.lastResults = lastResults;
     if (this.scope === 'computer') this.clearDesktopObservation();
@@ -1021,6 +1025,7 @@ export class AgentLoop {
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
+    this.openedUncontrollableUrl = '';
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
@@ -1707,9 +1712,30 @@ export class AgentLoop {
     this.recordHistory(snapshot, action, 'skipped', reason);
   }
 
+  updateOpenedUncontrollableUrl(action) {
+    const actionType = action?.action?.toLowerCase() || '';
+    if ((actionType === 'new_tab' || actionType === 'navigate') && isUncontrollableUrl(action?.url)) {
+      this.openedUncontrollableUrl = String(action.url).trim();
+    } else if (['new_tab', 'navigate', 'switch_tab', 'history', 'close_tab'].includes(actionType)) {
+      this.openedUncontrollableUrl = '';
+    }
+  }
+
+  canCompleteOpenedUncontrollable(snapshot) {
+    return Boolean(
+      this.observeFailureReason === PAGE_UNCONTROLLABLE
+      && !this.isScheduled
+      && !this.mcpGoal
+      && this.openedUncontrollableUrl
+      && isUncontrollableUrl(snapshot?.url)
+      && urlsEqualIgnoreHash(this.openedUncontrollableUrl, snapshot?.url),
+    );
+  }
+
   recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
+    this.updateOpenedUncontrollableUrl(action);
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     const yielded = this.yieldsNewResult(action, outcome?.detail);
     if (READ_CHUNK_ACTIONS.has(actionType) && outcome?.ok) {
@@ -1782,6 +1808,7 @@ export class AgentLoop {
     this.activeReplay = null;
     this.replayRecordingInvalid = true;
     const actionType = action?.action?.toLowerCase() || '';
+    this.updateOpenedUncontrollableUrl(action);
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = DESKTOP_ACTIONS.includes(actionType)
@@ -2082,7 +2109,11 @@ export class AgentLoop {
             ? 'The attached desktop screenshot is the current input target. Obtain a new desktop_snapshot before each subsequent desktop input.'
             : 'There is no current desktop screenshot. Use desktop_snapshot before desktop input.',
         ].join(' ')
-        : [observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
+        : [observeControlNote(
+            this.observeFailureReason,
+            this.mcpGoal ? this.mcpAllowedHosts : undefined,
+            this.canCompleteOpenedUncontrollable(snapshot),
+          ),
           this.scope === 'computer' ? 'Browser mode. Any desktop action switches to desktop mode; use desktop_snapshot to get a fresh desktop input target.' : ''].filter(Boolean).join(' '),
       lastResults,
       ...(readResultArchive ? { readResultArchive } : {}),

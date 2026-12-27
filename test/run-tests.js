@@ -18530,6 +18530,89 @@ async function testExecuteTurnActionFailureBranches() {
   }
 
   {
+    const createDoneHarness = (overrides = {}) => {
+      const logs = [];
+      const h = createHarness({
+        isScheduled: false,
+        mcpGoal: false,
+        observeFailureReason: PAGE_UNCONTROLLABLE,
+        openedUncontrollableUrl: 'chrome://settings/languages',
+        replaySteps: [],
+        replayInputValues: [],
+        secretVault: { entries: [], redact: (value) => value },
+        tabs: {
+          closeUnactivatedOwnedTabs: async () => {},
+          openedTabsLeftNotice: async () => '',
+        },
+        withRunTimeLimit: async (fn) => fn(),
+        releaseDebugger: async () => {},
+        panelShotOf: () => undefined,
+        canCompleteOpenedUncontrollable: AgentLoop.prototype.canCompleteOpenedUncontrollable,
+        onStepLog: (entry) => logs.push(entry),
+        ...overrides,
+      });
+      return { ...h, logs };
+    };
+
+    const allowed = createDoneHarness();
+    const allowedResult = await allowed.run(
+      { action: 'done', goalAchieved: true, message: '크롬 언어 설정을 열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(allowedResult.result.success, true);
+    assert.strictEqual(allowed.logs.at(-1).badge, 'done');
+
+    const modelFalse = createDoneHarness();
+    const modelFalseResult = await modelFalse.run(
+      { action: 'done', goalAchieved: false, message: '직접 조작할 수 없습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(modelFalseResult.result.success, false);
+    assert.strictEqual(modelFalseResult.result.outcome, 'incomplete');
+    assert.strictEqual(modelFalse.logs.at(-1).badge, 'blocked');
+
+    const scheduled = createDoneHarness({ isScheduled: true });
+    const scheduledResult = await scheduled.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(scheduledResult.result.success, false);
+    assert.strictEqual(scheduledResult.result.outcome, 'incomplete');
+
+    const mcp = createDoneHarness({ mcpGoal: true });
+    const mcpResult = await mcp.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(mcpResult.result.success, false);
+    assert.strictEqual(mcpResult.result.outcome, 'incomplete');
+
+    const unreadable = createDoneHarness({ observeFailureReason: PAGE_UNREADABLE });
+    const unreadableResult = await unreadable.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(unreadableResult.result.success, false);
+    assert.strictEqual(unreadableResult.result.outcome, 'incomplete');
+
+    const mismatchedUrl = createDoneHarness({ openedUncontrollableUrl: 'chrome://settings/languages' });
+    const mismatchedUrlResult = await mismatchedUrl.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://extensions' },
+    );
+    assert.strictEqual(mismatchedUrlResult.result.success, false);
+    assert.strictEqual(mismatchedUrlResult.result.outcome, 'incomplete');
+
+    const notOpened = createDoneHarness({ openedUncontrollableUrl: '' });
+    const notOpenedResult = await notOpened.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(notOpenedResult.result.success, false);
+    assert.strictEqual(notOpenedResult.result.outcome, 'incomplete');
+  }
+
+  {
     const h = createHarness({
       executeStepAction: async function () {
         this.isStopped = true;
