@@ -833,6 +833,14 @@ export function createRunController({ state, dom, services, api }) {
       if (fromComposer) {
         if (state.activeSubmit?.draft?.revision === draft.revision && state.activeSubmit.draft.prompt === draft.prompt
           && state.activeSubmit.draft.images === draft.images) return false;
+        if (state.confirmRiskyActions && dom.allowedHostsInput) {
+          try {
+            parseAllowedHosts(draft.hosts);
+          } catch (err) {
+            api.setAttachmentHint(err.message);
+            return false;
+          }
+        }
         enqueueSubmit(draft);
         clearQueuedComposerDraft();
         return true;
