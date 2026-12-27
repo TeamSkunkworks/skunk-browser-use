@@ -868,7 +868,15 @@ export class RunHistoryStore {
           delete parent.batch.inProgress;
         }
         parent.updatedAt = now;
-        await this.writeThread(parent, index.filter((entry) => entry.id !== parent.id), settings, now, parentSummary, thread);
+        await this.writeThread(
+          parent,
+          index.filter((entry) => entry.id !== parent.id && entry.id !== thread.id),
+          settings,
+          now,
+          parentSummary,
+          thread,
+          existing ? index.find((entry) => entry.id === thread.id) : null,
+        );
         return thread;
       }
       await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
