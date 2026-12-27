@@ -139,7 +139,12 @@ test('stale session cleanup removes abandoned AGY and Grok directories but prese
   for (const prefix of ['agy-browser-', 'browser-bridge-grok-']) {
     const stale = path.join(root, `${prefix}stale`);
     fs.mkdirSync(stale);
-    fs.writeFileSync(path.join(stale, '.owner-pid'), '0');
+    fs.writeFileSync(path.join(stale, '.owner-pid'), '2147483647');
+    for (const [suffix, pidText] of [['empty', ''], ['invalid', '123x'], ['zero', '0']]) {
+      const dir = path.join(root, prefix + suffix);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, '.owner-pid'), pidText);
+    }
     fs.mkdirSync(path.join(root, `${prefix}new`));
     const live = path.join(root, `${prefix}live`);
     fs.mkdirSync(live);
@@ -147,7 +152,7 @@ test('stale session cleanup removes abandoned AGY and Grok directories but prese
   }
   fs.mkdirSync(path.join(root, 'unrelated'));
   cleanupStaleDirs();
-  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-live', 'agy-browser-new', 'browser-bridge-grok-live', 'browser-bridge-grok-new', 'unrelated']);
+  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-empty', 'agy-browser-invalid', 'agy-browser-live', 'agy-browser-new', 'agy-browser-zero', 'browser-bridge-grok-empty', 'browser-bridge-grok-invalid', 'browser-bridge-grok-live', 'browser-bridge-grok-new', 'browser-bridge-grok-zero', 'unrelated']);
 });
 
 test('action extraction only unwraps payloads without an action', () => {

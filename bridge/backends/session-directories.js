@@ -45,14 +45,22 @@ export function cleanupStaleDirs() {
         if (activeSessionDirs.has(fullPath)) continue;
         const pidFile = path.join(fullPath, '.owner-pid');
         try {
-          const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+          const pidText = fs.readFileSync(pidFile, 'utf8').trim();
+          if (!/^\d+$/.test(pidText)) continue;
+          const pid = Number(pidText);
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647) continue;
           if (isProcessAlive(pid)) continue;
         } catch (err) {
           if (err.code !== 'ENOENT') {
             console.warn(`Failed to read or parse PID from ${pidFile}:`, err);
             continue;
           }
-          if (Date.now() - fs.statSync(fullPath).birthtimeMs < 60_000) continue;
+          try {
+            if (Date.now() - fs.statSync(fullPath).birthtimeMs < 60_000) continue;
+          } catch (statErr) {
+            if (statErr.code !== 'ENOENT') console.warn('Failed to stat stale dir:', statErr);
+            continue;
+          }
         }
         cleanupDir(fullPath);
       }
