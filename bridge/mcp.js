@@ -26,9 +26,18 @@ function bridgeHost() {
   return host;
 }
 
-function bridgePort() {
-  const port = Number.parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10);
-  return Number.isInteger(port) && port > 0 ? port : 8765;
+function bridgePort(raw = process.env.AGY_BRIDGE_PORT) {
+  if (raw == null || String(raw).trim() === '') return 8765;
+  const text = String(raw).trim();
+  const errorMessage = `AGY_BRIDGE_PORT 값("${text}")이 올바르지 않습니다. 1~65535 범위의 정수를 설정하세요.`;
+  if (!/^\d+$/.test(text)) {
+    throw new Error(errorMessage);
+  }
+  const port = Number(text);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(errorMessage);
+  }
+  return port;
 }
 
 function loadToken() {
@@ -361,7 +370,12 @@ export function postRpc(token, message, onNotification = () => {}, {
   }
   if (typeof body !== 'string') return Promise.resolve(failedToBuild());
   const host = bridgeHost();
-  const port = bridgePort();
+  let port;
+  try {
+    port = bridgePort();
+  } catch (err) {
+    return Promise.resolve(respond ? rpcError(message.id, -32000, err.message) : null);
+  }
   return new Promise((resolve) => {
     let req;
     const cancel = () => {

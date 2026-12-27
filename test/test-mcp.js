@@ -303,6 +303,28 @@ test('postRpc answers a request with an error when the HTTP request cannot be cr
   }
 });
 
+test('postRpc rejects invalid AGY_BRIDGE_PORT values before sending a request', async () => {
+  const previousPort = process.env.AGY_BRIDGE_PORT;
+  try {
+    for (const rawPort of ['0', '65536', '99999', '8765abc', '-1', '8765.5']) {
+      process.env.AGY_BRIDGE_PORT = rawPort;
+      const response = await postRpc('token', { jsonrpc: '2.0', id: `bad-port-${rawPort}`, method: 'ping' });
+      assert.deepEqual(response, {
+        jsonrpc: '2.0',
+        id: `bad-port-${rawPort}`,
+        error: {
+          code: -32000,
+          message: `AGY_BRIDGE_PORT 값("${rawPort}")이 올바르지 않습니다. 1~65535 범위의 정수를 설정하세요.`,
+        },
+      });
+      assert.equal(await postRpc('token', { jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+    }
+  } finally {
+    if (previousPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = previousPort;
+  }
+});
+
 test('stdio MCP answers a request once when the token cannot be sent as a header', async () => {
   const secret = 'stdio-do-not-print-this-token';
   const previousPort = process.env.AGY_BRIDGE_PORT;
