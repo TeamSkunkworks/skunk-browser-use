@@ -1,4 +1,4 @@
-import { PAGE_UNCONTROLLABLE, RunTimeLimitError, extractDoneAnswer, isUncontrollableUrl } from './agent-loop-utils.js';
+import { RunTimeLimitError, extractDoneAnswer } from './agent-loop-utils.js';
 import { DOCUMENT_CHANGE_LIMIT_REASON, PARTIAL_READ_NOTICE, TURN_STOPPED, discardStaleDocument, failureDetail, guardUnmeteredContinuation, handleQueryError, pauseAndRestoreTurn, requestsMoreReadChunks } from './agent-turn-utils.js';
 import { REPLAY_PATH_VERSION, captureReplayStep, normalizeReplayPath, replayPathContainsInput } from '../replay.js';
 import { CHANGED_REVIEW_SKIP } from './agent-action-guard.js';
@@ -35,13 +35,7 @@ export async function executeTurnAction(loop, state, { snapshot, document, stepB
   }
 
   if (actionType === 'done') {
-    const openedUncontrollable = Boolean(
-      loop.observeFailureReason === PAGE_UNCONTROLLABLE
-      && !loop.isScheduled
-      && !loop.mcpGoal
-      && loop.openedUncontrollableUrl
-      && isUncontrollableUrl(snapshot?.url),
-    );
+    const openedUncontrollable = Boolean(loop.canCompleteOpenedUncontrollable?.(snapshot));
     let goalAchieved = (!loop.observeFailureReason || openedUncontrollable) && action.goalAchieved !== false;
     let answer = extractDoneAnswer(bridgeResponse.action, loop.resultSchema)
       || (goalAchieved

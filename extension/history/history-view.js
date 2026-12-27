@@ -387,23 +387,20 @@ export function createHistoryView({
       badge.setAttribute('role', 'status');
       section.appendChild(badge);
     }
+    const renderMarkdownBlock = (text, className) => {
+      const block = element(doc, 'div', className);
+      block.replaceChildren(renderMarkdown(text, doc));
+      bindCodeCopyButtons(block);
+      block.querySelectorAll('a[href], button').forEach((control, index) => {
+        control.dataset.focusKey = `${key}:answer:${index}`;
+      });
+      return block;
+    };
     if (turn.result) {
       if (turn.outcome === 'done') {
-        const answer = element(doc, 'div', 'turn-answer');
-        answer.replaceChildren(renderMarkdown(turn.result, doc));
-        bindCodeCopyButtons(answer);
-        answer.querySelectorAll('a[href], button').forEach((control, index) => {
-          control.dataset.focusKey = `${key}:answer:${index}`;
-        });
-        section.appendChild(answer);
+        section.appendChild(renderMarkdownBlock(turn.result, 'turn-answer'));
       } else if (turn.outcome === 'incomplete') {
-        const error = element(doc, 'div', 'history-turn-error is-markdown');
-        error.replaceChildren(renderMarkdown(turn.result, doc));
-        bindCodeCopyButtons(error);
-        error.querySelectorAll('a[href], button').forEach((control, index) => {
-          control.dataset.focusKey = `${key}:answer:${index}`;
-        });
-        section.appendChild(error);
+        section.appendChild(renderMarkdownBlock(turn.result, 'history-turn-error is-markdown'));
       } else {
         section.appendChild(element(doc, 'p', 'history-turn-error', turn.result));
       }

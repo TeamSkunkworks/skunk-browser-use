@@ -18547,6 +18547,7 @@ async function testExecuteTurnActionFailureBranches() {
         withRunTimeLimit: async (fn) => fn(),
         releaseDebugger: async () => {},
         panelShotOf: () => undefined,
+        canCompleteOpenedUncontrollable: AgentLoop.prototype.canCompleteOpenedUncontrollable,
         onStepLog: (entry) => logs.push(entry),
         ...overrides,
       });
@@ -18577,6 +18578,30 @@ async function testExecuteTurnActionFailureBranches() {
     );
     assert.strictEqual(scheduledResult.result.success, false);
     assert.strictEqual(scheduledResult.result.outcome, 'incomplete');
+
+    const mcp = createDoneHarness({ mcpGoal: true });
+    const mcpResult = await mcp.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(mcpResult.result.success, false);
+    assert.strictEqual(mcpResult.result.outcome, 'incomplete');
+
+    const unreadable = createDoneHarness({ observeFailureReason: PAGE_UNREADABLE });
+    const unreadableResult = await unreadable.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://settings/languages' },
+    );
+    assert.strictEqual(unreadableResult.result.success, false);
+    assert.strictEqual(unreadableResult.result.outcome, 'incomplete');
+
+    const mismatchedUrl = createDoneHarness({ openedUncontrollableUrl: 'chrome://settings/languages' });
+    const mismatchedUrlResult = await mismatchedUrl.run(
+      { action: 'done', goalAchieved: true, message: '열었습니다.' },
+      { url: 'chrome://extensions' },
+    );
+    assert.strictEqual(mismatchedUrlResult.result.success, false);
+    assert.strictEqual(mismatchedUrlResult.result.outcome, 'incomplete');
 
     const notOpened = createDoneHarness({ openedUncontrollableUrl: '' });
     const notOpenedResult = await notOpened.run(

@@ -1687,14 +1687,30 @@ export class AgentLoop {
     this.recordHistory(snapshot, action, 'skipped', reason);
   }
 
-  recordSuccess(snapshot, action, modelReason, outcome) {
-    this.consecutiveFailures = { key: '', count: 0 };
+  updateOpenedUncontrollableUrl(action) {
     const actionType = action?.action?.toLowerCase() || '';
     if ((actionType === 'new_tab' || actionType === 'navigate') && isUncontrollableUrl(action?.url)) {
       this.openedUncontrollableUrl = String(action.url).trim();
     } else if (['new_tab', 'navigate', 'switch_tab', 'history', 'close_tab'].includes(actionType)) {
       this.openedUncontrollableUrl = '';
     }
+  }
+
+  canCompleteOpenedUncontrollable(snapshot) {
+    return Boolean(
+      this.observeFailureReason === PAGE_UNCONTROLLABLE
+      && !this.isScheduled
+      && !this.mcpGoal
+      && this.openedUncontrollableUrl
+      && isUncontrollableUrl(snapshot?.url)
+      && urlsEqualIgnoreHash(this.openedUncontrollableUrl, snapshot?.url),
+    );
+  }
+
+  recordSuccess(snapshot, action, modelReason, outcome) {
+    this.consecutiveFailures = { key: '', count: 0 };
+    const actionType = action?.action?.toLowerCase() || '';
+    this.updateOpenedUncontrollableUrl(action);
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     const yielded = this.yieldsNewResult(action, outcome?.detail);
     if (READ_CHUNK_ACTIONS.has(actionType) && outcome?.ok) {
@@ -1767,11 +1783,7 @@ export class AgentLoop {
     this.activeReplay = null;
     this.replayRecordingInvalid = true;
     const actionType = action?.action?.toLowerCase() || '';
-    if ((actionType === 'new_tab' || actionType === 'navigate') && isUncontrollableUrl(action?.url)) {
-      this.openedUncontrollableUrl = String(action.url).trim();
-    } else if (['new_tab', 'navigate', 'switch_tab', 'history', 'close_tab'].includes(actionType)) {
-      this.openedUncontrollableUrl = '';
-    }
+    this.updateOpenedUncontrollableUrl(action);
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = DESKTOP_ACTIONS.includes(actionType)
@@ -2073,7 +2085,7 @@ export class AgentLoop {
         : [observeControlNote(
             this.observeFailureReason,
             this.mcpGoal ? this.mcpAllowedHosts : undefined,
-            Boolean(!this.isScheduled && !this.mcpGoal && this.openedUncontrollableUrl && isUncontrollableUrl(snapshot?.url)),
+            this.canCompleteOpenedUncontrollable(snapshot),
           ),
           this.scope === 'computer' ? 'Browser mode. Any desktop action switches to desktop mode; use desktop_snapshot to get a fresh desktop input target.' : ''].filter(Boolean).join(' '),
       lastResults,
