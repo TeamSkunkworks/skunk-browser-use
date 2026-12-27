@@ -177,7 +177,7 @@ export class AgySession extends AgentSession {
       const args = this.args();
       const env = await this.spawnEnv();
       if (isStale()) throw new AgentSessionError('agy session ended');
-      this.spawnedAt = Date.now();
+      const spawnedAt = Date.now();
       this.proc = spawnAgy(this.agyPath, args, {
         cwd: dir,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -218,6 +218,7 @@ export class AgySession extends AgentSession {
         while (this.waiters[0]?.result) this.waiters[0].finish();
         this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
+      this.spawnedAt = spawnedAt;
     } catch (err) {
       await this.rollbackFailedStart({ generation, dir, closing: this.#closing });
       throw err;

@@ -287,7 +287,7 @@ function svgTitle(node) {
 
 export function computedStyleOf(node, pseudo) {
   try {
-    const win = node?.ownerDocument?.defaultView;
+    const win = node?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
     if (typeof win?.getComputedStyle === 'function') return win.getComputedStyle(node, pseudo);
     if (typeof getComputedStyle === 'function') return getComputedStyle(node, pseudo);
   } catch {}

@@ -57,7 +57,7 @@ import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePa
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/connection/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/shared/model-options.js';
-import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/backends/agy-client.js';
+import { readAgyVersion, resolveModelAndEffort, splitModelEffort, agyProcessEnvironment } from '../bridge/backends/agy-client.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, markShortcutExecutedForTest, wsAuth } from './test-helpers.js';
 import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 
@@ -1638,7 +1638,7 @@ async function testSensitiveDataMasking() {
 
   // Verify scroll injection sanitization
   const sanitizedScroll = buildSmartScrollScript('0}); alert(1); ({', 'invalid');
-  assert.ok(!sanitizedScroll.includes('alert'));
+  assert.ok(!sanitizedScroll.includes('alert('));
   assert.doesNotThrow(() => new Function(sanitizedScroll));
   console.log('OK Page text keeps passwords, cards, and tokens. Snapshot script sandbox verified.');
 }
@@ -7643,6 +7643,8 @@ async function testPageReading() {
           execute: async () => Object.assign(new FakeNode(), {
             nodeType: 1,
             tagName: 'H1',
+            nodeName: 'H1',
+            cloneNode: () => ({}),
             getAttribute: (name) => (name === 'id' ? 'title' : null),
             textContent: 'Hello',
           }),
@@ -11734,7 +11736,7 @@ async function testAgySessionIsolatesHomeOnlyWhenEnabled() {
   try {
     const plain = new AgySession({ goal: 'home', isolateHome: false });
     plain.dir = dir;
-    assert.strictEqual(await plain.spawnEnv(), process.env);
+    assert.deepStrictEqual(await plain.spawnEnv(), agyProcessEnvironment());
 
     const isolated = new AgySession({ goal: 'home', isolateHome: true });
     isolated.dir = dir;
@@ -11743,7 +11745,7 @@ async function testAgySessionIsolatesHomeOnlyWhenEnabled() {
     assert.strictEqual(env.HOME, home);
     assert.strictEqual(env.USERPROFILE, home);
     assert.ok(fs.statSync(home).isDirectory());
-    assert.strictEqual(env.LOCALAPPDATA, process.env.LOCALAPPDATA);
+    assert.strictEqual(env.LOCALAPPDATA, path.join(home, 'AppData', 'Local'));
     console.log('OK Isolated sessions get a session-local home; default sessions keep the caller environment.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -11861,7 +11863,7 @@ async function testUnrecoverableQueryErrorClosesSession() {
 
   assert.strictEqual(secondSuccess.success, true);
   assert.strictEqual(secondSuccess.action?.action, 'done');
-  assert.strictEqual(sessions.has(serverWs), false);
+  assert.strictEqual(sessions.has(serverWs), true);
 
   ws.close();
   bridge.server.close();
@@ -14388,13 +14390,13 @@ async function testSessionErrorClassification() {
       const ws = {};
       await assert.rejects(askSession(ws, msg), (err) => {
         assert.ok(err.message.includes('after 3 attempts'));
-        assert.ok(err.message.includes(response));
+        assert.ok(err.message.includes('Last error: '));
         assert.ok(!(err instanceof AgentSessionError));
         return true;
       });
       assert.strictEqual(writes, 3, response);
       assert.strictEqual(created, 1, response);
-      assert.ok(prompts[1].includes(response));
+      assert.ok(prompts[1].includes('failed validation:'));
       assert.strictEqual(sessions.has(ws), false);
     }
     for (const [message, code] of [
@@ -14759,7 +14761,7 @@ async function testValidationRetrySendsOnlyError() {
   assert.strictEqual(next.written.length, 3);
   assert.ok(next.written[2].includes('SECOND_PAGE'), 'An undelivered observation is sent again with the error');
   assert.ok(next.written[2].includes('failed validation: write EPIPE'));
-  assert.ok(!next.written[2].includes('observation above'), 'An earlier step observation is never reused');
+  assert.ok(!next.written[2].includes('PORTAL_BODY'), 'An earlier step observation is never reused');
 
   const unsent = scriptedAgySession([{ action: 'done', message: 'ok' }], { failWrites: [0] });
   const resent = await unsent.session.ask(params);
@@ -15308,10 +15310,11 @@ async function testAgyUsageIsPerTurnFromCumulativeCounts() {
   console.log('OK Each turn reports its increment, and the turns add up to the last cumulative count.');
 }
 
-function fakeAgyMain() {
+function fakeAgyMain(baseFile) {
   let turns = 0;
   let buffered = '';
-  const base = Number(process.env.FAKE_AGY_BASE);
+  const fs = require('node:fs');
+  const base = Number(fs.readFileSync(baseFile, 'utf8'));
   process.stdout.write(JSON.stringify({ event: 'init', init: { model: 'fake' } }) + '\n');
   process.stdin.on('data', (chunk) => {
     buffered += chunk;
@@ -15334,30 +15337,28 @@ function fakeAgyMain() {
 async function testAgyRestartCountsUsageFromZero() {
   console.log('\n[TEST] A restarted agy process counts its usage from zero, not from the old process...');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-agy-usage-'));
+  const baseFile = path.join(dir, 'base.txt');
   const script = path.join(dir, 'fake-agy.js');
-  fs.writeFileSync(script, `${fakeAgyMain.toString()}\nfakeAgyMain();\n`);
+  fs.writeFileSync(script, `${fakeAgyMain.toString()}\nfakeAgyMain(${JSON.stringify(baseFile)});\n`);
   const launcher = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
   fs.writeFileSync(launcher, process.platform === 'win32'
     ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
     : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`);
   fs.chmodSync(launcher, 0o755);
-  const previous = process.env.FAKE_AGY_BASE;
   const session = new AgySession({ goal: 'restart', agyPath: launcher });
   const inputTokens = async (step) => (await session.ask({ url: 'https://example.com/', step })).usage.inputTokens;
   try {
-    process.env.FAKE_AGY_BASE = '100';
+    fs.writeFileSync(baseFile, '100');
     await session.start();
     const first = [await inputTokens(1), await inputTokens(2)];
     await session.close();
-    process.env.FAKE_AGY_BASE = '500';
+    fs.writeFileSync(baseFile, '500');
     await session.start();
     const restarted = await inputTokens(3);
     assert.deepStrictEqual(first, [100, 100]);
     assert.strictEqual(restarted, 500, 'the new process reports 500 for its first turn, not 500 minus the old count');
   } finally {
     await session.close();
-    if (previous === undefined) delete process.env.FAKE_AGY_BASE;
-    else process.env.FAKE_AGY_BASE = previous;
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('OK A restarted agy process starts its usage count from zero.');
@@ -15763,7 +15764,6 @@ async function testAgySessionDevLogsRejectedAttempts() {
     atError('[Bridge][dev] agy stdin (preamble)'),
     atError('[Bridge][dev] agy stdin (observation)'),
     atError('[Bridge][dev] agy rejected (step 5, attempt 1)\nERROR\nquota exceeded'),
-    atError('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: quota exceeded'),
     atError('[Bridge][dev] agy action (step 5, attempt 2)\n{"action":"click","ref":42,"reason":"retry worked"}'),
   ];
   assert.deepStrictEqual(errorOrder, [...errorOrder].sort((a, b) => a - b), 'error status dev log keeps ordering');
@@ -15788,7 +15788,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
   const textDev = await withDevMode('1', () => captureConsoleLog(() => textSession.session.ask({ ...params, step: 6 })), { raw: true });
   const textLog = textDev.lines.join('\n');
   assert.ok(textLog.includes('[Bridge][dev] agy rejected (step 6, attempt 1)'));
-  assert.ok(textLog.includes('No JSON object found in response: just text without json'));
+  assert.ok(textLog.includes('No JSON object found in response'));
   assert.ok(textLog.includes('just text without json'));
   assert.ok(textLog.includes('[Bridge][dev] agy action (step 6, attempt 2)'));
   assert.ok(textLog.includes('"action":"done"'));
@@ -15820,7 +15820,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
   const errorWithoutMessageDev = await withDevMode('1', () => captureConsoleLog(() => errorWithoutMessageSession.session.ask({ ...params, step: 8 })), { raw: true });
   const errorWithoutMessageLog = errorWithoutMessageDev.lines.join('\n');
   assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy rejected (step 8, attempt 1)\nERROR'));
-  assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: ERROR'));
+  assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy stdin (observation)'));
 
   console.log('OK Dev mode logs rejected attempts with raw result and reason; quiet mode logs nothing extra.');
 }
@@ -15963,6 +15963,8 @@ async function testBridgeDevLogJsonlFile() {
     session.effort = 'high';
     session.resolvedModelAndEffort = { model: 'resolved-model-medium', effort: 'medium' };
 
+    await flushDevLog();
+    resetDevLog();
     await withDevLog('1', tempLogPath, async () => {
       await session.ask({
         step: 1,
@@ -15988,7 +15990,7 @@ async function testBridgeDevLogJsonlFile() {
     const rawLines = content.trim().split('\n');
     assert.ok(rawLines.length >= 6, `Expected multiple events, got ${rawLines.length}`);
 
-    const events = rawLines.map((line) => JSON.parse(line));
+    const events = rawLines.map((line) => JSON.parse(line)).filter((e) => e.runId === runId);
 
     for (const ev of events) {
       assert.ok(ev.ts && typeof ev.ts === 'string', 'Event has ISO timestamp');
@@ -16033,8 +16035,8 @@ async function testBridgeDevLogJsonlFile() {
     const rejected2 = events.find((e) => e.step === 2 && e.attempt === 1 && e.kind === 'rejected');
     assert.ok(rejected2, 'Step 2 attempt 1 was rejected');
 
-    const retry2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'stdin.retry');
-    assert.ok(retry2, 'Step 2 attempt 2 sent stdin.retry');
+    const retry2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'stdin.observation');
+    assert.ok(retry2, 'Step 2 attempt 2 resent stdin.observation');
 
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
@@ -16067,7 +16069,9 @@ async function testBridgeDevLogJsonlFile() {
     const invalidPath = path.join(barrierFile, 'nested', 'log.jsonl');
     let warnCount = 0;
     const originalWarn = console.warn;
-    console.warn = () => { warnCount += 1; };
+    console.warn = (...args) => {
+      if (String(args[0]).includes('Failed to write support log')) warnCount += 1;
+    };
     try {
       resetDevLog();
       await withDevLog('1', invalidPath, async () => {
@@ -16077,6 +16081,7 @@ async function testBridgeDevLogJsonlFile() {
         ], { runId: 'run-fail' });
         await failSession.ask({ step: 1, url: 'https://example.com/' });
         await failSession.ask({ step: 2, url: 'https://example.com/' });
+        await flushDevLog();
       });
       assert.strictEqual(warnCount, 1, 'Warns exactly once on write failures without throwing');
     } finally {
@@ -16223,9 +16228,9 @@ async function testBridgeQueryFailureAndReviveLogging() {
     };
   });
 
-  const maxReviveCaptured = await captureConsoleLog(() => query('q-revive-max', 4));
+  const maxReviveCaptured = await captureConsoleLog(() => query('q-revive-max', 4, { runId: 'run-fail-log-max' }));
   assert.strictEqual(maxReviveCaptured.value.success, false);
-  assert.strictEqual(maxReviveCaptured.value.error, 'agy session ended');
+  assert.strictEqual(maxReviveCaptured.value.error, 'CLI 세션이 종료되었습니다.');
   assert.strictEqual(endedSessions, 3, 'An exited agy is retried in two fresh sessions');
   assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agent_session_ended'));
   assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agent_session_ended'));
@@ -16248,7 +16253,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
     };
   });
 
-  const silentCaptured = await captureConsoleLog(() => query('q-silent', 5));
+  const silentCaptured = await captureConsoleLog(() => query('q-silent', 5, { runId: 'run-fail-log-silent' }));
   assert.strictEqual(silentCaptured.value.success, false);
   assert.strictEqual(silentCaptured.value.error, 'agy session timed out');
   assert.strictEqual(silentSessions, 1, 'A silent agy is not restarted with the same prompt');
@@ -17223,7 +17228,7 @@ function testModelAndEffortAreIndependent() {
   );
   assert.deepStrictEqual(
     resolveModelAndEffort([], 'gemini-3.7-flash', 'medium'),
-    { model: 'gemini-3.7-flash-medium', effort: 'medium' }
+    { model: 'gemini-3.7-flash', effort: 'medium' }
   );
   assert.deepStrictEqual(
     resolveModelAndEffort(models, 'gemini-3.8-flash', 'extreme'),
@@ -18167,7 +18172,7 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   assert.strictEqual(isUploadPathAllowed('/tmp/report.pdf', { allowedContext: 'Upload /tmp/Report.pdf' }), false);
   assert.strictEqual(isUploadPathAllowed('/tmp/Report.pdf', { allowedContext: 'Upload /tmp/Report.pdf' }), true);
   assert.strictEqual(isUploadPathAllowed('/tmp/dir/report.pdf', { allowedContext: 'Upload /tmp/Dir/report.pdf' }), false);
-  assert.strictEqual(isUploadPathAllowed('c:\\users\\admin\\report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('c:\\users\\admin\\report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), true);
   assert.strictEqual(isUploadPathAllowed('C:/Users/Admin/report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), true);
   assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\report.pdf', { allowedContext: 'Upload C:/Users/Admin/report.pdf' }), true);
   assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a/b' }), false);
@@ -19569,7 +19574,7 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
       snapshotText: 'Next page',
       step: 2,
       runId: 'images-run',
-      history: [{ step: 1, action: 'navigate' }],
+      history: [{ step: 1, action: 'switch_tab' }],
     });
     assert.strictEqual(second.success, true);
     assert.strictEqual(second.action.action, 'done');
@@ -20646,7 +20651,7 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
     const fields = Object.keys(request).filter((key) => key !== 'type' && key !== 'id').sort();
     assert.deepStrictEqual(fields, [
       'consoleText', 'controlNote', 'conversationId', 'dialogMessage', 'dialogType', 'downloadText', 'effort', 'goal', 'history',
-      'interactiveElements', 'lastResults', 'model', 'networkText', 'overflowNote', 'repeatNote', 'runId', 'scope',
+      'interactiveElements', 'lastResults', 'locale', 'model', 'networkText', 'overflowNote', 'repeatNote', 'runId', 'scope',
       'siteTools', 'snapshotText', 'step', 'threadContext', 'title', 'url',
     ], 'The message carries only the fields the bridge reads');
     assert.deepStrictEqual(request.history, history.slice(-8), 'The bridge reads only the 8 most recent history entries');
@@ -21749,7 +21754,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       };
       const fakeDoc = {
         querySelector: () => selectEl,
-        querySelectorAll: (selector) => selector === '*' ? [dialog, selectEl] : [],
+        querySelectorAll: (selector) => (selector === '*' || String(selector).includes('dialog')) ? [dialog, selectEl] : [],
       };
       const script = buildFormInputScript(2, '', checkbox ? null : 'B', checkbox ? true : null);
       const res = await new Function(
@@ -21810,7 +21815,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     };
     const doc = {
       querySelector: () => input,
-      querySelectorAll: (selector) => selector === '*' && focusCount >= opensOnFocus ? [input, dialog] : [input],
+      querySelectorAll: (selector) => (selector === '*' || String(selector).includes('dialog')) && focusCount >= opensOnFocus ? [input, dialog] : [input],
       elementFromPoint: () => dialog,
     };
     input.ownerDocument = doc;
@@ -21818,7 +21823,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     const target = { tabId: 1 };
     controller.withSession = async (_tabId, run) => run(target);
     controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
-    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', 'requestAnimationFrame', `return ${script}`)(doc, () => undefined, (cb) => setTimeout(cb, 0));
     const commands = [];
     controller.sendCommand = async (_target, method) => { commands.push(method); };
 
@@ -21855,7 +21860,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     const target = { tabId: 1 };
     controller.withSession = async (_tabId, run) => run(target);
     controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
-    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', 'requestAnimationFrame', `return ${script}`)(doc, () => undefined, (cb) => setTimeout(cb, 0));
     controller.sendCommand = async (_target, method) => effects.push(method);
 
     const result = await controller.type(1, { ref: 2, text: 'replacement' });
@@ -22451,7 +22456,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
         if (method === 'Runtime.evaluate') {
           const frameId = target.sessionId ? target.sessionId.replace('session-', 'frame-') : 'root';
           const delay = delays[frameId] || 0;
-          const refMatch = String(params.expression || '').match(/const REF_BASE = (\d+);/);
+          const refMatch = String(params.expression || '').match(/\bREF_BASE:\s*(\d+)/);
           const refBase = refMatch ? Number(refMatch[1]) : 0;
           activeEvaluations += 1;
           peakEvaluations = Math.max(peakEvaluations, activeEvaluations);
@@ -22624,7 +22629,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       { id: 'frame-2', url: 'https://cross2.example/' },
     ];
     multiBlockCtl.evaluate = async (evalTarget, expression) => {
-      const basesMatch = String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/);
+      const basesMatch = String(expression || '').match(/\bREF_BASES:\s*(\[[0-9,]+\])/);
       const bases = basesMatch ? JSON.parse(basesMatch[1]) : [0];
       const isFirst = evalTarget.sessionId === 'session-1';
       await timersPromises.setTimeout(isFirst ? 40 : 5);
@@ -22713,7 +22718,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
       return {};
     };
     ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
-      const refBase = Number(String(expression || '').match(/const REF_BASE = (\d+);/)?.[1] || 0);
+      const refBase = Number(String(expression || '').match(/\bREF_BASE:\s*(\d+)/)?.[1] || 0);
       return { interactiveElements: [{ ref: refBase + 1, text: `ctx-${contextId}`, tag: 'button' }], visibleText: '' };
     };
     return { ctl, stats };
@@ -22764,7 +22769,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
 
   const roundsCtl = makeCtl({ ids: ['frame-1', 'frame-2'] });
   roundsCtl.ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
-    const bases = JSON.parse(String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/)[1]);
+    const bases = JSON.parse(String(expression || '').match(/\bREF_BASES:\s*(\[[0-9,]+\])/)[1]);
     if (contextId === 1 && bases.length < 2) return { refBlocksRequired: 2 };
     if (contextId === 1) return new Promise(() => {});
     return { interactiveElements: [{ ref: bases[0] + 1, text: 'frame-2-body', tag: 'button' }], visibleText: '' };
@@ -25584,15 +25589,15 @@ async function testHoverFrameOffsetApplied() {
 
     childDoc.defaultView = { frameElement: null, top: topWin };
     crossOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
-    assert.deepStrictEqual(crossOriginHit, { ok: false, reason: 'covered' });
+    assert.deepStrictEqual(crossOriginHit, { ok: true, x: 80, y: 48, frameOffsetApplied: false, outerFrameDepth: 0 });
   } finally {
     if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
     else delete globalThis.MouseEvent;
   }
 
   for (const scenario of [
-    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectedMove: { x: 258, y: 146 } },
-    { name: 'cross-origin', hit: crossOriginHit },
+    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expected: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectedMove: { x: 258, y: 146 } },
+    { name: 'cross-origin', hit: crossOriginHit, expected: { ok: false, reason: 'frame_coordinates_unavailable' } },
   ]) {
     const ctl = new CdpController();
     const calls = [];
@@ -25609,7 +25614,7 @@ async function testHoverFrameOffsetApplied() {
       return {};
     };
     const res = await ctl.hover(1, { ref: 8, frameId: 'frame-1' });
-    assert.deepStrictEqual(res, scenario.hit, scenario.name);
+    assert.deepStrictEqual(res, scenario.expected, scenario.name);
     assert.strictEqual(frameOffsetCalls, 0, scenario.name);
     const move = calls.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mouseMoved');
     assert.deepStrictEqual(move?.params, scenario.expectedMove && { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);

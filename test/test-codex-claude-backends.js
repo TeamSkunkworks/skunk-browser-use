@@ -285,6 +285,7 @@ test('Codex status requires --output-schema on both new and resumed exec help', 
   assert.deepEqual(await codexBackend.checkStatus({ cli: resumeMissing }), {
     installed: true, loggedIn: false, reason: 'incompatible',
     error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
+    errorKey: 'bridge.status.codex.incompatible',
   });
   assert.deepEqual(resumeMissing.calls.map(({ args }) => args), [
     ['-c', 'cli_auth_credentials_store="file"', 'login', 'status'],

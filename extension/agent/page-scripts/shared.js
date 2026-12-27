@@ -262,7 +262,7 @@ export function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px 
   const style = { outline: `3px solid ${outlineColor}`, ...(boxShadow ? { boxShadow } : {}) };
   return `
     function highlight(el) {
-      if (!el) return;
+      if (!el || typeof el.animate !== 'function') return;
       const key = Symbol.for('agy.highlight');
       el[key]?.cancel();
       const style = ${JSON.stringify(style)};

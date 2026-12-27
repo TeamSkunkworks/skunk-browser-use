@@ -285,9 +285,11 @@ test('client resends only unacknowledged run metadata to the same endpoint', asy
   });
   client.endRun('offline', { outcome: 'done' });
 
+  const endRuns = (socket) => socket.sent.filter((message) => message.type === 'end_run');
   const second = await connect();
-  const [failedSend, offline] = second.sent;
-  assert.equal(second.sent.length, 2);
+  const secondEndRuns = endRuns(second);
+  const [failedSend, offline] = secondEndRuns;
+  assert.equal(secondEndRuns.length, 2);
   assert.equal(failedSend.runId, 'failed-send');
   assert.equal(failedSend.outcome, 'stopped');
   assert.ok(offline.endedAt >= earliest && offline.endedAt <= Date.now());
@@ -299,15 +301,15 @@ test('client resends only unacknowledged run metadata to the same endpoint', asy
   second.close();
 
   const third = await connect();
-  assert.deepEqual(third.sent, [offline]);
+  assert.deepEqual(endRuns(third), [offline]);
   third.receive({ type: 'end_run_ack', runId: 'offline' });
   third.close();
   const fourth = await connect();
-  assert.deepEqual(fourth.sent, []);
+  assert.deepEqual(endRuns(fourth), []);
   fourth.close();
   client.endRun('old-endpoint', { outcome: 'done' });
   client.setPort(8766);
-  assert.deepEqual((await connect()).sent, []);
+  assert.deepEqual(endRuns(await connect()), []);
 });
 
 test('bridge records late run ends once and preserves private-safe pre-query failure diagnostics', { timeout: 10000 }, async (t) => {

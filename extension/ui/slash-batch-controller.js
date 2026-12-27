@@ -422,7 +422,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
               if (!started) {
                 return {
                   ok: false,
-                  outcome: checkpointFailed || batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                  outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
                   status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
                   text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(api.effectiveAgentBackend())),
                   threadId: null,
