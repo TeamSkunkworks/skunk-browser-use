@@ -499,7 +499,7 @@ for (const action of ['close', 'start']) {
     let calls = 0;
     t.mock.method(process, 'kill', () => {
       calls++;
-      throw Object.assign(new Error('kill failed'), { code: calls === 1 ? 'EACCES' : 'ESRCH' });
+      throw Object.assign(new Error('kill failed'), { code: calls <= (action === 'start' ? 2 : 1) ? 'EACCES' : 'ESRCH' });
     });
     const session = new AgySession({ agyPath: 'agy' });
     session.proc = spawnCliProcess('agy', []);
@@ -507,11 +507,13 @@ for (const action of ['close', 'start']) {
     if (action === 'start') {
       const error = new Error('startup reached');
       t.mock.method(session, 'prepareDirectory', async () => { throw error; });
+      await assert.rejects(session.start(), { code: 'cliCleanupFailed' });
+      assert.equal(calls, 2);
       await assert.rejects(session.start(), error);
       await session.close();
     } else {
       await session.close();
     }
-    assert.equal(calls, 2);
+    assert.equal(calls, action === 'start' ? 3 : 2);
   });
 }

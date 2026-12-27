@@ -158,15 +158,15 @@ export class AgySession extends AgentSession {
   }
 
   async start() {
+    if (this.#pathError) throw this.#pathError;
+    if (this.#closing) throw new AgentSessionError('agy session ended');
+    if (this.#exitedProc) {
+      await this.close();
+      if (this.#closing) throw new AgentSessionError('agy session ended');
+    }
     let dir = '';
     let generation;
     try {
-      if (this.#pathError) throw this.#pathError;
-      if (this.#closing) throw new AgentSessionError('agy session ended');
-      if (this.#exitedProc) {
-        await this.close();
-        if (this.#closing) throw new AgentSessionError('agy session ended');
-      }
       generation = this.advanceLifecycle();
       const isStale = () => this.dead || Boolean(this.#closing) || this.lifecycleGeneration !== generation;
       this.dead = false;
