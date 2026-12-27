@@ -375,9 +375,14 @@ if (chrome.runtime?.onConnect) {
 
 async function toggleSidePanel(tabId, { focusPrompt = false } = {}) {
   if (activePanelTabs.has(tabId)) return closeSidePanel(tabId);
-  const contexts = await getSidePanelContexts();
-  if (contexts?.some((context) => sidePanelContextTabId(context) === tabId)) return closeSidePanel(tabId);
-  return openSidePanel(tabId, { focusPrompt });
+  const contextsPromise = getSidePanelContexts();
+  const openPromise = openSidePanel(tabId, { focusPrompt });
+  const [contexts, opened] = await Promise.all([contextsPromise, openPromise]);
+  if (contexts?.some((context) => sidePanelContextTabId(context) === tabId)) {
+    pendingPromptFocus.delete(tabId);
+    return closeSidePanel(tabId);
+  }
+  return opened;
 }
 
 async function closeSidePanel(tabId) {
