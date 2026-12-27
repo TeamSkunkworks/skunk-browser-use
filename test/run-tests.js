@@ -16107,6 +16107,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
       clientWs.on('open', () => resolve(clientWs));
     }),
   ]);
+  try {
 
   const query = (id, step, extra = {}) => new Promise((resolve) => {
     const onMessage = (data) => {
@@ -16260,9 +16261,11 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.ok(!silentCaptured.lines.some((l) => l.includes('Reviving')), 'A silence timeout logs no revive');
   assert.ok(silentCaptured.lines.some((l) => /^\[Bridge\] Step 5 failed: unclassified \(request [a-f\d-]+\)$/.test(l)));
 
-  resetSessionFactory();
-  ws.close();
-  bridge.server.close();
+  } finally {
+    resetSessionFactory();
+    ws.close();
+    bridge.server.close();
+  }
   console.log('OK Bridge query failure reason, aborted distinction, and session revives verified.');
 }
 
