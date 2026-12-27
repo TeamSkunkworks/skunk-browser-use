@@ -52,6 +52,7 @@ const WATCH_ERROR_REASON_KEYS = new Map([
   ['number_lte', 'notify.watchError.number_lte'],
   ['number_gte', 'notify.watchError.number_gte'],
   ['refused', 'notify.watchError.refused'],
+  ['not_recorded', 'notify.watchError.notRecorded'],
 ]);
 
 function positiveInteger(value) {
