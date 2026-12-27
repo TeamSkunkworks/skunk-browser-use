@@ -315,7 +315,7 @@ export function createConnectionController({
         if (revision !== bridgeClient.endpointRevision) return false;
         tokenMismatch = true;
       }
-    } else if (fetched?.denied || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
+    } else if (fetched?.denied) {
       tokenMismatch = true;
     }
 

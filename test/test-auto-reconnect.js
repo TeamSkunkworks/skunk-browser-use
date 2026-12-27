@@ -65,6 +65,7 @@ function loadReconnect(t) {
     drawerCliLabel: stubEl(),
     drawerBackendSelect: stubEl(),
     drawerTokenInput: { value: 'panel-token' },
+    advancedConnection: { open: false },
     diagResult: { classList: { add: noop, remove: noop } },
     promptInput: { value: '' },
   };
@@ -131,9 +132,28 @@ function loadReconnect(t) {
     bridgeClient,
     pending,
     calls,
+    dom,
     setTokenFile: (value) => { tokenFile = value; },
   };
 }
+
+test('a matching token file reports an offline bridge without opening advanced settings', async (t) => {
+  const { controller, bridgeClient, state, dom, setTokenFile } = loadReconnect(t);
+  setTokenFile(bridgeClient.token);
+
+  assert.equal(await controller.connectBridgeOnce(false), false);
+  assert.equal(state.currentConnectionState, 'offline');
+  assert.equal(dom.advancedConnection.open, false);
+});
+
+test('a denied token file still reports the token state', async (t) => {
+  const { controller, state, dom, setTokenFile } = loadReconnect(t);
+  setTokenFile({ denied: true });
+
+  assert.equal(await controller.connectBridgeOnce(false), false);
+  assert.equal(state.currentConnectionState, 'token');
+  assert.equal(dom.advancedConnection.open, true);
+});
 
 async function capBackoff({ state, controller, bridgeClient, pending }) {
   bridgeClient.isConnected = false;
