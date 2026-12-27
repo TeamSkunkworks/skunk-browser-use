@@ -10,7 +10,7 @@ function loadReconnect(t) {
   const prevClearTimeout = globalThis.clearTimeout;
   globalThis.document = {
     createTextNode: (text) => ({ text }),
-    createElement: () => ({ textContent: '' }),
+    createElement: () => ({ textContent: '', setAttribute() {} }),
   };
   const pending = [];
   let seq = 1;

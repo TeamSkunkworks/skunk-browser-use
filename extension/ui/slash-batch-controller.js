@@ -348,7 +348,9 @@ export function createSlashBatchController({ state, dom, services, api }) {
         status: 'cancelled',
         outcome: 'stopped',
       }));
+      let lastSaveError = '';
       const saveBatch = async (inProgress, outcome) => {
+        lastSaveError = '';
         try {
           const saved = await services.runHistoryStore.recordBatch({
             batchId,
@@ -366,6 +368,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
           batchThread = saved;
           return true;
         } catch (err) {
+          lastSaveError = err?.message || '';
           if (err?.message) setAttachmentHint(err.message);
           return false;
         }
@@ -422,9 +425,9 @@ export function createSlashBatchController({ state, dom, services, api }) {
               if (!started) {
                 return {
                   ok: false,
-                  outcome: checkpointFailed || batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
-                  status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
-                  text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(api.effectiveAgentBackend())),
+                  outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                  status: checkpointFailed || (refusedReason && refusedReason !== 'stopped') ? 'error' : 'not_started',
+                  text: reply?.text || (checkpointFailed ? lastSaveError : '') || formatBatchRefusalReason(refusedReason, agentCliName(api.effectiveAgentBackend())),
                   threadId: null,
                   abortBatch: true,
                 };

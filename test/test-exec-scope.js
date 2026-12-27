@@ -1643,7 +1643,7 @@ async function testFailedLocalActionReportsFailure() {
     ws.send(JSON.stringify({ type: 'local_action', id: 'write-dir', runId, scope: 'full', action: { action: 'write_file', path: dir, content: 'x' } }));
     const failed = await failedResult;
     assert.strictEqual(failed.success, false);
-    assert.match(failed.error, /EISDIR|EPERM/);
+    assert.match(failed.error, /EISDIR|EPERM|path is not a file/);
     assert.strictEqual(failed.detail, undefined);
     const writtenResult = nextLocalResult('write-file');
     ws.send(JSON.stringify({ type: 'local_action', id: 'write-file', runId, scope: 'full', action: { action: 'write_file', path: path.join(dir, 'ok.txt'), content: 'data' } }));

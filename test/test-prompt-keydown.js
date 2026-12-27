@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { slashQuery } from '../extension/ui/slash-query.js';
 import { headerTabId } from '../extension/ui/header-tab.js';
+import { tabDomain } from '../extension/ui/tab-picker.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 import { containsSecretReference } from '../extension/schedule/scheduled-runner.js';
@@ -14,7 +15,8 @@ const slashSource = readFileSync(new URL('../extension/ui/slash-batch-controller
 const runSource = readFileSync(new URL('../extension/ui/run-controller.js', import.meta.url), 'utf8');
 const settingsSource = readFileSync(new URL('../extension/settings/settings-controller.js', import.meta.url), 'utf8');
 const connSource = readFileSync(new URL('../extension/connection/sidepanel-connection.js', import.meta.url), 'utf8');
-const allModularSource = [entrySource, slashSource, runSource, settingsSource, connSource].join('\n');
+const tabPickerSource = readFileSync(new URL('../extension/ui/tab-picker.js', import.meta.url), 'utf8');
+const allModularSource = [entrySource, slashSource, runSource, settingsSource, connSource, tabPickerSource].join('\n');
 function extractModFn(name, fileSource = allModularSource) {
   const m = fileSource.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
   assert.ok(m, `${name} missing`);
@@ -327,6 +329,8 @@ function submitFixture() {
     instructionsForRun: () => '',
     appendUserMessage: (goal) => messages.push(goal),
     createAssistantTurn: () => ({ card: { classList: { remove() {} } } }),
+    createTurnMetricsRenderer: () => () => {},
+    AgentLoopClass: null,
     AgentLoop: class {
       observedHosts = [];
       takeReadContinuation() {}
@@ -578,12 +582,13 @@ function tabPickerFixture() {
     contextHost: makeElement(),
     contextIcon: makeElement(),
     headerTabId,
+    tabDomain,
     URL,
     icon: () => '',
     maybePrepareSession() {},
   });
   fixture.document.createElement = () => makeElement();
-  loadPanelFunctions(fixture, ['showTabIcon', 'tabDomain', 'closeTabPicker', 'openTabPicker', 'refreshActiveTab']);
+  loadPanelFunctions(fixture, ['showTabIcon', 'closeTabPicker', 'openTabPicker', 'refreshActiveTab']);
   const refresh = fixture.refreshActiveTab;
   const refreshes = [];
   fixture.refreshActiveTab = () => {

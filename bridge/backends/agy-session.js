@@ -177,13 +177,14 @@ export class AgySession extends AgentSession {
       const args = this.args();
       const env = await this.spawnEnv();
       if (isStale()) throw new AgentSessionError('agy session ended');
-      this.spawnedAt = Date.now();
+      const spawnedAt = Date.now();
       this.proc = spawnAgy(this.agyPath, args, {
         cwd: dir,
         stdio: ['pipe', 'pipe', 'pipe'],
         env,
         windowsHide: true,
       });
+      this.spawnedAt = spawnedAt;
       const proc = this.proc;
       let stdinError;
       proc.stdin.on('error', (err) => {

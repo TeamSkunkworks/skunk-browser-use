@@ -47,12 +47,17 @@ test('AgentLoop stores allowed hosts and confirmed origins on actionGuard', () =
 test('continue run keeps allowed hosts but drops confirmed origins after permissions change', (t) => {
   const prevDocument = globalThis.document;
   const prevRaf = globalThis.requestAnimationFrame;
-  const button = { classList: { toggle() {} }, onclick: null };
-  const row = {
-    setAttribute() {},
-    querySelector: (selector) => selector === '.btn-continue-turn' ? button : { classList: { toggle() {} } },
+  const buttons = [];
+  globalThis.document = {
+    createElement: () => {
+      const button = { classList: { toggle() {} }, onclick: null };
+      buttons.push(button);
+      return {
+        setAttribute() {},
+        querySelector: (selector) => selector === '.btn-continue-turn' ? button : { classList: { toggle() {} } },
+      };
+    },
   };
-  globalThis.document = { createElement: () => row };
   globalThis.requestAnimationFrame = () => 1;
   t.after(() => {
     globalThis.document = prevDocument;
@@ -84,10 +89,14 @@ test('continue run keeps allowed hosts but drops confirmed origins after permiss
     resumeFrom: checkpoint,
     cardsContainer: { appendChild() {} },
   }, { outcome: 'paused_steps', canContinue: true, resumeTab: { id: 1 } });
+  buttons[0].onclick();
 
-  button.onclick();
   state.readContinuationGeneration += 1;
-  button.onclick();
+  renderer.renderInThreadError('limit', {
+    resumeFrom: checkpoint,
+    cardsContainer: { appendChild() {} },
+  }, { outcome: 'paused_steps', canContinue: true, resumeTab: { id: 1 } });
+  buttons[1].onclick();
 
   assert.deepEqual(submissions.map(({ allowedHosts }) => [...allowedHosts]), [checkpoint.allowedHosts, checkpoint.allowedHosts]);
   assert.deepEqual(submissions.map(({ confirmedOrigins }) => [...confirmedOrigins]), [checkpoint.confirmedOrigins, []]);
