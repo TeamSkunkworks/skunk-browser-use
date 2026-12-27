@@ -366,7 +366,7 @@ export function createSettingsController({ state, dom, services, api }) {
   function openSettingsDrawer({ trigger = dom.btnOpenSettings, watchResult } = {}) {
     if (dom.settingsDrawer.classList.contains('hidden')) state.settingsOpener = trigger;
     dom.settingsDrawer.classList.remove('hidden');
-    if (copyStatus) {
+    if (copyStatus && copyStatusHome) {
       copyStatus.textContent = '';
       dom.settingsDrawer.append(copyStatus);
     }
@@ -396,7 +396,7 @@ export function createSettingsController({ state, dom, services, api }) {
 
   function closeSettingsDrawer() {
     dom.settingsDrawer.classList.add('hidden');
-    if (copyStatus && copyStatus.parentElement === dom.settingsDrawer) {
+    if (copyStatus && copyStatusHome && copyStatus.parentElement === dom.settingsDrawer) {
       copyStatus.textContent = '';
       copyStatusHome.append(copyStatus);
     }

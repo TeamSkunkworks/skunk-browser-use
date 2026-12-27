@@ -3,6 +3,7 @@ import { mock, test } from 'node:test';
 import { copyWithFeedback, createInlineCopyButton } from '../extension/ui/copy-feedback.js';
 import { getLocale, setLocale, t } from '../extension/shared/i18n.js';
 import { icon } from '../extension/ui/ui-icons.js';
+import { createSettingsController } from '../extension/settings/settings-controller.js';
 
 test('복사 결과를 공용 상태 영역에 알리고 버튼 이름과 타이머를 유지한다', async () => {
   const previousLocale = getLocale();
@@ -339,4 +340,63 @@ test('createInlineCopyButton guards against overlapping timers, pending re-click
   assert.equal(status.textContent, t('copyFeedback.done'));
   context.mock.timers.tick(1500);
   assert.equal(button.textContent, t('diag.copy'));
+});
+
+test('settings drawer moves and restores the copy live region when it owns the region', async (context) => {
+  const previousDocument = globalThis.document;
+  const doc = { activeElement: null };
+  globalThis.document = doc;
+  context.after(() => { globalThis.document = previousDocument; });
+  const home = { append(node) { node.parentElement = this; } };
+  const otherDrawer = { append(node) { node.parentElement = this; } };
+  const status = { parentElement: home, textContent: 'previous copy' };
+  doc.getElementById = (id) => id === 'copyStatus' ? status : null;
+  let hidden = true;
+  const drawer = {
+    ownerDocument: doc,
+    parentElement: { children: [] },
+    classList: {
+      contains: () => hidden,
+      add() { hidden = true; },
+      remove() { hidden = false; },
+    },
+    matches: () => !hidden,
+    append(node) { node.parentElement = this; },
+  };
+  drawer.parentElement.children.push(drawer);
+  const state = { shortcutsRenderSeq: 0, historySummarySeq: 0 };
+  const dom = {
+    settingsDrawer: drawer,
+    btnCloseSettings: { focus() {} },
+    btnOpenSettings: {},
+    savedShortcutsList: { contains: () => false },
+    historySummary: {},
+  };
+  const services = {
+    scheduler: { getShortcuts: async () => [], getScheduledRunRecords: async () => [] },
+    runHistoryStore: { prune: async () => { throw new Error('unavailable'); } },
+  };
+  const controller = createSettingsController({ state, dom, services, api: { renderConfirmationPendingBanner() {} } });
+
+  controller.openSettingsDrawer();
+  assert.equal(status.parentElement, drawer);
+  assert.equal(status.textContent, '');
+  status.textContent = 'copied';
+  controller.closeSettingsDrawer();
+  assert.equal(status.parentElement, home);
+  assert.equal(status.textContent, '');
+
+  controller.openSettingsDrawer();
+  otherDrawer.append(status);
+  status.textContent = 'other copy';
+  controller.closeSettingsDrawer();
+  assert.equal(status.parentElement, otherDrawer);
+  assert.equal(status.textContent, 'other copy');
+
+  status.parentElement = null;
+  const detached = createSettingsController({ state, dom, services, api: { renderConfirmationPendingBanner() {} } });
+  detached.openSettingsDrawer();
+  assert.equal(status.parentElement, null);
+  detached.closeSettingsDrawer();
+  await new Promise(setImmediate);
 });
