@@ -238,6 +238,7 @@ export function buildHoverScript(ref, { sessionFrameDepth, searchImageMap = fals
     highlight(target);
     ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });`}
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'not_visible' };
     ${frameProjectionSource(sessionFrameDepth)}
     const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     let outer = projectPoint(center);
@@ -247,7 +248,6 @@ export function buildHoverScript(ref, { sessionFrameDepth, searchImageMap = fals
       el.dispatchEvent(new MouseEvent('mouseenter', { clientX, clientY }));
       return { ok: true, ...outer, synthetic: true };
     }
-    if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'not_visible' };
     if (!frame.scaleX || !frame.scaleY) return { ok: false, reason: 'covered' };
     function hitsTargetAt(point, projected = projectPoint(point)) {
       let { x, y } = localHitPoint(point, projected);
