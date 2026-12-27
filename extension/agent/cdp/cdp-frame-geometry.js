@@ -592,11 +592,32 @@ export async function childFrameHostVisible(controller, target, cand, frameParen
   const frameId = await controller.childFrameHostId(target, cand, commandOptions);
   if (!frameId) return null;
   const ownerTargets = controller.frameOwnerTargets(target, cand);
+  const rootId = Array.from(frameParents).find(([, parentId]) => !parentId)?.[0];
+  if (!rootId) return null;
+  const parents = new Map(frameParents);
+  const remember = (node, parentId) => {
+    if (!node?.frame?.id) return;
+    const { id } = node.frame;
+    const parent = node.frame.parentId || parentId;
+    if (parent) parents.set(id, parent);
+    for (const child of node.childFrames || []) remember(child, id);
+  };
+  remember(cand.localTree);
+  const remaining = ownerTargets.filter((owner) => owner.sessionId).values();
+  const seen = new Set();
+  let current = frameId;
   let unknown = false;
-  for (const id of controller.frameHostChain(frameId, frameParents)) {
-    const shown = await controller.cachedFrameHostShown(ownerTargets, id, commandOptions, cache);
+  while (current && current !== rootId && !seen.has(current)) {
+    seen.add(current);
+    const shown = await controller.cachedFrameHostShown(ownerTargets, current, commandOptions, cache);
     if (shown === false) return false;
     if (shown !== true) unknown = true;
+    while (!parents.get(current)) {
+      const { value: owner, done } = remaining.next();
+      if (done) return null;
+      remember(await controller.childFrameTree(owner, commandOptions, FRAME_READ_TIMEOUT_MS));
+    }
+    current = parents.get(current);
   }
-  return unknown ? null : true;
+  return current === rootId && !unknown ? true : null;
 }
