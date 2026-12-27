@@ -182,6 +182,7 @@ test('a parsed batch that fails validation is not replaced by an inner action', 
 test('an unmatched quote in prose does not hide a later action', () => {
   const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
   assert.equal(extractAndValidateAction(`Button is 5" wide. ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`Button is 5" wide. ${done} trailing {invalid}`).message, 'hi');
 });
 
 
