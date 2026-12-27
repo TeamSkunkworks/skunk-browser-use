@@ -23,7 +23,9 @@ export function openDialogNode(node) {
 }
 
 export function inertNode(node) {
-  return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
+  return typeof node?.hasAttribute === 'function'
+    ? Boolean(node.hasAttribute('inert'))
+    : node?.inert === true;
 }
 
 export function deepElementFromPoint(root, x, y) {
