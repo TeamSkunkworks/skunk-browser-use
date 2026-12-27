@@ -1026,3 +1026,35 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
   }
 });
 });
+
+test('GET /status returns HTTP 400 for an invalid backend query parameter', async () => {
+  const child = await runNodeScript(`
+    import assert from 'node:assert/strict';
+    import { get } from 'node:http';
+    import { startBridge, shutdownBridge } from './bridge/server.js';
+
+    const { port, token } = await startBridge(0);
+    const requestStatus = (path, headers = {}) => new Promise((resolve, reject) => {
+      const req = get({ hostname: '127.0.0.1', port, path, headers: { Connection: 'close', ...headers } }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      });
+      req.on('error', reject);
+    });
+
+    const withToken = await requestStatus('/status?backend=invalid', {
+      Authorization: 'Bearer ' + token,
+    });
+    assert.equal(withToken.status, 400);
+    assert.match(withToken.body, /^Bad Request: Agent backend must be /);
+
+    const unauthorized = await requestStatus('/status?backend=invalid');
+    assert.equal(unauthorized.status, 403);
+
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
