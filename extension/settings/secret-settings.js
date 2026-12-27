@@ -12,7 +12,7 @@ export function parseSecretDomains(text) {
   for (const raw of String(text ?? '').split(/[\s,]+/)) {
     if (!raw) continue;
     let host = raw.toLowerCase();
-    if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*]/.test(host)) {
+    if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*\\]/.test(host)) {
       try {
         host = new URL(`https://${host}`).hostname;
       } catch {}
