@@ -42,6 +42,8 @@ test('stall detection sees current page, collapsed controls, and mixed toggle st
   assert.notEqual(signature('expanded'), signature('collapsed'));
   assert.notEqual(signature('pressed=mixed'), signature('pressed'));
   assert.notEqual(signature('pressed=mixed'), signature('pressed=false'));
+  assert.notEqual(signature('pressed=false'), signature(''));
+  assert.notEqual(signature('pressed=false'), signature('pressed'));
 });
 
 test('live fingerprint distinguishes a mixed toggle from pressed and unpressed', () => {
@@ -52,6 +54,9 @@ test('live fingerprint distinguishes a mixed toggle from pressed and unpressed',
   }]);
   assert.notEqual(fingerprint('mixed'), fingerprint('true'));
   assert.notEqual(fingerprint('mixed'), fingerprint('false'));
+  assert.notEqual(fingerprint('false'), fingerprint(null));
+  assert.notEqual(fingerprint('false'), fingerprint('true'));
+  assert.equal(fingerprint(null), fingerprint('invalid'));
 });
 
 test('a multiple select fingerprint includes later selected option values', () => {
