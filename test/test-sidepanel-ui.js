@@ -5460,7 +5460,7 @@ for (const reviewCase of [
       for (const secret of reviewCase.redacted || []) assert.ok(!content.includes(secret));
 
       await details.locator('[data-copy-risk-review]').click();
-      await waitForText(page, '.confirm-card-status', '가린 실행 내용을 복사했습니다.');
+      await waitForText(page, '.confirm-card-review-status', '가린 실행 내용을 복사했습니다.');
       assert.ok((await page.evaluate(() => window.__copiedRiskReview)).includes(reviewCase.expected));
       for (const secret of reviewCase.redacted || []) {
         assert.ok(!(await page.evaluate(() => window.__copiedRiskReview)).includes(secret));
@@ -5471,6 +5471,9 @@ for (const reviewCase of [
 
       await page.click('.confirm-card [data-decision="stop"]');
       await waitForText(page, '.confirm-card-status', '실행 중지됨');
+      await details.locator('[data-copy-risk-review]').click();
+      await waitForText(page, '.confirm-card-review-status', '가린 실행 내용을 복사했습니다.');
+      assert.strictEqual(await page.locator('.confirm-card-status').textContent(), '실행 중지됨');
       assert.strictEqual(queries, 1);
     });
   });

@@ -884,6 +884,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
           </div>
           <pre class="confirm-card-review-data"></pre>
           <button type="button" class="btn btn-secondary btn-sm confirm-card-review-copy" data-copy-risk-review>${escapeHtml(t('risk.copyDetails'))}</button>
+          <div class="confirm-card-review-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
         </div>
       </details>` : '',
       actions,
@@ -894,18 +895,18 @@ export function createTurnRenderer({ state, dom, services, api }) {
       card.querySelector('.confirm-card-review-data').textContent = review.payload;
     }
 
-    const statusEl = card.querySelector('.confirm-card-status');
+    const copyStatusEl = card.querySelector('.confirm-card-review-status');
     const copyButton = card.querySelector('[data-copy-risk-review]');
     if (copyButton) {
       copyButton.onclick = async () => {
         try {
           if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
           await navigator.clipboard.writeText(review.copyText);
-          statusEl.textContent = t('risk.copied');
+          copyStatusEl.textContent = t('risk.copied');
         } catch {
-          statusEl.textContent = t('risk.copyFailed');
+          copyStatusEl.textContent = t('risk.copyFailed');
         }
-        statusEl.classList.remove('hidden');
+        copyStatusEl.classList.remove('hidden');
       };
     }
 
