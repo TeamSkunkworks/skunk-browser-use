@@ -44,15 +44,15 @@ export function cleanupStaleDirs() {
         const fullPath = path.join(tmpRoot, entry);
         if (activeSessionDirs.has(fullPath)) continue;
         const pidFile = path.join(fullPath, '.owner-pid');
-        if (fs.existsSync(pidFile)) {
-          try {
-            const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
-            if (isProcessAlive(pid)) {
-              continue;
-            }
-          } catch (err) {
+        try {
+          const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+          if (isProcessAlive(pid)) continue;
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
             console.warn(`Failed to read or parse PID from ${pidFile}:`, err);
+            continue;
           }
+          if (Date.now() - fs.statSync(fullPath).birthtimeMs < 60_000) continue;
         }
         cleanupDir(fullPath);
       }

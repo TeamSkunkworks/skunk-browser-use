@@ -137,14 +137,17 @@ test('stale session cleanup removes abandoned AGY and Grok directories but prese
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   t.mock.method(os, 'tmpdir', () => root);
   for (const prefix of ['agy-browser-', 'browser-bridge-grok-']) {
-    fs.mkdirSync(path.join(root, `${prefix}stale`));
+    const stale = path.join(root, `${prefix}stale`);
+    fs.mkdirSync(stale);
+    fs.writeFileSync(path.join(stale, '.owner-pid'), '0');
+    fs.mkdirSync(path.join(root, `${prefix}new`));
     const live = path.join(root, `${prefix}live`);
     fs.mkdirSync(live);
     fs.writeFileSync(path.join(live, '.owner-pid'), String(process.pid));
   }
   fs.mkdirSync(path.join(root, 'unrelated'));
   cleanupStaleDirs();
-  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-live', 'browser-bridge-grok-live', 'unrelated']);
+  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-live', 'agy-browser-new', 'browser-bridge-grok-live', 'browser-bridge-grok-new', 'unrelated']);
 });
 
 test('action extraction only unwraps payloads without an action', () => {
