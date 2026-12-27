@@ -703,6 +703,12 @@ test('Korean domains are normalized to punycode and accepted as an exact host', 
   assert.throws(() => parseSecretDomains('https://example.com/path'));
 });
 
+test('parseSecretDomains rejects backslashes in IDN and ASCII domains', () => {
+  for (const domain of ['예시.kr\\evil.com', 'evil.com\\예시.kr', 'example.com\\evil.com']) {
+    assert.throws(() => parseSecretDomains(domain), (err) => err instanceof Error && err.message.includes(domain));
+  }
+});
+
 test('saving without an allowed domain asks for a second confirmation before registering', async () => {
   const stored = {};
   const previousChrome = globalThis.chrome;
