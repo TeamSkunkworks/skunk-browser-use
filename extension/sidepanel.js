@@ -17,7 +17,7 @@ import { normalizeExecScope } from './shared/exec-scope.js';
 import { applyTranslations, normalizeLocalePreference, onLocaleChange, setLocale, t } from './shared/i18n.js';
 import { createMcpRunController } from './mcp/mcp-panel.js';
 import { createSettingsTransferUi } from './settings/settings-transfer-ui.js';
-import { createSidepanelMcp, getFocusedMcpTabId } from './mcp/sidepanel-mcp.js';
+import { createSidepanelMcp, getFocusedMcpTabId, isMcpExecutionBusy } from './mcp/sidepanel-mcp.js';
 import { createSecretVault } from './settings/secret-values.js';
 import { createSiteNoteSettings } from './settings/site-note-settings.js';
 import { createRiskyHostSettings } from './settings/risky-host-settings.js';
@@ -421,7 +421,7 @@ services.sidepanelMcp = createSidepanelMcp({
   mcpRuns: services.mcpRuns,
   getSecretVault: () => state.secretVault,
   refreshSecretVault,
-  isExecutionBusy: () => Boolean(state.activeSubmit || state.runActive || state.currentAgentLoop?.isRunning),
+  isExecutionBusy: () => isMcpExecutionBusy(state),
   getCurrentAgentLoop: () => state.currentAgentLoop,
   getFocusedTabId,
   effectiveAgentBackend: () => api.effectiveAgentBackend(),
