@@ -1,8 +1,8 @@
-import { ariaModalNode, deepElementFromPoint, domRoots, hasAriaModal, inertNode, nativeModalNode, openDialogNode } from './dom-traversal.js';
+import { ariaModalNode, deepElementFromPoint, domMethod, domRoots, hasAriaModal, inertNode, nativeModalNode, openDialogNode } from './dom-traversal.js';
 import { parentNodeOf } from './snapshot-masking.js';
 
 export function interactionScopeSource() {
-  const helpers = [ariaModalNode, deepElementFromPoint, domRoots, hasAriaModal, inertNode, nativeModalNode, openDialogNode, parentNodeOf];
+  const helpers = [ariaModalNode, deepElementFromPoint, domMethod, domRoots, hasAriaModal, inertNode, nativeModalNode, openDialogNode, parentNodeOf];
   return `(() => { ${helpers.join('\n')} return ${createInteractionScope}; })()`;
 }
 
@@ -18,7 +18,7 @@ function createInteractionScope(options = {}) {
 
   function isPopoverOpen(node) {
     try {
-      return Boolean(node.matches?.(':popover-open'));
+      return Boolean(domMethod(node, 'matches')?.call(node, ':popover-open'));
     } catch {
       return false;
     }
