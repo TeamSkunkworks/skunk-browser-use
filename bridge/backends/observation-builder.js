@@ -10,6 +10,7 @@ import { RESULT_TARGET_LENGTH, LOCAL_BATCH_RESULT_CAP, batchDetailLimit } from '
 import { elementDeltaText } from './element-delta.js';
 import { PLAN_RESPONSE_SHAPE, buildRetryPrompt } from './session-prompts.js';
 import { fenceUntrusted, neutralizedByteLength } from './untrusted-fence.js';
+import { captchaSignature, formatCaptchaLines } from '../../extension/agent/captcha/captcha-detection.js';
 
 const COMPACT_TEXT_LENGTH = 800;
 const FULL_TEXT_LENGTH = 4000;
@@ -261,10 +262,11 @@ function visiblePageText(snapshotText, compactText) {
   return capTextOnce(snapshotText || '', compactText ? COMPACT_TEXT_LENGTH : FULL_TEXT_LENGTH);
 }
 
-export function pageIdentities({ url, interactiveElements, snapshotText, overflowNote, compactText }, elementText = elementsBlock(interactiveElements)) {
+export function pageIdentities({ url, interactiveElements, snapshotText, overflowNote, compactText, captchas }, elementText = elementsBlock(interactiveElements)) {
   const pageUrl = oneLine(url);
+  const captchaKey = captchaSignature(captchas);
   return {
-    elements: JSON.stringify([pageUrl, elementText || '(none)', String(overflowNote ?? '')]),
+    elements: JSON.stringify([pageUrl, elementText || '(none)', String(overflowNote ?? ''), ...(captchaKey ? [captchaKey] : [])]),
     text: JSON.stringify([pageUrl, visiblePageText(snapshotText, compactText)]),
   };
 }
@@ -333,6 +335,10 @@ export function buildObservation({
   resultSchemaPreviousAnswer,
   reuseResultSchema,
   dropResultSchema,
+  captchas,
+  scope,
+  isScheduled,
+  mcpGoal,
 }, elementText) {
   if (typeof resultSchemaPreviousAnswer === 'string') {
     return [
@@ -411,6 +417,13 @@ ${fenceUntrusted(pageParts.join('\n'))}
       ? 'Use pixel coordinates from this screenshot only for desktop_click and desktop_drag. Browser coordinates require a browser observation.'
       : 'Use pixel coordinates from this screenshot image for click_at and other coordinate actions.';
     prompt += `\n${source} ${coordinates}\n`;
+  }
+  const captchaLines = formatCaptchaLines(captchas, {
+    interactive: scope !== 'read-only' && !isScheduled && !mcpGoal && !mcpAllowedHosts,
+    readOnly: scope === 'read-only',
+  });
+  if (captchaLines.length) {
+    prompt += `\nCaptchas (extension-checked; token values are never included):\n${captchaLines.map((line) => `- ${line}`).join('\n')}\n`;
   }
   if (toolNames.length && !planOnly) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;

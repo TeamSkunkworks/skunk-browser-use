@@ -1,6 +1,7 @@
 import { ancestorClippingHelpersSource, controlCheckedState, controlDisabled, customRolePagePrelude, iconAltTextOf, labelHelpersSource } from './dom-snapshot.js';
 import { deepActiveElement } from './dom-traversal.js';
 import { interactionScopeSource } from './interaction-scope.js';
+import { captchaSignature } from '../captcha/captcha-detection.js';
 
 const PAGE_CHANGE_CONTROL_LIMIT = 3000;
 const PAGE_CHANGE_TEXT_SAMPLE = 180;
@@ -73,6 +74,7 @@ export function pageChangeKey(parts) {
     hashText(visibleText),
     hash,
     ...(input.thSortStates ? [hashText(String(input.thSortStates))] : []),
+    ...(input.captchaState ? [hashText(String(input.captchaState))] : []),
   ].join('|');
 }
 
@@ -162,6 +164,7 @@ export function pageSignature(snapshot, { normalizeVolatile = false } = {}) {
     controls: elements.map(controlFromObservation),
     bodyText: overflowNote ? `${visibleText}\n${overflowNote}` : visibleText,
     thSortStates: snapshot?.thSortStates || '',
+    captchaState: captchaSignature(snapshot?.captchas),
   });
 }
 

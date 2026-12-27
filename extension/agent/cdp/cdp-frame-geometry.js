@@ -4,6 +4,7 @@ import { FRAME_READ_TIMEOUT_MS, childTarget, isFrameTargetType } from './cdp-ses
 import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, INTERACTIVE_QUERY, getFrameContextScript, labelHelpersSource, pageModalHelpersSource, viewportGapOf } from '../snapshot/dom-snapshot.js';
 import { ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { buildFrameHostShownScript } from '../page-scripts/control.js';
+import { captchaKindOfUrl } from '../captcha/captcha-detection.js';
 
 const PANEL_SHOT_MAX_SIDE = 1024;
 
@@ -259,6 +260,7 @@ export function frameContext(controller, target, frameId, frameParents, contexts
     if (scaleX !== 1) context.scaleX = scaleX;
     if (scaleY !== 1) context.scaleY = scaleY;
     if (local.clippingUnknown || parent.clippingUnknown) context.clippingUnknown = true;
+    if (local.hostHidden || parent.hostHidden) context.hostHidden = true;
     if (local.clip) {
       const scaleBound = (value, scale, offset) => (Number.isFinite(value) ? value * scale + offset : value);
       context.clip = {
@@ -423,6 +425,7 @@ export async function inspectPoint(controller, tabId, { x, y }) {
                 || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
               return {
                 tag,
+                type: String(el.getAttribute?.('type') || '').toLowerCase(),
                 role: (el.getAttribute?.('role') || '').toLowerCase(),
                 ariaLabel: computed || ariaLabel,
                 text: asText(el.innerText || el.textContent || el.value || ''),
@@ -433,15 +436,24 @@ export async function inspectPoint(controller, tabId, { x, y }) {
                 sourceOrigin,
                 resolvedHref,
                 resolvedFormAction,
+                docUrl: String(el.ownerDocument?.defaultView?.location?.href || ''),
                 ...(opensNewTab ? { opensNewTab: true } : {}),
               };
             }`,
           returnByValue: true,
         });
         const value = inspected?.result?.value;
-        return !inspected?.exceptionDetails && value && typeof value === 'object'
-          ? { ...value, activationBackendNodeId, ...(frameId ? { frameId } : {}), ...(sessionId ? { sessionId } : {}) }
-          : null;
+        if (!value || typeof value !== 'object' || inspected?.exceptionDetails) return null;
+        const { docUrl, ...element } = value;
+        const isCheckbox = value.role === 'checkbox' || (value.tag === 'input' && value.type === 'checkbox');
+        const captchaKind = isCheckbox ? captchaKindOfUrl(docUrl) : '';
+        return {
+          ...element,
+          activationBackendNodeId,
+          ...(frameId ? { frameId } : {}),
+          ...(sessionId ? { sessionId } : {}),
+          ...(captchaKind ? { captchaKind } : {}),
+        };
       } finally {
         await ignoreErrorAsync(() => controller.sendCommand(objectGroupTarget, 'Runtime.releaseObjectGroup', { objectGroup }));
       }

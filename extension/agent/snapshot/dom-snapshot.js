@@ -8,6 +8,7 @@ import {
   maskSensitiveText, parentNodeOf, redactSensitiveBodyText, sensitiveTextAncestorFlags, sensitiveValueFlags, stripPrivateUse,
 } from './snapshot-masking.js';
 import { composePageText, pageTextHelpersSource, zeroAreaClip } from './snapshot-page-text.js';
+import { captchaDetectionHelpersSource, captchaKindFromUrlText, detectCaptchaWidgets } from '../captcha/captcha-detection.js';
 
 export {
   formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameLabelHelpersSource, frameTextBlock, isNonEmptyFrameDoc,
@@ -709,15 +710,43 @@ export function getFrameContextScript() {
     };
     const { registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(styleOf);
     const roots = new Set();
+    let opacityHidden = false;
     for (let el = this; el; el = parentNodeOf(el)) {
       const root = el.getRootNode();
       if (!roots.has(root)) {
         roots.add(root);
         registerCollapsedPanels(root);
       }
+      if (!opacityHidden) {
+        const elStyle = styleOf(el);
+        const opacity = elStyle?.opacity === '' || elStyle?.opacity == null ? 1 : Number(elStyle.opacity);
+        if (opacity === 0) opacityHidden = true;
+      }
     }
+    const ownStyle = styleOf(this);
+    const ownRect = this.getBoundingClientRect();
+    const view = this.ownerDocument?.defaultView;
+    const scrollX = Number.isFinite(view?.scrollX) ? view.scrollX : 0;
+    const scrollY = Number.isFinite(view?.scrollY) ? view.scrollY : 0;
+    const rectRight = Number.isFinite(ownRect.right) ? ownRect.right : ownRect.left + ownRect.width;
+    const rectBottom = Number.isFinite(ownRect.bottom) ? ownRect.bottom : ownRect.top + ownRect.height;
+    const isFixed = ownStyle?.position === 'fixed';
+    const offscreen = isFixed
+      ? (rectRight <= 0 || rectBottom <= 0
+        || (Number.isFinite(view?.innerWidth) && view.innerWidth > 0 && ownRect.left >= view.innerWidth)
+        || (Number.isFinite(view?.innerHeight) && view.innerHeight > 0 && ownRect.top >= view.innerHeight))
+      : (rectRight + scrollX <= 0 || rectBottom + scrollY <= 0);
+    const hostHidden = !(ownRect.width > 0 && ownRect.height > 0)
+      || ownStyle?.display === 'none'
+      || ownStyle?.visibility === 'hidden'
+      || ownStyle?.visibility === 'collapse'
+      || opacityHidden
+      || offscreen
+      || (typeof this.checkVisibility === 'function' && !this.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     const box = clipBoxOf(this, true, true, true);
-    return { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };
+    const context = { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };
+    if (hostHidden) context.hostHidden = true;
+    return context;
   }`;
 }
 
@@ -725,6 +754,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   return `(function () {
   const createAncestorClipping = ${createAncestorClipping.toString()};
   ${labelHelpersSource(storedSecretValues)}
+  ${captchaDetectionHelpersSource()}
   const createInteractionScope = ${interactionScopeSource()};
   ${composePageTextSource({ includeLabelHelpers: false })}
   ${frameTextHelpersSource()}
@@ -1001,6 +1031,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         href,
         hasHref,
         sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
+        captchaKind: (role === 'checkbox' || (tag === 'input' && type === 'checkbox'))
+          ? captchaKindFromUrlText(el.ownerDocument?.defaultView?.location?.href || '')
+          : '',
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
         enterFormAction: enterFormActionOf(el, formActionCache),
@@ -1493,6 +1526,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         href: item.href,
         hasHref: item.hasHref,
         sourceOrigin: item.sourceOrigin,
+        ...(item.captchaKind ? { captchaKind: item.captchaKind } : {}),
         resolvedHref: item.resolvedHref,
         resolvedFormAction: item.resolvedFormAction,
         enterFormAction: item.enterFormAction,
@@ -1525,6 +1559,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT, roots: discoverDocRoots(document) }),
       ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT }),
     ].filter(Boolean).join('\n'));
+
+    let captchaWidgets = [];
+    try { captchaWidgets = detectCaptchaWidgets(); } catch {}
 
     const offscreenNotes = [
       ['above', 'above the fold. Scroll up to reach them.'],
@@ -1565,6 +1602,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       overflowNote: notes.join('\n'),
       scrollTop,
       crossOriginFrames,
+      captchaWidgets,
       pdfViewer: document.contentType === 'application/pdf',
       timestamp: Date.now(),
     };
