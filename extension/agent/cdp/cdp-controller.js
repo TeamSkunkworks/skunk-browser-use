@@ -1090,6 +1090,7 @@ export class CdpController extends CdpSessionManager {
             challengeVisible: false,
             verifying: false,
             checkboxChecked: null,
+            seen: next.hasToken != null,
             refs: [],
             ...(next.ref != null ? { ref: null } : {}),
           };

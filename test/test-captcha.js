@@ -253,7 +253,7 @@ test('in-page detection marks provider challenge documents only when challenge e
 });
 
 test('hidden or collapsed parent iframe clears challengeVisible during frame collection', async () => {
-  const collectWithOffset = async (offset) => {
+  const collectWithOffset = async (offset, widgetOverrides = {}) => {
     const ctl = new CdpController();
     ctl.frameContext = async () => offset;
     ctl.eachChildFrame = async () => ({
@@ -273,6 +273,7 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
         checkboxChecked: true,
         refs: [12],
         seen: true,
+        ...widgetOverrides,
       }],
     });
     const snapshot = { url: 'https://shop.example/join', viewport: { width: 800, height: 600 }, interactiveElements: [] };
@@ -284,16 +285,22 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
   assert.equal(hiddenByHost?.challengeVisible, false);
   assert.equal(hiddenByHost?.verifying, false);
   assert.equal(hiddenByHost?.checkboxChecked, null);
+  assert.equal(hiddenByHost?.seen, false);
   assert.deepEqual(hiddenByHost?.refs, []);
+  assert.deepEqual(summarizeCaptchas({ widgets: [hiddenByHost], elements: [] }), []);
   const hiddenByClip = (await collectWithOffset({ x: 0, y: 0, clip: { left: 0, right: 0, top: 0, bottom: 0, collapsed: true } }))?.[0];
   assert.equal(hiddenByClip?.challengeVisible, false);
   assert.equal(hiddenByClip?.verifying, false);
   assert.equal(hiddenByClip?.checkboxChecked, null);
+  assert.equal(hiddenByClip?.seen, false);
   assert.deepEqual(hiddenByClip?.refs, []);
+  const hiddenWithToken = (await collectWithOffset({ x: 0, y: 0, hostHidden: true }, { hasToken: true }))?.[0];
+  assert.equal(hiddenWithToken?.seen, true);
   const visible = (await collectWithOffset({ x: 0, y: 0 }))?.[0];
   assert.equal(visible?.challengeVisible, true);
   assert.equal(visible?.verifying, true);
   assert.equal(visible?.checkboxChecked, true);
+  assert.equal(visible?.seen, true);
   assert.deepEqual(visible?.refs, [12]);
 
   const ctl = new CdpController();
@@ -549,6 +556,14 @@ test('captcha checkbox clicks skip the unnamed-click confirmation only for provi
     state,
   });
   assert.equal(nonCheckbox?.kind, 'unverified_click');
+
+  const nonInputCheckboxType = classifyRiskyAction({
+    action: { action: 'click', ref: 7 },
+    targetElement: { tag: 'button', role: '', type: 'checkbox', ariaLabel: '', text: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha' },
+    currentUrl: 'https://shop.example/join',
+    state,
+  });
+  assert.equal(nonInputCheckboxType?.kind, 'unverified_click');
 });
 
 test('observation lists captcha state even when the page is otherwise unchanged', () => {
