@@ -257,6 +257,8 @@ export class AgentTabManager {
     if (spawned.length === 0) return;
     let followedEntry;
     for (const opened of spawned) {
+      const candidate = opened.id === tab?.id ? tab : opened;
+      if (this.goalTabError(candidate, true)) continue;
       this.openedTabIds.add(opened.id);
       followedEntry = this.recordTabEvent({
         action: 'new_tab',
