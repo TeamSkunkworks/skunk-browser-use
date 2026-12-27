@@ -103,6 +103,24 @@ test('endedRuns is isolated per WebSocket connection for end_run cleanup, loggin
   assert.equal(endEvents1.length, 2);
   assert.deepEqual(endEvents1.map((e) => e.data?.outcome), ['done', 'stopped']);
 
+  for (let index = 0; index < 2001; index++) {
+    assert.equal((await sendMessage(wsA, { type: 'end_run', runId: `fifo-${index}` })).type, 'end_run_ack');
+    if (index % 100 === 0) await flushDevLog();
+  }
+  await flushDevLog();
+  assert.equal((await sendMessage(wsB, { type: 'end_run', runId: 'dup-1', outcome: 'error' })).type, 'end_run_ack');
+  await flushDevLog();
+  assert.equal(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === 'dup-1').length, 2);
+
+  const computerQuery = { type: 'query_action', runId: 'computer-run', backend: 'agy', step: 1, scope: 'computer', screenToModel: true };
+  assert.equal((await sendMessage(wsA, computerQuery)).success, true);
+  assert.equal((await sendMessage(wsA, { type: 'end_run', runId: computerQuery.runId, outcome: 'done' })).type, 'end_run_ack');
+  const rejected = await sendMessage(wsA, computerQuery);
+  assert.equal(rejected.success, false);
+  assert.equal(rejected.error, 'Computer Use requires an active run ID');
+  assert.equal((await sendMessage(wsB, computerQuery)).success, true);
+  assert.equal((await sendMessage(wsB, { type: 'end_run', runId: computerQuery.runId, outcome: 'done' })).type, 'end_run_ack');
+
   assert.equal((await sendMessage(wsA, { type: 'query_action', runId: 'dup-2', backend: 'agy', step: 1, scope: 'browser' })).success, true);
   assert.equal((await sendMessage(wsA, { type: 'end_run', runId: 'dup-2', outcome: 'done', steps: 1 })).type, 'end_run_ack');
   assert.equal((await sendMessage(wsB, { type: 'query_action', runId: 'dup-2', backend: 'agy', step: 1, scope: 'browser' })).success, true);
