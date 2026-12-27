@@ -422,11 +422,7 @@ namespace AgyDesktop {
       CheckCancel(cancelPath);
       return new { detail=windows.Count==0 ? "No visible windows found." : "Visible windows (id and title):\n" + String.Join("\n", windows) };
     }
-    static object Focus(string id, string cancelPath) {
-      IntPtr hwnd = Handle(id);
-      if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || GetAncestor(hwnd, 2) != hwnd) throw new InvalidOperationException("Window is no longer available.");
-      CheckCancel(cancelPath);
-      if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9);
+    static void TryFocusWindow(IntPtr hwnd, string cancelPath) {
       if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd)) {
         MSG message;
         PeekMessage(out message, IntPtr.Zero, 0, 0, 0);
@@ -439,6 +435,20 @@ namespace AgyDesktop {
       }
       Thread.Sleep(100);
       CheckCancel(cancelPath);
+    }
+    static void EnsureTargetForeground(Target expected, string cancelPath) {
+      if (expected == null || String.IsNullOrEmpty(expected.windowId)) return;
+      IntPtr hwnd = Handle(expected.windowId);
+      if (GetForegroundWindow() == hwnd) return;
+      if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetAncestor(hwnd, 2) != hwnd) return;
+      TryFocusWindow(hwnd, cancelPath);
+    }
+    static object Focus(string id, string cancelPath) {
+      IntPtr hwnd = Handle(id);
+      if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || GetAncestor(hwnd, 2) != hwnd) throw new InvalidOperationException("Window is no longer available.");
+      CheckCancel(cancelPath);
+      if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9);
+      TryFocusWindow(hwnd, cancelPath);
       if (GetForegroundWindow() != hwnd) throw new InvalidOperationException("Windows refused to focus the requested window.");
       return new { detail="Focused window " + id + ": " + TextLine(Title(hwnd), 256) + ". Capture a desktop snapshot before input." };
     }
@@ -547,6 +557,7 @@ namespace AgyDesktop {
     }
     static object Input(Request request, string cancelPath) {
       Target target=request.target;
+      EnsureTargetForeground(target, cancelPath);
       CheckTarget(target);
       List<INPUT> inputs = new List<INPUT>();
       switch (request.action) {
