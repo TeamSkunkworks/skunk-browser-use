@@ -77,8 +77,11 @@ export class AgySession extends AgentSession {
 
   async close() {
     const closing = this.#closing ??= this.#closeProcess();
-    await closing;
-    if (this.#closing === closing) this.#closing = null;
+    try {
+      await closing;
+    } finally {
+      if (this.#closing === closing) this.#closing = null;
+    }
   }
 
   async #closeProcess() {
@@ -88,15 +91,17 @@ export class AgySession extends AgentSession {
     this.dead = true;
     this.discardedResults = 0;
     this.rejectWaiters(new AgentSessionError('agy session ended'));
+    const targetProc = proc ?? this.#exitedProc;
+    let treeStopped = false;
     try {
       if (proc) {
         try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
-      const targetProc = proc ?? this.#exitedProc;
       const stopping = this.#treeStop;
       const groupExit = targetProc && this.#stopProcessTree(targetProc);
       if (groupExit) await groupExit;
       else if (proc) killProcessTree(proc);
+      treeStopped = true;
       const pendingExit = groupExit ? stopping && targetProc : proc;
       if (typeof pendingExit?.once === 'function' && pendingExit.exitCode === null && pendingExit.signalCode == null) {
         await new Promise((resolve) => {
@@ -114,7 +119,7 @@ export class AgySession extends AgentSession {
     } finally {
       proc?.stdout?.destroy();
       proc?.stderr?.destroy();
-      this.#exitedProc = null;
+      this.#exitedProc = treeStopped ? null : targetProc;
       this.#treeStop = null;
       await super.close();
     }
@@ -158,6 +163,7 @@ export class AgySession extends AgentSession {
     try {
       if (this.#pathError) throw this.#pathError;
       if (this.#closing) throw new AgentSessionError('agy session ended');
+      if (this.#exitedProc) await this.close();
       generation = this.advanceLifecycle();
       const isStale = () => this.dead || Boolean(this.#closing) || this.lifecycleGeneration !== generation;
       this.dead = false;
