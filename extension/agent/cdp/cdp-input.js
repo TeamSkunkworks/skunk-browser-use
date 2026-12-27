@@ -1024,8 +1024,11 @@ export async function hover(controller, tabId, { ref, frameId, sessionId }) {
           if (ownerTarget.sessionId && id === frameTree.frame.id) {
             const parentSessionId = controller.frameSessionsFor(target).get(ownerTarget.sessionId)?.parentSessionId;
             ownerTarget = parentSessionId ? childTarget(target, parentSessionId) : target;
-            frameTree = (await controller.sendCommand(ownerTarget, 'Page.getFrameTree'))?.frameTree;
-            parentId ||= flattenFrameTree(frameTree).find((frame) => frame.id === id)?.parentId;
+            frameTree = undefined;
+            if (!parentId) {
+              frameTree = (await controller.sendCommand(ownerTarget, 'Page.getFrameTree'))?.frameTree;
+              parentId = flattenFrameTree(frameTree).find((frame) => frame.id === id)?.parentId;
+            }
           }
           if (!parentId) return { ok: false, reason: 'frame_coordinates_unavailable' };
           const owner = await controller.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId: id });
