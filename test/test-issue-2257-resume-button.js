@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRunController } from '../extension/ui/run-controller.js';
+import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
+import { createSubmitGate } from '../extension/ui/submit-gate.js';
 import { createTurnRenderer } from '../extension/ui/turn-renderer.js';
 
 function setup(t, handleUserSubmit) {
@@ -57,4 +60,66 @@ test('unavailable resume tab focuses the reselect button', async (t) => {
   await button.onclick();
   assert.equal(button.disabled, false);
   assert.equal(reselect.focused, true);
+});
+
+test('continue button recovers when submission fails before the agent starts', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  globalThis.chrome = {
+    storage: { local: { get: async (keys) => {
+      if (Array.isArray(keys) && keys.includes('interactiveMaxSteps')) throw new Error('storage unavailable');
+      return {};
+    } } },
+    tabs: { get: async (id) => ({ id, url: 'https://example.com' }) },
+  };
+  const noop = () => {};
+  const element = () => ({
+    value: '',
+    textContent: '',
+    classList: { toggle: noop, add: noop, remove: noop },
+    contains: () => false,
+    replaceChildren: noop,
+  });
+  const dom = new Proxy({}, {
+    get(target, key) {
+      return target[key] ??= element();
+    },
+  });
+  const state = createSidepanelState();
+  state.agentState = { installed: true, loggedIn: true };
+  state.currentConnectionState = 'ready';
+  state.secretVaultLoaded = true;
+  const errors = [];
+  const api = {
+    isCurrentBridgeSettings: () => true,
+    selectedAgent: () => ({ backend: 'agy' }),
+    renderSendKeyHints: noop,
+    renderAgentSettingAvailability: noop,
+    closeTabPicker: noop,
+    clearComposerRetry: noop,
+    appendUserMessage: noop,
+    createAssistantTurn: () => ({ card: element(), startedAt: Date.now() }),
+    renderInThreadError: (message) => errors.push(message),
+    showExtractSaveTool: noop,
+    finishTurn: noop,
+    saveTurnToHistory: async () => ({ thread: null }),
+    finishRunGif: async () => {},
+    refreshActiveTab: async () => {},
+  };
+  const controller = createRunController({
+    state, dom, api,
+    services: {
+      boundTabId: 1,
+      bridgeClient: { isConnected: true },
+      cdpController: { withDebugger: async (_id, callback) => callback() },
+      submitGate: createSubmitGate(),
+      submitQueue: [],
+      readContinuations: new Map(),
+      historyView: { syncRetryState: noop },
+    },
+  });
+  const { button } = setup(t, controller.handleUserSubmit);
+  await button.onclick();
+  assert.equal(button.disabled, false);
+  assert.deepEqual(errors, ['storage unavailable']);
 });
