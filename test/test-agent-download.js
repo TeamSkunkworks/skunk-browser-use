@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AgentDownload } from '../extension/agent/loop/agent-download.js';
+
+const url = 'https://example.com/page';
+const document = { id: 'original', url };
+
+for (const [label, verify, extracted, current, expected] of [
+  ['missing extraction ID', true, null, document, false],
+  ['missing current ID', true, document, null, false],
+  ['different document', true, document, { id: 'replacement', url }, false],
+  ['matching document', true, document, document, true],
+  ['URL fallback', false, null, null, true],
+]) {
+  test(`download source: ${label}`, async () => {
+    const saved = [];
+    const controller = {
+      saveDownload: async (_tabId, options) => { saved.push(options.content); return { ok: true }; },
+    };
+    if (verify) controller.readMainDocument = async () => current;
+    const downloads = new AgentDownload({
+      tabs: { targetTabId: 1, currentTabUrl: async () => url },
+      getCdpController: () => controller,
+      getSignal: () => null,
+      assertRunTimeRemaining() {},
+      getSecretVault: () => ({ entries: [] }),
+    });
+    downloads.storeDownloadSource('read', {}, 1, { ok: true, download: { text: 'content', exact: true } }, url, extracted);
+    const result = await downloads.saveDownloadFromSource(1, { source: 'read', format: 'md', document: current });
+    assert.equal(result.ok, expected);
+    if (!expected) {
+      assert.equal(result.reason, 'no_source_result');
+      assert.equal(downloads.lastDownloadSources.read, null);
+    }
+    assert.deepEqual(saved, expected ? ['content'] : []);
+  });
+}
