@@ -31,6 +31,7 @@
     "test/test-risky-host-rules.js",
     "test/test-risky-host-settings.js",
     "test/test-issue-2078-panel-ux.js",
+    "test/test-nested-frame-visibility.js",
     "test/test-history-summary.js",
     "test/test-history-comparison.js",
     "test/test-history-filters.js",
