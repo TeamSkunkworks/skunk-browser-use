@@ -124,6 +124,7 @@ function lzwEncode(indices) {
       prefix = b;
     }
     write(prefix);
+    if (nextCode === (1 << codeSize) && codeSize < MAX_CODE_SIZE) codeSize += 1;
   }
   write(EOI_CODE);
   if (nbits) sink.byte(acc & 255);
