@@ -134,6 +134,43 @@ test('watch waits for navigation when the initial blank tab reports complete', a
   assert.equal(calls, 2);
   assert.deepEqual(tabs.removed, [7]);
 });
+
+test('watch waits for the marker page and pending navigation before reading', async () => {
+  const tabs = fakeTabs('https://example.com/news');
+  const states = [
+    { url: 'chrome-extension://test/scheduled-watch-tab.html?token=123' },
+    { url: 'https://example.com/old', pendingUrl: 'https://example.com/news' },
+    { url: 'https://example.com/news' },
+  ];
+  let calls = 0;
+  tabs.get = async () => ({ id: 7, status: 'complete', ...states[calls++] });
+  const { digest } = await readWatchedSnapshot({
+    url: 'https://example.com/news',
+    tabs,
+    createTab: async () => ({ id: 7 }),
+    readText: async () => {
+      assert.equal(calls, 3);
+      return watchPage('price: 10');
+    },
+    pollMs: 0,
+  });
+  assert.equal(digest, watchDigest('price: 10'));
+  assert.deepEqual(tabs.removed, [7]);
+});
+
+test('watch times out if the marker page never navigates', async () => {
+  const tabs = fakeTabs('chrome-extension://test/scheduled-watch-tab.html?token=123');
+  let read = false;
+  await assert.rejects(readWatchedSnapshot({
+    url: 'https://example.com/news',
+    tabs,
+    readText: async () => { read = true; },
+    timeoutMs: 10,
+    pollMs: 1,
+  }), { watchReason: 'timeout' });
+  assert.equal(read, false);
+  assert.deepEqual(tabs.removed, [7]);
+});
 test('watch tab ownership is limited to tracked tabs and closed panel owners', async () => {
   const store = {};
   const liveOwners = new Set([1, 2, 3]);

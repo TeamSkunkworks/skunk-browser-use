@@ -42,7 +42,8 @@ async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const tab = await tabs.get(tabId);
-    if (tab.status === 'complete' && tab.url && tab.url !== 'about:blank') return tab;
+    const isMarker = /^chrome-extension:\/\/[^/]+\/scheduled-watch-tab\.html(?:[?#]|$)/i.test(tab.url || '');
+    if (tab.status === 'complete' && tab.url && tab.url !== 'about:blank' && !tab.pendingUrl && !isMarker) return tab;
     if (Date.now() >= deadline) throw watchTimeoutError();
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
