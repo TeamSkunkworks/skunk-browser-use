@@ -116,6 +116,93 @@ function getStepCondition(content, jobName, stepName) {
   return null;
 }
 
+const TRUFFLEHOG_USES = /^(\s*)-\s+(?:name|id|uses):/;
+const TRUFFLEHOG_ACTION_LINE = /^\s*(?:-\s+)?uses:\s*["']?trufflesecurity\/trufflehog@[0-9a-f]{40}["']?\s*(?:#\s*v(\d+\.\d+\.\d+)\s*)?$/;
+const PINNED_IMAGE_VERSION = /^(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$/;
+
+function findTrufflehogVersionViolations(lines) {
+  const violations = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].text.match(TRUFFLEHOG_ACTION_LINE);
+    if (!match) continue;
+    const expectedVersion = match[1];
+    const stepLocation = lines[i].location;
+    let inWith = false;
+    let withIndent = -1;
+    let versionLine = null;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const text = lines[j].text;
+      if (/^\s*$/.test(text) || /^\s*#/.test(text)) continue;
+      if (TRUFFLEHOG_USES.test(text) || /^\s{0,4}\S/.test(text)) break;
+      const indent = text.match(/^\s*/)[0].length;
+      if (inWith && indent <= withIndent) {
+        inWith = false;
+      }
+      if (/^\s+with:\s*$/.test(text)) {
+        inWith = true;
+        withIndent = indent;
+        continue;
+      }
+      if (inWith) {
+        const versionMatch = text.match(/^\s+version:\s*["']?([^"'\s#]+)["']?\s*(?:#.*)?$/);
+        if (versionMatch) {
+          versionLine = { location: lines[j].location, value: versionMatch[1] };
+          break;
+        }
+      }
+    }
+    if (!expectedVersion) {
+      violations.push(`${stepLocation}: missing # vX.Y.Z version comment on trufflesecurity/trufflehog`);
+      continue;
+    }
+    if (!versionLine) {
+      violations.push(`${stepLocation}: missing with.version pinned to ${expectedVersion}@sha256:...`);
+      continue;
+    }
+    const pinnedMatch = versionLine.value.match(PINNED_IMAGE_VERSION);
+    if (!pinnedMatch) {
+      violations.push(`${versionLine.location}: with.version must be pinned with @sha256 digest (got ${versionLine.value})`);
+    } else if (pinnedMatch[1] !== expectedVersion) {
+      violations.push(`${versionLine.location}: with.version ${pinnedMatch[1]} does not match action version ${expectedVersion}`);
+    }
+  }
+  return violations;
+}
+
+test('trufflehog action pins with.version to the matching version and sha256 digest', () => {
+  const violations = workflowFiles().flatMap((file) => findTrufflehogVersionViolations(linesOf(file)));
+  assert.deepStrictEqual(violations, [], 'trufflesecurity/trufflehog must pin with.version to the matching action version and @sha256 digest');
+});
+
+test('trufflehog guard catches mutable tags, mismatched versions, and missing version', () => {
+  const digest = 'a'.repeat(64);
+  const toLines = (text) => text.split('\n').map((line, index) => ({
+    location: `sample.yml:${index + 1}`,
+    text: line,
+  }));
+  const valid = `      - name: Scan
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        with:
+          version: 3.100.2@sha256:${digest}`;
+  const mutable = `      - name: Scan
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        with:
+          version: 3.100.2`;
+  const mismatched = `      - name: Scan
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        with:
+          version: 3.100.1@sha256:${digest}`;
+  const missing = `      - name: Scan
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        with:
+          base: main`;
+
+  assert.deepStrictEqual(findTrufflehogVersionViolations(toLines(valid)), []);
+  assert.equal(findTrufflehogVersionViolations(toLines(mutable)).length, 1);
+  assert.equal(findTrufflehogVersionViolations(toLines(mismatched)).length, 1);
+  assert.equal(findTrufflehogVersionViolations(toLines(missing)).length, 1);
+});
+
 test('CI follow-up steps in security, test, and test-windows use success() instead of !cancelled()', () => {
   const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'ci.yml'), 'utf8');
   const expectedSteps = [
