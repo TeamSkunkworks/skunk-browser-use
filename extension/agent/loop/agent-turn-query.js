@@ -197,6 +197,7 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
     loop.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
     query.options,
   );
+  queryPromise.catch(() => {});
   const shotPromise = loop.startPanelShot(snapshot);
   let rawBridgeResponse;
   try {
