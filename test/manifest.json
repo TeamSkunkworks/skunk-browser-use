@@ -72,6 +72,7 @@
     "test/test-issue-1675-aria-disabled-input.js",
     "test/test-issue-1642-schema-history.js",
     "test/test-issue-1639-risky-confirm-default.js",
+    "test/test-issue-2260-risky-copy-status.js",
     "test/test-issue-1554-confirmation-drawer.js",
     "test/test-observation-fence.js",
     "test/test-markdown.js",
