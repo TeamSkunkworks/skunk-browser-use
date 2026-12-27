@@ -508,7 +508,10 @@ function summarizeProviderKind(kind, { widgets, checkboxes, hasFrameUrl }) {
   return entries;
 }
 
-export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] } = {}) {
+export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [], hiddenFrameIds = [] } = {}) {
+  const hiddenIds = new Set(
+    (Array.isArray(hiddenFrameIds) ? hiddenFrameIds : []).filter((id) => typeof id === 'string' && id),
+  );
   const widgetsByKind = new Map();
   const checkboxesByKind = new Map();
   const frameKinds = new Set();
@@ -522,23 +525,36 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
 
   for (const widget of Array.isArray(widgets) ? widgets : []) {
     if (!widget?.kind) continue;
+    if (widget.frameId && hiddenIds.has(widget.frameId)) continue;
     pushTo(widgetsByKind, widget.kind, widget);
   }
   for (const url of Array.isArray(frameUrls) ? frameUrls : []) {
     const kind = captchaKindOfUrl(url);
     if (kind) frameKinds.add(kind);
   }
+  const widgetKinds = [...new Set([...widgetsByKind.keys()].filter((kind) => kind && kind !== 'text'))];
+  const fallbackKind = widgetKinds.length === 1 ? widgetKinds[0] : 'recaptcha';
   for (const el of Array.isArray(elements) ? elements : []) {
     if (!el || typeof el !== 'object') continue;
+    const elFrameId = typeof el.frameId === 'string' ? el.frameId : '';
+    if (elFrameId && hiddenIds.has(elFrameId)) continue;
     const label = elementKeyFields(el);
     const providerKind = captchaKindOfHost(el.sourceOrigin) || el.captchaKind || '';
     const isCheckbox = el.role === 'checkbox' || el.type === 'checkbox';
     if (providerKind && providerKind !== 'text' && isCheckbox) {
-      el.captchaKind = providerKind;
       const checked = el.checked === true || String(el.state || '').split(',').includes('checked');
       pushTo(checkboxesByKind, providerKind, {
         ref: el.ref,
-        frameId: typeof el.frameId === 'string' ? el.frameId : '',
+        frameId: elFrameId,
+        checked,
+      });
+      continue;
+    }
+    if (!providerKind && el.role === 'checkbox' && !elFrameId && HUMAN_LABEL_PATTERN.test(label)) {
+      const checked = el.checked === true || String(el.state || '').split(',').includes('checked');
+      pushTo(checkboxesByKind, fallbackKind, {
+        ref: el.ref,
+        frameId: '',
         checked,
       });
       continue;
@@ -548,7 +564,6 @@ export function summarizeCaptchas({ widgets = [], frameUrls = [], elements = [] 
     if (tag === 'input' && !['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(type) && TEXT_CAPTCHA_PATTERN.test(label)) {
       textEntry.seen = true;
       addEntryRef(textEntry, el.ref);
-      el.captchaKind = 'text';
     }
   }
 

@@ -253,7 +253,7 @@ test('in-page detection marks provider challenge documents only when challenge e
 });
 
 test('hidden or collapsed parent iframe clears challengeVisible during frame collection', async () => {
-  const collectWithOffset = async (offset, widgetOverrides = {}) => {
+  const collectWithOffset = async (offset, widgetOverrides = {}, extraElements = []) => {
     const ctl = new CdpController();
     ctl.frameContext = async () => offset;
     ctl.eachChildFrame = async () => ({
@@ -264,7 +264,7 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
     });
     ctl.evaluate = async () => ({
       url: 'https://www.google.com/recaptcha/api2/bframe',
-      interactiveElements: [],
+      interactiveElements: extraElements,
       visibleText: '',
       captchaWidgets: [{
         kind: 'recaptcha',
@@ -278,30 +278,68 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
     });
     const snapshot = { url: 'https://shop.example/join', viewport: { width: 800, height: 600 }, interactiveElements: [] };
     await ctl.collectChildFrames({ tabId: 1 }, snapshot);
-    return snapshot.captchaWidgets;
+    return snapshot;
   };
 
-  const hiddenByHost = (await collectWithOffset({ x: 0, y: 0, hostHidden: true }))?.[0];
+  const hiddenSnap = await collectWithOffset(
+    { x: 0, y: 0, hostHidden: true },
+    { hasToken: false },
+    [{ ref: 12, role: 'checkbox', tag: 'div', type: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha', checked: false }],
+  );
+  const hiddenByHost = hiddenSnap.captchaWidgets?.[0];
+  assert.equal(hiddenByHost?.hasToken, null);
   assert.equal(hiddenByHost?.challengeVisible, false);
   assert.equal(hiddenByHost?.verifying, false);
   assert.equal(hiddenByHost?.checkboxChecked, null);
   assert.equal(hiddenByHost?.seen, false);
   assert.deepEqual(hiddenByHost?.refs, []);
-  assert.deepEqual(summarizeCaptchas({ widgets: [hiddenByHost], elements: [] }), []);
-  const hiddenByClip = (await collectWithOffset({ x: 0, y: 0, clip: { left: 0, right: 0, top: 0, bottom: 0, collapsed: true } }))?.[0];
+  assert.deepEqual(hiddenSnap.captchaFrameUrls ?? [], []);
+  assert.deepEqual(hiddenSnap.hiddenCaptchaFrameIds, ['bframe']);
+  assert.ok(hiddenSnap.hiddenCaptchaFrameUrls?.includes('https://www.google.com/recaptcha/api2/bframe'));
+
+  const visibleUrls = new Set(hiddenSnap.captchaFrameUrls || []);
+  const hiddenUrls = new Set((hiddenSnap.hiddenCaptchaFrameUrls || []).filter((url) => !visibleUrls.has(url)));
+  assert.deepEqual(summarizeCaptchas({
+    widgets: hiddenSnap.captchaWidgets,
+    frameUrls: (hiddenSnap.documentSources || []).map((source) => source?.url).filter((url) => url && !hiddenUrls.has(url)),
+    elements: hiddenSnap.interactiveElements,
+    hiddenFrameIds: hiddenSnap.hiddenCaptchaFrameIds,
+  }), []);
+
+  assert.deepEqual(summarizeCaptchas({
+    widgets: [
+      { kind: 'recaptcha', hasToken: true, seen: true },
+      { kind: 'recaptcha', frameId: 'bframe', hasToken: false, seen: true },
+    ],
+    frameUrls: ['https://www.google.com/recaptcha/api2/bframe'],
+    elements: [{ ref: 12, frameId: 'bframe', role: 'checkbox', tag: 'div', type: '', sourceOrigin: 'https://www.google.com', captchaKind: 'recaptcha', checked: false }],
+    hiddenFrameIds: ['bframe'],
+  }), [{
+    kind: 'recaptcha',
+    state: 'solved',
+    hasToken: true,
+    ref: null,
+    refs: [],
+  }]);
+
+  const hiddenByClip = (await collectWithOffset({ x: 0, y: 0, clip: { left: 0, right: 0, top: 0, bottom: 0, collapsed: true } })).captchaWidgets?.[0];
+  assert.equal(hiddenByClip?.hasToken, null);
   assert.equal(hiddenByClip?.challengeVisible, false);
   assert.equal(hiddenByClip?.verifying, false);
   assert.equal(hiddenByClip?.checkboxChecked, null);
   assert.equal(hiddenByClip?.seen, false);
   assert.deepEqual(hiddenByClip?.refs, []);
-  const hiddenWithToken = (await collectWithOffset({ x: 0, y: 0, hostHidden: true }, { hasToken: true }))?.[0];
-  assert.equal(hiddenWithToken?.seen, true);
-  const visible = (await collectWithOffset({ x: 0, y: 0 }))?.[0];
+  const hiddenWithToken = (await collectWithOffset({ x: 0, y: 0, hostHidden: true }, { hasToken: true })).captchaWidgets?.[0];
+  assert.equal(hiddenWithToken?.hasToken, null);
+  assert.equal(hiddenWithToken?.seen, false);
+  const visibleSnap = await collectWithOffset({ x: 0, y: 0 });
+  const visible = visibleSnap.captchaWidgets?.[0];
   assert.equal(visible?.challengeVisible, true);
   assert.equal(visible?.verifying, true);
   assert.equal(visible?.checkboxChecked, true);
   assert.equal(visible?.seen, true);
   assert.deepEqual(visible?.refs, [12]);
+  assert.ok(visibleSnap.captchaFrameUrls?.includes('https://www.google.com/recaptcha/api2/bframe'));
 
   const ctl = new CdpController();
   ctl.localFrameContext = async (_target, id) => (id === 'outer'
@@ -411,6 +449,37 @@ test('summarizeCaptchas merges host widget, frame checkbox, and token state', ()
     elements: [],
   });
   assert.equal(checked[0]?.state, 'solved');
+});
+
+test('summarizeCaptchas links host human-verification checkbox ref and does not mutate frozen elements', () => {
+  const humanBox = Object.freeze({
+    ref: 55,
+    role: 'checkbox',
+    tag: 'div',
+    type: '',
+    ariaLabel: 'I am not a robot',
+    text: '',
+    state: '',
+  });
+  const textInput = Object.freeze({
+    ref: 77,
+    role: 'textbox',
+    tag: 'input',
+    type: 'text',
+    name: 'captcha_code',
+    placeholder: 'Enter captcha',
+    state: '',
+  });
+  const result = summarizeCaptchas({
+    widgets: [{ kind: 'hcaptcha', checkboxChecked: false, seen: true }],
+    elements: [humanBox, textInput],
+  });
+  assert.deepEqual(result, [
+    { kind: 'hcaptcha', state: 'checkbox', hasToken: false, ref: 55, refs: [55] },
+    { kind: 'text', state: 'input', hasToken: false, ref: 77, refs: [77] },
+  ]);
+  assert.equal(humanBox.captchaKind, undefined);
+  assert.equal(textInput.captchaKind, undefined);
 });
 
 test('same-provider widgets report each widget separately and wait for token on checked widget', () => {

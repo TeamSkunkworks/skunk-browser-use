@@ -1078,26 +1078,38 @@ export class CdpController extends CdpSessionManager {
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: frameSource.url, origin: frameSource.origin, frameContext: job.frameContext });
       this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText, innerSources);
+      const frameHidden = Boolean(job.offset?.hostHidden || job.offset?.clip?.collapsed);
+      const frameId = typeof job.meta.frameId === 'string' ? job.meta.frameId : '';
+      if (frameHidden && frameId) {
+        snapshot.hiddenCaptchaFrameIds = [...(snapshot.hiddenCaptchaFrameIds || []), frameId];
+      }
       if (Array.isArray(job.inner.captchaWidgets)) {
-        const frameHidden = Boolean(job.offset?.hostHidden || job.offset?.clip?.collapsed);
-        const frameId = typeof job.meta.frameId === 'string' ? job.meta.frameId : '';
         const widgets = job.inner.captchaWidgets.map((widget) => {
           if (!widget || typeof widget !== 'object') return widget;
           const next = frameId && !widget.frameId ? { ...widget, frameId } : widget;
           if (!frameHidden) return next;
           return {
             ...next,
+            hasToken: null,
             challengeVisible: false,
             verifying: false,
             checkboxChecked: null,
-            seen: next.hasToken != null,
+            seen: false,
             refs: [],
             ...(next.ref != null ? { ref: null } : {}),
           };
         });
         snapshot.captchaWidgets = [...(snapshot.captchaWidgets || []), ...widgets];
       }
-      snapshot.captchaFrameUrls = [...(snapshot.captchaFrameUrls || []), job.meta.url, frameSource.url].filter(Boolean);
+      const frameUrls = [job.meta.url, frameSource.url].filter(Boolean);
+      if (frameHidden) {
+        const hiddenUrls = [...frameUrls, ...innerSources.map((source) => source?.url).filter(Boolean)];
+        if (hiddenUrls.length) {
+          snapshot.hiddenCaptchaFrameUrls = [...(snapshot.hiddenCaptchaFrameUrls || []), ...hiddenUrls];
+        }
+      } else if (frameUrls.length) {
+        snapshot.captchaFrameUrls = [...(snapshot.captchaFrameUrls || []), ...frameUrls];
+      }
     }
     snapshot.documentSources = [...documentSources.values()];
     snapshot.documentSourcesComplete = !frameTreeUnavailable && !rawUnread.length && !hasReadFailure
@@ -1355,17 +1367,28 @@ export class CdpController extends CdpSessionManager {
         snapshot.documentSourcesComplete = false;
       });
     }
+    const visibleFrameUrls = new Set(snapshot.captchaFrameUrls || []);
+    const hiddenFrameUrls = new Set(
+      (snapshot.hiddenCaptchaFrameUrls || []).filter((url) => url && !visibleFrameUrls.has(url)),
+    );
     snapshot.captchas = summarizeCaptchas({
       widgets: snapshot.captchaWidgets || [],
       frameUrls: [
         ...(snapshot.captchaFrameUrls || []),
-        ...(Array.isArray(snapshot.documentSources) ? snapshot.documentSources.map((source) => source?.url) : []),
-        ...(Array.isArray(snapshot.crossOriginFrames) ? snapshot.crossOriginFrames : []),
+        ...(Array.isArray(snapshot.documentSources)
+          ? snapshot.documentSources.map((source) => source?.url).filter((url) => url && !hiddenFrameUrls.has(url))
+          : []),
+        ...(Array.isArray(snapshot.crossOriginFrames)
+          ? snapshot.crossOriginFrames.filter((url) => url && !hiddenFrameUrls.has(url))
+          : []),
       ],
       elements: snapshot.interactiveElements || [],
+      hiddenFrameIds: snapshot.hiddenCaptchaFrameIds || [],
     });
     delete snapshot.captchaWidgets;
     delete snapshot.captchaFrameUrls;
+    delete snapshot.hiddenCaptchaFrameIds;
+    delete snapshot.hiddenCaptchaFrameUrls;
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
     }
