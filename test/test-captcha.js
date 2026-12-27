@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import {
   captchaKindOfHost,
   captchaKindOfTokenName,
@@ -1205,4 +1206,155 @@ test('MCP formatObservation includes sanitized captcha state without token value
   ]);
   assert.equal(JSON.stringify(observation).includes('secret-token-value'), false);
   assert.deepEqual(formatObservation(null).captchas, []);
+});
+
+test('inspectPoint reports input checkbox type and captchaKind for Turnstile native checkboxes', async () => {
+  const inspectElement = async (hit, frameId = 'turnstile-frame') => {
+    const controller = new CdpController();
+    controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+    controller.withSession = (_tab, run) => run({});
+    const ids = new Map();
+    const objects = new Map();
+    const objectIdFor = (el) => {
+      if (!ids.has(el)) {
+        const id = ids.size + 1;
+        ids.set(el, id);
+        objects.set(String(id), el);
+      }
+      return ids.get(el);
+    };
+    controller.scopeFor = async (target, { sessionId } = {}) => ({
+      target: sessionId ? { ...target, sessionId } : target,
+      contextId: 7,
+    });
+    controller.sendCommand = async (_target, method, params = {}) => {
+      if (method === 'DOM.getNodeForLocation') {
+        return { backendNodeId: objectIdFor(hit), ...(frameId ? { frameId } : {}) };
+      }
+      if (method === 'DOM.describeNode') {
+        return { node: { backendNodeId: ids.get(objects.get(params.objectId)) } };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: String(params.backendNodeId) } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const element = objects.get(params.objectId);
+        const value = runInNewContext(`(${params.functionDeclaration}).call(element)`, {
+          document: element.ownerDocument || {},
+          element,
+          URL,
+        });
+        return { result: params.returnByValue || !value ? { value } : { objectId: String(objectIdFor(value)) } };
+      }
+      if (method === 'Runtime.releaseObjectGroup') return {};
+      throw new Error(`Unexpected CDP command: ${method}`);
+    };
+    return controller.inspectPoint(1, { x: 10, y: 20 });
+  };
+
+  const turnstileDoc = {
+    defaultView: {
+      frameElement: null,
+      location: {
+        origin: 'https://challenges.cloudflare.com',
+        href: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2',
+      },
+    },
+  };
+  const turnstileInput = {
+    tagName: 'INPUT',
+    nodeType: 1,
+    ownerDocument: turnstileDoc,
+    getAttribute: (name) => ({ type: 'checkbox' })[name] ?? null,
+    matches: (selector) => selector.includes('input'),
+  };
+  const hit = await inspectElement(turnstileInput);
+  assert.equal(hit.tag, 'input');
+  assert.equal(hit.type, 'checkbox');
+  assert.equal(hit.role, '');
+  assert.equal(hit.captchaKind, 'turnstile');
+
+  const state = createRiskyState({ initialUrl: 'https://shop.example/join' });
+  assert.equal(classifyRiskyAction({
+    action: { action: 'click_at', x: 10, y: 20 },
+    inspectedElement: hit,
+    currentUrl: 'https://shop.example/join',
+    state,
+  }), null);
+
+  const hostDoc = {
+    defaultView: {
+      frameElement: null,
+      location: { origin: 'https://shop.example', href: 'https://shop.example/join' },
+    },
+  };
+  const hostInput = {
+    tagName: 'INPUT',
+    nodeType: 1,
+    ownerDocument: hostDoc,
+    getAttribute: (name) => ({ type: 'checkbox' })[name] ?? null,
+    matches: (selector) => selector.includes('input'),
+  };
+  const hostHit = await inspectElement(hostInput, '');
+  assert.equal(hostHit.tag, 'input');
+  assert.equal(hostHit.type, 'checkbox');
+  assert.equal(hostHit.captchaKind, undefined);
+  assert.equal(classifyRiskyAction({
+    action: { action: 'click_at', x: 10, y: 20 },
+    inspectedElement: hostHit,
+    currentUrl: 'https://shop.example/join',
+    state,
+  })?.kind, 'unverified_click');
+});
+
+test('host human-label checkbox reuses sole detected provider kind instead of defaulting to recaptcha', () => {
+  const token = fakeElement({ attrs: { name: 'h-captcha-response' }, value: '' });
+  const checkbox = fakeElement({ attrs: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': 'Verify you are human' } });
+  const singleProvider = withPageDocument({
+    url: 'https://shop.example/join',
+    pathname: '/join',
+    document: fakeDocument({
+      response: [token],
+      'role="checkbox"': [checkbox],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(
+    singleProvider.map(({ kind, checkboxChecked, hasToken }) => ({ kind, checkboxChecked, hasToken })),
+    [{ kind: 'hcaptcha', checkboxChecked: false, hasToken: false }],
+  );
+
+  const turnstileToken = fakeElement({ attrs: { name: 'cf-turnstile-response' }, value: '' });
+  const multiProvider = withPageDocument({
+    url: 'https://shop.example/join',
+    pathname: '/join',
+    document: fakeDocument({
+      response: [token, turnstileToken],
+      'role="checkbox"': [checkbox],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(
+    multiProvider.map(({ kind, checkboxChecked }) => ({ kind, checkboxChecked })),
+    [
+      { kind: 'hcaptcha', checkboxChecked: null },
+      { kind: 'turnstile', checkboxChecked: null },
+      { kind: 'recaptcha', checkboxChecked: false },
+    ],
+  );
+});
+
+test('generic data-sitekey container prefers descendant iframe provider over first script', () => {
+  const turnstileFrame = fakeElement({ src: 'https://challenges.cloudflare.com/turnstile/v0/f/abc' });
+  const genericContainer = {
+    ...fakeElement({ attrs: { 'data-sitekey': 'site-key' } }),
+    querySelectorAll: (sel) => (sel.includes('iframe[src]') ? [turnstileFrame] : []),
+  };
+  const widgets = withPageDocument({
+    url: 'https://shop.example/join',
+    pathname: '/join',
+    document: fakeDocument({
+      '[data-sitekey]': [genericContainer],
+      'script[src]': [fakeElement({ src: 'https://www.google.com/recaptcha/api.js' })],
+    }),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(widgets.map((w) => w.kind), ['turnstile']);
 });

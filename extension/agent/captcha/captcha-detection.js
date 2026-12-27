@@ -142,6 +142,12 @@ export function detectCaptchaWidgets() {
     if (classes.includes('g-recaptcha')) return 'recaptcha';
     const holder = typeof el.closest === 'function' ? el.closest('.g-recaptcha, .h-captcha, .cf-turnstile') : null;
     if (holder && holder !== el) return findKindForContainer(holder);
+    if (typeof el.querySelectorAll === 'function') {
+      for (const frame of el.querySelectorAll('iframe[src], frame[src]')) {
+        const frameKind = captchaKindFromUrlText(frame.src || frame.getAttribute('src') || '');
+        if (frameKind) return frameKind;
+      }
+    }
     for (const script of document.querySelectorAll('script[src]')) {
       const scriptKind = captchaKindFromUrlText(script.src || script.getAttribute('src') || '');
       if (scriptKind) return scriptKind;
@@ -241,17 +247,19 @@ export function detectCaptchaWidgets() {
     });
   }
 
+  const detectedKinds = [...new Set(widgets.map((w) => w.kind).filter(Boolean))];
+  const fallbackKind = detectedKinds.length === 1 ? detectedKinds[0] : 'recaptcha';
   for (const el of document.querySelectorAll('[role="checkbox"]')) {
     const label = String(el.getAttribute('aria-label') || el.textContent || '').slice(0, 160);
     if (!HUMAN_LABEL_PATTERN.test(label)) continue;
     const checked = isCheckboxCheckedElement(el);
-    const target = widgets.find((w) => w.kind === 'recaptcha' && w.checkboxChecked === null);
+    const target = widgets.find((w) => w.kind === fallbackKind && w.checkboxChecked === null);
     if (target) {
       target.seen = true;
       target.checkboxChecked = checked;
     } else {
       widgets.push({
-        kind: 'recaptcha',
+        kind: fallbackKind,
         hasToken: null,
         checkboxChecked: checked,
         verifying: false,

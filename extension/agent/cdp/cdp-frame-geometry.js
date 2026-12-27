@@ -425,6 +425,7 @@ export async function inspectPoint(controller, tabId, { x, y }) {
                 || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
               return {
                 tag,
+                type: String(el.getAttribute?.('type') || '').toLowerCase(),
                 role: (el.getAttribute?.('role') || '').toLowerCase(),
                 ariaLabel: computed || ariaLabel,
                 text: asText(el.innerText || el.textContent || el.value || ''),
@@ -444,7 +445,8 @@ export async function inspectPoint(controller, tabId, { x, y }) {
         const value = inspected?.result?.value;
         if (!value || typeof value !== 'object' || inspected?.exceptionDetails) return null;
         const { docUrl, ...element } = value;
-        const captchaKind = value.role === 'checkbox' ? captchaKindOfUrl(docUrl) : '';
+        const isCheckbox = value.role === 'checkbox' || (value.tag === 'input' && value.type === 'checkbox');
+        const captchaKind = isCheckbox ? captchaKindOfUrl(docUrl) : '';
         return {
           ...element,
           activationBackendNodeId,
