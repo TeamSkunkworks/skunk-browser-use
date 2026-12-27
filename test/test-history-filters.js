@@ -4,6 +4,7 @@ import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { formatHistoryExport } from '../extension/history/history-export.js';
 import { createHistoryView } from '../extension/history/history-view.js';
 import { setLocale, t } from '../extension/shared/i18n.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import {
   HISTORY_INDEX_KEY,
@@ -342,6 +343,48 @@ test('needs_confirm outcome is labeled 확인 필요 and filtered separately fro
   assert.deepEqual(searchThreads(entries, '', { outcome: 'error' }), []);
   assert.deepEqual(searchThreads(entries, '', { outcome: 'paused' }), []);
   assert.deepEqual(searchThreads(entries, '', { outcome: 'needs_confirm' }).map((e) => e.id), ['confirm_1']);
+});
+
+test('searchThreads and outcomeLabel normalize paused_* limit outcomes to paused while unknown outcomes fall back to error', () => {
+  setLocale('ko');
+  const limitOutcomes = Object.values(LIMIT_OUTCOME);
+  const now = Date.UTC(2026, 10, 12, 14, 0, 0);
+  const entries = [
+    ...limitOutcomes.map((outcome, index) => ({
+      id: `limit_${index}`,
+      goal: outcome,
+      scheduled: false,
+      startedAt: now - index * 1000,
+      updatedAt: now - index * 1000 + 500,
+      outcome,
+      result: '',
+      domains: [],
+      searchText: '',
+    })),
+    {
+      id: 'unknown_1',
+      goal: '알 수 없음',
+      scheduled: false,
+      startedAt: now - 10000,
+      updatedAt: now - 9500,
+      outcome: 'unexpected_outcome',
+      result: '',
+      domains: [],
+      searchText: '',
+    },
+  ];
+  for (const outcome of limitOutcomes) {
+    assert.equal(outcomeLabel(outcome), '상한 도달');
+  }
+  assert.equal(outcomeLabel('unexpected_outcome'), '실패');
+  assert.deepEqual(
+    searchThreads(entries, '', { outcome: 'paused' }).map((e) => e.id),
+    limitOutcomes.map((_, index) => `limit_${index}`),
+  );
+  assert.deepEqual(
+    searchThreads(entries, '', { outcome: 'error' }).map((e) => e.id),
+    ['unknown_1'],
+  );
 });
 
 test('Markdown export follows the locale while keeping saved text and JSON unchanged', (context) => {

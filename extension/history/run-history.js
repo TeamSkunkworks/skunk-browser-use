@@ -3,6 +3,7 @@ import { getLocale, t } from '../shared/i18n.js';
 import { summarizeBatchOutcome } from '../schedule/shortcut-batch.js';
 import { normalizeReplayPath } from '../agent/replay.js';
 import { tokenUsageStatus } from '../agent/run-metrics.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
@@ -13,7 +14,10 @@ export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'his
 const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
 export const MASKED_INPUT = '•••';
 export const OUTCOME_LABELS = Object.freeze({ done: '성공', incomplete: '미완료', error: '실패', stopped: '중지', paused: '상한 도달', needs_confirm: '확인 필요' });
-export const outcomeLabel = (outcome) => t(`outcome.${outcome in OUTCOME_LABELS ? outcome : 'error'}`);
+export const outcomeLabel = (outcome) => {
+  const normalized = normalizeLimitOutcome(outcome);
+  return t(`outcome.${normalized in OUTCOME_LABELS ? normalized : 'error'}`);
+};
 
 export const MAX_ENTRIES_CAP = 1000;
 export const MAX_DAYS_CAP = 3650;
@@ -478,7 +482,8 @@ function matchesFilter(entry, active) {
     if (!entry.scheduled) return false;
   } else if (active.outcome) {
     if (entry.outcome === 'running') return false;
-    const entryOutcome = entry.outcome in OUTCOME_LABELS ? entry.outcome : 'error';
+    const normalized = normalizeLimitOutcome(entry.outcome);
+    const entryOutcome = normalized in OUTCOME_LABELS ? normalized : 'error';
     if (entryOutcome !== active.outcome) return false;
   }
   if (active.days) {

@@ -1,5 +1,6 @@
 import { OUTCOME_LABELS, outcomeLabel } from './run-history.js';
 import { numberLocale, t } from '../shared/i18n.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 const DAY_MS = 86400000;
 
@@ -11,9 +12,10 @@ export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
   for (const entry of entries) {
     if (entry.outcome === 'running') continue;
     if (!(entry.startedAt >= now - days * DAY_MS && entry.startedAt <= now)) continue;
+    const normalizedOutcome = normalizeLimitOutcome(entry.outcome);
     for (const group of [groups[0], groups[entry.scheduled ? 2 : 1]]) {
       group.count++;
-      const outcomeKey = entry.outcome in group.outcomes ? entry.outcome : 'error';
+      const outcomeKey = normalizedOutcome in group.outcomes ? normalizedOutcome : 'error';
       group.outcomes[outcomeKey]++;
       if (entry.hasTokens) {
         group.totalTokens += entry.totalTokens;
