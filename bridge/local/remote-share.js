@@ -597,7 +597,7 @@ export async function posixPathError(target, posixMountsOf = readPosixMounts) {
   }
   if (!Array.isArray(mounts) || mounts.length === 0) return POSIX_FS_UNCONFIRMED_ERROR;
   const normalized = path.posix.normalize(raw);
-  if (isInvalidPosixPath(normalized)) return POSIX_FS_UNCONFIRMED_ERROR;
+  if (isInvalidPosixPath(raw) || isInvalidPosixPath(normalized)) return POSIX_FS_UNCONFIRMED_ERROR;
   const mountErr = posixMountError(normalized, mounts);
   if (mountErr) return mountErr;
   const seen = new Set();

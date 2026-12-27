@@ -245,6 +245,10 @@ test('posixPathError and posixTargetError preserve loopback and remote UNC prece
   assert.equal(mountCalls, 1);
   assert.equal(await posixPathError('\\\\127.0.0.1\\share\\file.txt', countingMounts), POSIX_FS_UNCONFIRMED_ERROR);
   assert.equal(mountCalls, 2);
+  assert.equal(await posixPathError('//localhost/share/file.txt', countingMounts), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(mountCalls, 3);
+  assert.equal(await posixPathError('//127.0.0.1/share/file.txt', countingMounts), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(mountCalls, 4);
 
   mockFilesystem(t, [
     ['/loopback-unc', '\\\\localhost\\share\\file.txt'],
