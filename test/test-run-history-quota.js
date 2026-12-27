@@ -620,3 +620,25 @@ test('failed write does not restore summaries of deleted incoming threads', asyn
     assert.equal(threadStorageKey(child.id) in backing, false);
   });
 });
+
+test('recordTurn keeps the updated summary for an existing batch child', async () => {
+  const now = 10000;
+  const parent = {
+    ...thread('parent', now - 1000),
+    turns: [],
+    batch: { inProgress: true, totalRows: 1, rows: [{ index: 0, status: 'running' }] },
+  };
+  const batchMeta = { batchId: parent.id, parentThreadId: parent.id, rowIndex: 0 };
+  const child = { ...thread('child', now - 1000), batchMeta };
+  const backing = historyBacking([parent, child]);
+
+  await withHistoryStorage(backing, async (writes) => {
+    const saved = await new RunHistoryStore().recordTurn({
+      threadId: child.id, batchMeta, now,
+      turn: { goal: 'updated', outcome: 'done', result: 'ok' },
+    });
+    assert.deepEqual(backing[HISTORY_INDEX_KEY].filter((entry) => entry.id === child.id), [summarizeThread(saved)]);
+    assert.deepEqual(backing[threadStorageKey(child.id)], saved);
+    assert.equal(writes.some((entry) => entry.type === 'remove' && entry.keys.includes(threadStorageKey(child.id))), false);
+  });
+});
