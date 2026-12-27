@@ -596,3 +596,27 @@ test('writeThread removes and skips writing an expired child when its parent is 
     assert.equal(writes.some((entry) => entry.type === 'set' && entry.keys.includes(childKey)), false);
   });
 });
+
+test('failed write does not restore summaries of deleted incoming threads', async () => {
+  const now = 40 * 86400000;
+  const parent = thread('expired-parent', 1);
+  const child = thread('expired-child', 2);
+  const backing = historyBacking([parent, child]);
+  await withHistoryStorage(backing, async () => {
+    const storage = chrome.storage.local;
+    const set = storage.set.bind(storage);
+    let fail = true;
+    storage.set = async (items) => {
+      if (fail) {
+        fail = false;
+        throw new Error('write failed');
+      }
+      return set(items);
+    };
+    await assert.rejects(new RunHistoryStore().writeThread(parent, [], { maxEntries: 10, maxDays: 7 }, now,
+      summarizeThread(parent), child, summarizeThread(child)), /write failed/);
+    assert.deepEqual(backing[HISTORY_INDEX_KEY], []);
+    assert.equal(threadStorageKey(parent.id) in backing, false);
+    assert.equal(threadStorageKey(child.id) in backing, false);
+  });
+});

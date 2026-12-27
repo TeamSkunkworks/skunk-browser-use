@@ -786,7 +786,7 @@ export class RunHistoryStore {
       }
     }
     const keepThread = kept.some((entry) => entry.id === thread.id);
-    const keepChild = Boolean(child && kept.some((entry) => entry.id === child.id));
+    let keepChild = Boolean(child && kept.some((entry) => entry.id === child.id));
     await this.removeThreads(stale);
     let indexNeedsRepair = stale.length > 0;
     for (;;) {
@@ -810,6 +810,7 @@ export class RunHistoryStore {
         }
         const victimIds = new Set(victims.map((entry) => entry.id));
         kept = kept.filter((entry) => !victimIds.has(entry.id));
+        if (child && victimIds.has(child.id)) keepChild = false;
         await this.removeThreads(victims);
         await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => !victimIds.has(entry.id)) });
         indexNeedsRepair = false;
