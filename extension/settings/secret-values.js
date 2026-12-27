@@ -78,7 +78,7 @@ export function createSecretVault(input) {
     if (!forms.length) return value;
     if (typeof value === 'string') return maskText(value, maskedReference);
     if (Array.isArray(value)) return value.map(redact);
-    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redact(item)]));
     return value;
   }
   function redactChunk(text, continued, truncated) {
