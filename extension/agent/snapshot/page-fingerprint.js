@@ -2,6 +2,7 @@ import { ancestorClippingHelpersSource, controlCheckedState, controlDisabled, cu
 import { deepActiveElement } from './dom-traversal.js';
 import { interactionScopeSource } from './interaction-scope.js';
 import { captchaSignature } from '../captcha/captcha-detection.js';
+import { SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
 
 const PAGE_CHANGE_CONTROL_LIMIT = 3000;
 const PAGE_CHANGE_TEXT_SAMPLE = 180;
@@ -339,8 +340,9 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
           if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
             framesLeft -= 1;
             needsExternalFrames = true;
-            externalFrameUrls.push(frame.src || '');
-            frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height), frameClip]));
+            const frameUrl = frame.hasAttribute && frame.hasAttribute('srcdoc') ? ${JSON.stringify(SRCDOC_FRAME_LABEL)} : (frame.src || '');
+            externalFrameUrls.push(frameUrl);
+            frameKeys.push(JSON.stringify(['external', frameUrl, Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height), frameClip]));
           } else if (shown || externalFrames) unreadableFrame = true;
           continue;
         }

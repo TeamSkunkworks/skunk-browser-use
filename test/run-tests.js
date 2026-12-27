@@ -963,6 +963,12 @@ async function testSensitiveDataMasking() {
     assert.equal(crossShadow.needsExternalFrames, true);
     assert.deepEqual(crossShadow.externalFrameUrls, [crossUrl]);
 
+    const srcdocFrame = { ...makeFrame(null), src: crossUrl, hasAttribute: (name) => name === 'srcdoc' };
+    const mixedFrames = makeDoc({ frames: [{ ...makeFrame(null), src: crossUrl }, srcdocFrame] });
+    const mixed = fingerprintOfDoc(mixedFrames, true);
+    assert.deepEqual(mixed.externalFrameUrls, [crossUrl, 'about:srcdoc']);
+    assert.notEqual(mixed.fingerprint, fingerprintOfDoc(makeDoc({ frames: [{ ...makeFrame(null), src: crossUrl }, { ...srcdocFrame, hasAttribute: () => false }] }), true).fingerprint);
+
     assert.equal(fingerprintOfDoc(deepest, true).fingerprint, '');
     assert.equal(fingerprintOfDoc(crowded, true).fingerprint, '');
     const externalCrowded = makeDoc({ frames: Array.from({ length: 17 }, () => makeFrame(null, { shown: false })) });
