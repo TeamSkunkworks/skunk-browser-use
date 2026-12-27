@@ -25,6 +25,7 @@ import {
   setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/core/dev-log.js';
+import { foldPath, sameFile, sameSupportLogFile } from '../bridge/core/dev-log-files.js';
 import { summarize } from '../scripts/summarize-dev-log.js';
 import { acquireWindowsPsLock, wsAuth } from './test-helpers.js';
 
@@ -2570,5 +2571,16 @@ test('server error and run.end events keep resolved modelSettings when first ste
     }
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
+  }
+});
+
+test('Windows extended UNC paths are treated as the same file regardless of UNC casing', { skip: process.platform !== 'win32' }, () => {
+  const uncPath = '\\\\server\\share\\missing.jsonl';
+  for (const prefix of ['\\\\?\\UNC\\', '\\\\?\\unc\\', '\\\\?\\Unc\\']) {
+    const extended = `${prefix}server\\share\\missing.jsonl`;
+    assert.equal(foldPath(extended), foldPath(uncPath));
+    assert.equal(sameFile(extended, uncPath), true);
+    assert.equal(sameSupportLogFile(extended, uncPath), true);
+    assert.equal(sameSupportLogFile(`${extended}.1`, uncPath), true);
   }
 });

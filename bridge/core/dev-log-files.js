@@ -30,7 +30,7 @@ export function foldPath(file) {
 }
 
 function stripWinExtended(file) {
-  if (file.startsWith('\\\\?\\UNC\\')) return `\\\\${file.slice(8)}`;
+  if (/^\\\\\?\\unc\\/i.test(file)) return `\\\\${file.slice(8)}`;
   if (file.startsWith('\\\\?\\') || file.startsWith('\\\\.\\')) return file.slice(4);
   return file;
 }
