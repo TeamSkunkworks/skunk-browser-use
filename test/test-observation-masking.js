@@ -196,6 +196,14 @@ test('redactSensitiveBodyText masks labeled and standalone secrets while preserv
   assert.strictEqual(redactSensitiveBodyText('Card number: 4111 2222 3333 4444'), 'Card number: (filled, 19 chars)');
   assert.strictEqual(redactSensitiveBodyText('Card 5500-0000-0000-0004'), 'Card (filled, 19 chars)');
   assert.strictEqual(redactSensitiveBodyText('Bearer abcdefghijklmnopqrstuvwxyz123456'), 'Bearer (filled, 32 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Basic YWRtaW46c2VjcmV0MTIzNA=='), 'Basic (filled, 24 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Bearer abcdefghijklmno=, next'), 'Bearer (filled, 16 chars), next');
+  assert.strictEqual(redactSensitiveBodyText('Basic abcdefghijklmnop. next'), 'Basic (filled, 16 chars). next');
+  assert.strictEqual(redactSensitiveBodyText('Basic AAAAAAAAAAAAAAA+'), 'Basic (filled, 16 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Bearer AAAAAAAAAAAAAAA/, next'), 'Bearer (filled, 16 chars), next');
+  assert.strictEqual(redactSensitiveBodyText('Bearer abcde.----------'), 'Bearer abcde.----------');
+  assert.strictEqual(redactSensitiveBodyText('Bearer a...............'), 'Bearer a...............');
+  assert.strictEqual(redactSensitiveBodyText('Bearer ab=-------------'), 'Bearer ab=-------------');
   assert.strictEqual(redactSensitiveBodyText('Token: ghp_12345678901234567890123456'), 'Token: (filled, 30 chars)');
   assert.strictEqual(frameTextBlock('about:srcdoc', 'Password FRAME-SECRET'), '[frame about:srcdoc]\nPassword (filled, 12 chars)');
 
