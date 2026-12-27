@@ -97,7 +97,8 @@ function resolveAgyOnPath(pathEnv) {
 }
 
 export function findAgyPath(env = process.env) {
-  if (env.AGY_PATH) return requireAgyExecutable(path.resolve(env.AGY_PATH));
+  const override = env.AGY_PATH?.trim();
+  if (override) return requireAgyExecutable(path.resolve(override));
 
   const home = os.homedir();
   const userBin = path.join(home, '.agy', 'bin');

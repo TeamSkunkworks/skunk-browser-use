@@ -54,6 +54,8 @@ test('AGY discovery validates explicit paths without falling back to an installe
   fs.writeFileSync(executable, '', { mode: 0o755 });
   assert.equal(findAgyPath(env), executable);
   assert.equal(findAgyPath({ ...env, AGY_PATH: executable }), executable);
+  assert.equal(findAgyPath({ ...env, AGY_PATH: `  ${executable}  ` }), executable);
+  assert.equal(findAgyPath({ ...env, AGY_PATH: '   ' }), executable);
   assert.throws(() => findAgyPath({ ...env, AGY_PATH: missing }), { code: 'ENOENT' });
   assert.throws(() => findAgyPath({ ...env, AGY_PATH: root }), { code: 'EACCES' });
   const previous = process.env.AGY_PATH;
@@ -78,7 +80,7 @@ test('AGY status preserves discovery errors without an AGY_PATH override', async
   const discoveryError = new Error('home directory unavailable');
   t.mock.method(os, 'homedir', () => { throw discoveryError; });
 
-  for (const override of [undefined, '']) {
+  for (const override of [undefined, '', '   ']) {
     if (override === undefined) delete process.env.AGY_PATH;
     else process.env.AGY_PATH = override;
     const status = await checkAgyStatus();
