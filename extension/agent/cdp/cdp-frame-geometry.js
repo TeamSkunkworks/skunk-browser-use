@@ -423,7 +423,7 @@ export async function inspectPoint(controller, tabId, { x, y }) {
               let opensNewTab = (linkHref != null && !isAllowedNavigationTarget(linkTargetOf(el)))
                 || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
               for (let node = hit; node; node = parentNodeOf(node)) {
-                const rawHref = rawHrefOf(node);
+                const rawHref = node.matches?.('a, area') ? rawHrefOf(node) : null;
                 if (rawHref != null) {
                   const destination = resolvedHrefOf(node);
                   if (!destination || (linkHref != null && resolvedHref !== destination)) return null;
