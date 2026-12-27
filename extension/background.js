@@ -6,12 +6,13 @@ import { watchTextExpression, watchTimeoutError } from './schedule/scheduled-wat
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './ui/context-menu-goal.js';
 import { resolveLocale, setLocale, t } from './shared/i18n.js';
 
+let localeChanged = false;
 const localeReady = syncBackgroundLocale();
 
 async function syncBackgroundLocale() {
   try {
     const stored = await chrome.storage?.local?.get('uiLocale');
-    setLocale(resolveLocale(stored?.uiLocale, chrome.i18n?.getUILanguage?.()));
+    if (!localeChanged) setLocale(resolveLocale(stored?.uiLocale, chrome.i18n?.getUILanguage?.()));
   } catch (err) {
     console.warn('[Background] Locale sync failed:', err?.message || err);
   }
@@ -19,6 +20,7 @@ async function syncBackgroundLocale() {
 
 chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !Object.hasOwn(changes, 'uiLocale')) return;
+  localeChanged = true;
   setLocale(resolveLocale(changes.uiLocale.newValue, chrome.i18n?.getUILanguage?.()));
   void registerContextMenus();
 });

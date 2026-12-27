@@ -1027,6 +1027,25 @@ test('context menu registration logs warning on removeAll rejection and recovers
   assert.deepStrictEqual([...chromeMock.contextMenus.items.keys()], [SELECTION_MENU_ID, SUMMARY_MENU_ID]);
 });
 
+test('a late initial locale read does not overwrite a newer storage change', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  let resolveLocaleRead;
+  const originalGet = chromeMock.storage.local.get.bind(chromeMock.storage.local);
+  chromeMock.storage.local.get = (key) => key === 'uiLocale'
+    ? new Promise((resolve) => { resolveLocaleRead = resolve; })
+    : originalGet(key);
+  chromeMock.storage.onChanged = createEvent();
+  await import(`${BACKGROUND_URL}?locale-race`);
+  await chromeMock.storage.onChanged.dispatch({ uiLocale: { newValue: 'en' } }, 'local');
+  resolveLocaleRead({ uiLocale: 'ko' });
+  await new Promise(setImmediate);
+  assert.equal(chromeMock.contextMenus.items.get(SELECTION_MENU_ID)?.title, 'Ask agy about selection');
+  const { setLocale } = await import('../extension/shared/i18n.js');
+  setLocale('ko');
+});
+
 test('toggleSidePanel calls sidePanel.open synchronously before getContexts resolves', async (t) => {
   const previous = globalThis.chrome;
   const chromeMock = installChromeMock();
