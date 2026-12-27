@@ -163,6 +163,7 @@ function setup() {
     renderConfirmRiskyActionsUI() {},
     renderPromptPlaceholder() {},
     renderSendKeyHints() {},
+    renderSubmitControls() {},
     renderDefaultModelOption() {},
     renderEffortOptions() {},
     renderGrokAvailability() {},
