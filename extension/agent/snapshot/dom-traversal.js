@@ -23,8 +23,11 @@ export function openDialogNode(node) {
 }
 
 export function inertNode(node) {
-  return typeof node?.hasAttribute === 'function'
-    ? Boolean(node.hasAttribute('inert'))
+  const hasAttribute = typeof node?.hasAttribute === 'function'
+    ? node.hasAttribute
+    : node && Object.getPrototypeOf(node)?.hasAttribute;
+  return typeof hasAttribute === 'function'
+    ? Boolean(hasAttribute.call(node, 'inert'))
     : node?.inert === true;
 }
 

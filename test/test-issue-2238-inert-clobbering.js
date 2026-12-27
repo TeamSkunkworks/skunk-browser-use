@@ -72,3 +72,15 @@ test('interaction-scope는 name="inert" 입력을 가진 form 안의 버튼을 �
   const inertScope = createScope(inertDoc)();
   assert.equal(inertScope(inertButton), 'inert');
 });
+
+test('inertNode checks the prototype when hasAttribute is also clobbered', () => {
+  const prototype = { hasAttribute(name) { return this.attributes.includes(name); } };
+  const form = Object.assign(Object.create(prototype), {
+    inert: { name: 'inert' },
+    hasAttribute: { name: 'hasAttribute' },
+    attributes: ['inert'],
+  });
+  assert.equal(inertNode(form), true);
+  form.attributes = [];
+  assert.equal(inertNode(form), false);
+});
