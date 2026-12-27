@@ -1084,7 +1084,15 @@ export class CdpController extends CdpSessionManager {
         const widgets = job.inner.captchaWidgets.map((widget) => {
           if (!widget || typeof widget !== 'object') return widget;
           const next = frameId && !widget.frameId ? { ...widget, frameId } : widget;
-          return frameHidden && next.challengeVisible ? { ...next, challengeVisible: false } : next;
+          if (!frameHidden) return next;
+          return {
+            ...next,
+            challengeVisible: false,
+            verifying: false,
+            checkboxChecked: null,
+            refs: [],
+            ...(next.ref != null ? { ref: null } : {}),
+          };
         });
         snapshot.captchaWidgets = [...(snapshot.captchaWidgets || []), ...widgets];
       }

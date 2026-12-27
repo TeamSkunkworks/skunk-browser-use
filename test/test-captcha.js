@@ -65,6 +65,7 @@ function fakeElement({ attrs = {}, value = '', textContent = '', className = '',
     className,
     src,
     closest: () => null,
+    contains: () => false,
   };
 }
 
@@ -97,11 +98,23 @@ function withPageDocument({ url, pathname, document }, run) {
   }
 }
 
+async function withFakeChrome(chromeValue, run) {
+  const originalChrome = globalThis.chrome;
+  globalThis.chrome = chromeValue;
+  try {
+    return await run();
+  } finally {
+    if (originalChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = originalChrome;
+  }
+}
+
 test('in-page detection reads token fields, widget containers, and provider iframes on the host page', () => {
   const token = fakeElement({ attrs: { name: 'cf-turnstile-response' }, value: '' });
+  const container = { ...fakeElement({ className: 'cf-turnstile' }), contains: (node) => node === token };
   const document = fakeDocument({
     response: [token],
-    '.cf-turnstile': [fakeElement({ className: 'cf-turnstile' })],
+    '.cf-turnstile': [container],
     'iframe[src]': [fakeElement({ src: 'https://challenges.cloudflare.com/turnstile/v0/f/abc' })],
   });
   const pending = withPageDocument({ url: 'https://shop.example/join', pathname: '/join', document }, () => detectCaptchaWidgets());
@@ -253,16 +266,35 @@ test('hidden or collapsed parent iframe clears challengeVisible during frame col
       url: 'https://www.google.com/recaptcha/api2/bframe',
       interactiveElements: [],
       visibleText: '',
-      captchaWidgets: [{ kind: 'recaptcha', challengeVisible: true, seen: true }],
+      captchaWidgets: [{
+        kind: 'recaptcha',
+        challengeVisible: true,
+        verifying: true,
+        checkboxChecked: true,
+        refs: [12],
+        seen: true,
+      }],
     });
     const snapshot = { url: 'https://shop.example/join', viewport: { width: 800, height: 600 }, interactiveElements: [] };
     await ctl.collectChildFrames({ tabId: 1 }, snapshot);
     return snapshot.captchaWidgets;
   };
 
-  assert.equal((await collectWithOffset({ x: 0, y: 0, hostHidden: true }))?.[0]?.challengeVisible, false);
-  assert.equal((await collectWithOffset({ x: 0, y: 0, clip: { left: 0, right: 0, top: 0, bottom: 0, collapsed: true } }))?.[0]?.challengeVisible, false);
-  assert.equal((await collectWithOffset({ x: 0, y: 0 }))?.[0]?.challengeVisible, true);
+  const hiddenByHost = (await collectWithOffset({ x: 0, y: 0, hostHidden: true }))?.[0];
+  assert.equal(hiddenByHost?.challengeVisible, false);
+  assert.equal(hiddenByHost?.verifying, false);
+  assert.equal(hiddenByHost?.checkboxChecked, null);
+  assert.deepEqual(hiddenByHost?.refs, []);
+  const hiddenByClip = (await collectWithOffset({ x: 0, y: 0, clip: { left: 0, right: 0, top: 0, bottom: 0, collapsed: true } }))?.[0];
+  assert.equal(hiddenByClip?.challengeVisible, false);
+  assert.equal(hiddenByClip?.verifying, false);
+  assert.equal(hiddenByClip?.checkboxChecked, null);
+  assert.deepEqual(hiddenByClip?.refs, []);
+  const visible = (await collectWithOffset({ x: 0, y: 0 }))?.[0];
+  assert.equal(visible?.challengeVisible, true);
+  assert.equal(visible?.verifying, true);
+  assert.equal(visible?.checkboxChecked, true);
+  assert.deepEqual(visible?.refs, [12]);
 
   const ctl = new CdpController();
   ctl.localFrameContext = async (_target, id) => (id === 'outer'
@@ -590,7 +622,10 @@ test('multiple widgets from the same provider keep solved and unsolved states se
   const pendingToken = fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' });
   const document = fakeDocument({
     response: [solvedToken, pendingToken],
-    '.g-recaptcha': [fakeElement({ className: 'g-recaptcha' }), fakeElement({ className: 'g-recaptcha' })],
+    '.g-recaptcha': [
+      { ...fakeElement({ className: 'g-recaptcha' }), contains: (node) => node === solvedToken },
+      { ...fakeElement({ className: 'g-recaptcha' }), contains: (node) => node === pendingToken },
+    ],
   });
   const hostWidgets = withPageDocument({
     url: 'https://shop.example/checkout',
@@ -830,7 +865,7 @@ test('on-submit reCAPTCHA v3 buttons and pending checks allow triggering submiss
 
 test('Turnstile interactive challenge pauses interactive runs and notifies scheduled and MCP runs', async () => {
   const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
-  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  await withFakeChrome({ tabs: { get: async () => tab, query: async () => [tab] } }, async () => {
   const turnstileChallengeSnapshot = () => ({
     url: tab.url,
     title: tab.title,
@@ -924,11 +959,12 @@ test('Turnstile interactive challenge pauses interactive runs and notifies sched
     assert.match(observation, /turnstile captcha challenge is showing/);
     assert.match(observation, /before the goal can continue/);
   }
+  });
 });
 
 test('interactive run pauses for a manual challenge and resumes without querying first', async () => {
   const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
-  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  await withFakeChrome({ tabs: { get: async () => tab, query: async () => [tab] } }, async () => {
   const challengeSnapshot = () => ({
     url: tab.url,
     title: tab.title,
@@ -978,6 +1014,7 @@ test('interactive run pauses for a manual challenge and resumes without querying
   const result = await running;
   assert.equal(result.success, true);
   assert.equal(queries, 1);
+  });
 });
 
 test('read-only runs do not pause on challenge and omit click or submit instructions', async () => {
@@ -1017,7 +1054,7 @@ test('read-only runs do not pause on challenge and omit click or submit instruct
   assert.doesNotMatch(readOnlyPending, /submit once to trigger/);
 
   const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
-  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  await withFakeChrome({ tabs: { get: async () => tab, query: async () => [tab] } }, async () => {
   let queries = 0;
   const loop = new AgentLoop({
     cdpController: {
@@ -1055,6 +1092,7 @@ test('read-only runs do not pause on challenge and omit click or submit instruct
   assert.equal(loop.isPaused, false);
   assert.equal(queries, 1);
   assert.equal(result.success, false);
+  });
 });
 
 test('interactive challenge guidance forbids guessing after resume and tracks full challenge list', async () => {
@@ -1069,7 +1107,7 @@ test('interactive challenge guidance forbids guessing after resume and tracks fu
   assert.match(interactiveLine, /done \{ goalAchieved: false \}/);
 
   const tab = { id: 1, windowId: 1, url: 'https://shop.example/join', title: 'Join' };
-  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  await withFakeChrome({ tabs: { get: async () => tab, query: async () => [tab] } }, async () => {
   let snapshotIndex = 0;
   const snapshots = [
     {
@@ -1137,6 +1175,7 @@ test('interactive challenge guidance forbids guessing after resume and tracks fu
   assert.equal(loop.resume('두 번째도 완료'), true);
   assert.equal((await running).success, true);
   assert.equal(queries, 1);
+  });
 });
 
 test('plain generic containers without token fields are preserved alongside solved and submit-trigger widgets', () => {
@@ -1357,4 +1396,50 @@ test('generic data-sitekey container prefers descendant iframe provider over fir
     }),
   }, () => detectCaptchaWidgets());
   assert.deepEqual(widgets.map((w) => w.kind), ['turnstile']);
+});
+
+test('generic data-sitekey script fallback ignores unrelated containers, requires a sole provider, and queries scripts once', () => {
+  const unrelated = fakeElement({ attrs: { 'data-sitekey': 'widget-key', id: 'newsletter-widget' } });
+  const hintedA = fakeElement({ attrs: { 'data-sitekey': 'site-a', id: 'captcha-a' } });
+  const hintedB = fakeElement({ attrs: { 'data-sitekey': 'site-b', 'data-callback': 'onCaptchaDone' } });
+  let scriptQueries = 0;
+  const makeDoc = (scripts, containers) => ({
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    },
+    querySelectorAll(selector) {
+      if (selector.includes('script[src]')) {
+        scriptQueries += 1;
+        return scripts;
+      }
+      if (selector.includes('[data-sitekey]')) return containers;
+      return [];
+    },
+  });
+
+  const singleScriptWidgets = withPageDocument({
+    url: 'https://shop.example/join',
+    pathname: '/join',
+    document: makeDoc(
+      [fakeElement({ src: 'https://js.hcaptcha.com/1/api.js' })],
+      [unrelated, hintedA, hintedB],
+    ),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(singleScriptWidgets.map((w) => w.kind), ['hcaptcha', 'hcaptcha']);
+  assert.equal(scriptQueries, 1);
+
+  scriptQueries = 0;
+  const multiScriptWidgets = withPageDocument({
+    url: 'https://shop.example/join',
+    pathname: '/join',
+    document: makeDoc(
+      [
+        fakeElement({ src: 'https://www.google.com/recaptcha/api.js' }),
+        fakeElement({ src: 'https://js.hcaptcha.com/1/api.js' }),
+      ],
+      [unrelated, hintedA, hintedB],
+    ),
+  }, () => detectCaptchaWidgets());
+  assert.deepEqual(multiScriptWidgets, []);
+  assert.equal(scriptQueries, 1);
 });

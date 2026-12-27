@@ -135,6 +135,24 @@ export function detectCaptchaWidgets() {
     if (el.form && typeof el.form === 'object') return el.form;
     return typeof el.closest === 'function' ? el.closest('form') : null;
   };
+  let cachedScriptKind;
+  const soleScriptKind = () => {
+    if (cachedScriptKind === undefined) {
+      const kinds = new Set();
+      for (const script of document.querySelectorAll('script[src]')) {
+        const scriptKind = captchaKindFromUrlText(script.src || script.getAttribute('src') || '');
+        if (scriptKind) kinds.add(scriptKind);
+      }
+      cachedScriptKind = kinds.size === 1 ? [...kinds][0] : '';
+    }
+    return cachedScriptKind;
+  };
+  const hasCaptchaContainerHint = (el) => {
+    const getAttr = (name) => (typeof el.getAttribute === 'function' ? (el.getAttribute(name) || '') : '');
+    const text = [el.className, el.id || getAttr('id'), getAttr('aria-label')].join(' ').toLowerCase();
+    if (/captcha|turnstile/.test(text)) return true;
+    return Boolean(getAttr('data-callback') || getAttr('data-expired-callback') || getAttr('data-error-callback') || getAttr('data-action'));
+  };
   const findKindForContainer = (el) => {
     const classes = String(el.className || '');
     if (classes.includes('cf-turnstile')) return 'turnstile';
@@ -148,11 +166,7 @@ export function detectCaptchaWidgets() {
         if (frameKind) return frameKind;
       }
     }
-    for (const script of document.querySelectorAll('script[src]')) {
-      const scriptKind = captchaKindFromUrlText(script.src || script.getAttribute('src') || '');
-      if (scriptKind) return scriptKind;
-    }
-    return '';
+    return hasCaptchaContainerHint(el) ? soleScriptKind() : '';
   };
 
   for (const el of document.querySelectorAll('[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]')) {
@@ -186,7 +200,7 @@ export function detectCaptchaWidgets() {
     const kind = findKindForContainer(el);
     if (!kind) continue;
     const submitTrigger = isSubmitTriggerElement(el);
-    const containing = widgets.find((w) => w.kind === kind && !w._container && w._tokenEl && typeof el.contains === 'function' && el.contains(w._tokenEl));
+    const containing = widgets.find((w) => w.kind === kind && !w._container && w._tokenEl && el.contains(w._tokenEl));
     if (containing) {
       containing._container = el;
       if (submitTrigger) containing.submitTrigger = true;
@@ -200,17 +214,6 @@ export function detectCaptchaWidgets() {
     if (sameFormToken) {
       sameFormToken._container = el;
       if (submitTrigger) sameFormToken.submitTrigger = true;
-      matchedContainers.add(el);
-      continue;
-    }
-    const unmatchedToken = widgets.find((w) => w.kind === kind
-      && !w._container
-      && w._tokenEl
-      && typeof el.contains !== 'function'
-      && (!elForm || !ownerFormOf(w._tokenEl) || ownerFormOf(w._tokenEl) === elForm));
-    if (unmatchedToken) {
-      unmatchedToken._container = el;
-      if (submitTrigger) unmatchedToken.submitTrigger = true;
       matchedContainers.add(el);
       continue;
     }
