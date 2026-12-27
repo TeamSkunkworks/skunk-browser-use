@@ -140,6 +140,26 @@ test('dispatchClick revalidates after hover and skips mouse press when the targe
   ]);
 });
 
+test('hover rejects zero-sized targets in hidden tabs without dispatching events', () => {
+  const events = [];
+  const view = {};
+  view.top = view;
+  const doc = { visibilityState: 'hidden', defaultView: view, querySelector: () => el };
+  const el = {
+    ownerDocument: doc,
+    style: {},
+    animate: () => ({ cancel() {} }),
+    dispatchEvent: (event) => events.push(event),
+  };
+  const runHover = new Function('document', 'MouseEvent', 'setTimeout', `return ${buildHoverScript(1)}`);
+
+  for (const [width, height] of [[0, 0], [0, 20], [20, 0]]) {
+    el.getBoundingClientRect = () => ({ x: 10, y: 20, width, height });
+    assert.deepEqual(runHover(doc, class MouseEvent {}, () => {}), { ok: false, reason: 'not_visible' });
+    assert.deepEqual(events, []);
+  }
+});
+
 test('hover in a hidden iframe with a collapsed axis dispatches finite client coordinates', () => {
   const events = [];
   const runHover = new Function('document', 'MouseEvent', 'setTimeout', `return ${buildHoverScript(1)}`);
