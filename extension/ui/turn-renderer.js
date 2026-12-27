@@ -988,23 +988,28 @@ export function createTurnRenderer({ state, dom, services, api }) {
           },
         });
       };
-      continueBtn.onclick = () => {
+      continueBtn.onclick = async () => {
         if (continueBtn.disabled) return;
         continueBtn.disabled = true;
-        api.handleUserSubmit(t('turn.continuePrompt'), {
-          resumeFrom: turn.resumeFrom,
-          mcp: options.mcp,
-          mcpGoal: options.mcpGoal,
-          allowedHosts: turn.resumeFrom.allowedHosts,
-          confirmedOrigins: turn.resumeFrom.permissionGeneration === state.readContinuationGeneration
-            ? turn.resumeFrom.confirmedOrigins : [],
-          resultSchema: turn.resumeFrom.resultSchema,
-          onResumeTabUnavailable: () => {
-            continueBtn.disabled = false;
-            showTarget(null);
-            reselectBtn.focus();
-          },
-        });
+        try {
+          const started = await api.handleUserSubmit(t('turn.continuePrompt'), {
+            resumeFrom: turn.resumeFrom,
+            mcp: options.mcp,
+            mcpGoal: options.mcpGoal,
+            allowedHosts: turn.resumeFrom.allowedHosts,
+            confirmedOrigins: turn.resumeFrom.permissionGeneration === state.readContinuationGeneration
+              ? turn.resumeFrom.confirmedOrigins : [],
+            resultSchema: turn.resumeFrom.resultSchema,
+            onResumeTabUnavailable: () => {
+              continueBtn.disabled = false;
+              showTarget(null);
+              reselectBtn.focus();
+            },
+          });
+          if (!started) continueBtn.disabled = false;
+        } catch {
+          continueBtn.disabled = false;
+        }
       };
     }
   }
