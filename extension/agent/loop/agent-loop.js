@@ -1759,9 +1759,11 @@ export class AgentLoop {
     const actionType = action?.action?.toLowerCase() || '';
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
-    const actionKey = LOCAL_ACTIONS.includes(actionType)
-      ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
-      : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
+    const actionKey = DESKTOP_ACTIONS.includes(actionType)
+      ? JSON.stringify([actionType, action.id, actionType === 'desktop_launch' ? action.text : undefined, String(reason || '').split('\n')[0]])
+      : LOCAL_ACTIONS.includes(actionType)
+        ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
+        : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
     if (this.consecutiveFailures?.key === actionKey) {
       this.consecutiveFailures.count += 1;
     } else {
@@ -1797,12 +1799,13 @@ export class AgentLoop {
     const shownStep = capFailureText(this.secretVault.redact(stepReason));
     const shownAbort = aborted ? capFailureText(this.secretVault.redact(abortReason)) : '';
 
+    const desktopAction = DESKTOP_ACTIONS.includes(actionType);
     this.recordHistory(snapshot, action, 'failed', shownHistory);
     this.onStepLog({
       step: this.currentStep,
-      url: snapshot?.url || '',
+      url: desktopAction ? '' : snapshot?.url || '',
       action: actionType,
-      reason: shownStep,
+      reason: desktopAction ? t(aborted ? 'step.status.aborted' : 'step.status.failed') : shownStep,
       ...(observationOnly ? { observationOnly } : {}),
       badge: 'blocked',
       status: t(aborted ? 'step.status.aborted' : 'step.retry'),

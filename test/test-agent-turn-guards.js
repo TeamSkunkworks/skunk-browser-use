@@ -874,3 +874,41 @@ test('Computer Use redacts desktop action reason in history for non-success stat
   );
   assert.doesNotMatch(JSON.stringify(loop.history), /Sensitive/);
 });
+
+test('Computer Use masks desktop action url and reason in step log on failure and abort', () => {
+  const stepLogs = [];
+  const loop = new AgentLoop({
+    cdpController: {},
+    maxConsecutiveFailures: 2,
+    onStepLog: (entry) => stepLogs.push(entry),
+  });
+  const snapshot = { url: 'https://example.test/private' };
+  loop.currentStep = 1;
+  assert.deepEqual(loop.reportFailure(snapshot, { action: 'desktop_click' }, 'Sensitive desktop error', 1), { aborted: false });
+  assert.equal(loop.reportFailure(snapshot, { action: 'desktop_focus', id: '42' }, 'Sensitive focus error', 2).aborted, true);
+  assert.equal(loop.reportFailure(snapshot, { action: 'click', ref: 1 }, 'Browser error', 1).aborted, false);
+  assert.deepEqual(
+    stepLogs.slice(0, 2).map(({ action, url, reason, status }) => ({ action, url, reason, status })),
+    [
+      { action: 'desktop_click', url: '', reason: t('step.status.failed'), status: t('step.retry') },
+      { action: 'desktop_focus', url: '', reason: t('step.status.aborted'), status: t('step.status.aborted') },
+    ],
+  );
+  assert.equal(stepLogs[2].url, 'https://example.test/private');
+  assert.match(stepLogs[2].reason, /Browser error/);
+  assert.doesNotMatch(JSON.stringify(stepLogs.slice(0, 2)), /Sensitive|example\.test/);
+});
+
+test('Computer Use groups repeated desktop input failures while separating focus ids and launch targets', () => {
+  const loop = new AgentLoop({ cdpController: {}, maxConsecutiveFailures: 3 });
+  const snapshot = { url: 'https://example.test/' };
+  loop.recordFailure(snapshot, { action: 'desktop_focus', id: '1' }, 'Window is no longer available.');
+  loop.recordFailure(snapshot, { action: 'desktop_focus', id: '2' }, 'Window is no longer available.');
+  assert.equal(loop.consecutiveFailures.count, 1);
+  loop.recordFailure(snapshot, { action: 'desktop_launch', text: 'C:\\a.exe' }, 'Application executable was not found.');
+  loop.recordFailure(snapshot, { action: 'desktop_launch', text: 'C:\\b.exe' }, 'Application executable was not found.');
+  assert.equal(loop.consecutiveFailures.count, 1);
+  loop.recordFailure(snapshot, { action: 'desktop_click', x: 10, y: 20 }, 'Capture a fresh desktop snapshot');
+  loop.recordFailure(snapshot, { action: 'desktop_click', x: 30, y: 40 }, 'Capture a fresh desktop snapshot');
+  assert.equal(loop.consecutiveFailures.count, 2);
+});

@@ -27,7 +27,7 @@ const LOCAL_ACTION_LINES = {
   desktop_click: '- desktop_click { x, y, button?, count? } clicks in the latest desktop screenshot. button defaults to left and may be left, right, or middle. count is 1 (default) or 2.',
   desktop_drag: '- desktop_drag { x, y, toX, toY } drags between two points in the latest desktop screenshot.',
   desktop_scroll: '- desktop_scroll { direction, amount } scrolls up, down, left, or right. amount is 1–20 wheel notches.',
-  desktop_type: '- desktop_type { text } types 1–4096 characters into the focused desktop control.',
+  desktop_type: '- desktop_type { text } types 1–4096 characters into the focused desktop control. Use desktop_key for control keys such as enter, tab, or backspace instead of \\n, \\r, or \\t.',
   desktop_key: '- desktop_key { key, modifiers? } presses a key in the focused desktop window. key must be a single ASCII letter or digit, F1–F24, or a named key (backspace, tab, enter, esc, space, home, end, pageup, pagedown, insert, delete, left, up, right, down, printscreen, pause, capslock, shift, ctrl, alt, meta). modifiers are ctrl, alt, shift, meta.',
 };
 

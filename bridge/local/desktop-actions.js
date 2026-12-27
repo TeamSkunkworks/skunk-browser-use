@@ -9,6 +9,7 @@ import { DESKTOP_ACTIONS } from '../../extension/shared/exec-scope.js';
 const INPUT_ACTIONS = new Set(['desktop_click', 'desktop_drag', 'desktop_scroll', 'desktop_type', 'desktop_key']);
 const APP_NAMES = new Set(['notepad', 'notepad.exe', 'explorer', 'explorer.exe', 'calc', 'calc.exe', 'mspaint', 'mspaint.exe']);
 const SNAPSHOT_MAX_AGE_MS = 5 * 60 * 1000;
+const CANCEL_KILL_GRACE_MS = 2000;
 const ABORT_MESSAGE = 'Operation aborted by user';
 let desktopBusy = false;
 let desktopRevision = 0;
@@ -82,6 +83,7 @@ function runNativeProcess(scriptFile, request, signal) {
     let stdout = '';
     let stderr = '';
     let failure;
+    let cancelTimer = null;
     const fail = (error) => {
       failure ??= error;
       child.kill();
@@ -91,7 +93,10 @@ function runNativeProcess(scriptFile, request, signal) {
       if (INPUT_ACTIONS.has(request.action) || request.action === 'desktop_focus' || request.action === 'desktop_launch') {
         try {
           writeFileSync(path.join(path.dirname(scriptFile), 'cancel'), '');
-        } catch {}
+          cancelTimer ??= setTimeout(() => child.kill(), CANCEL_KILL_GRACE_MS);
+        } catch {
+          child.kill();
+        }
       } else {
         child.kill();
       }
@@ -112,6 +117,7 @@ function runNativeProcess(scriptFile, request, signal) {
     child.on('error', (error) => { failure ??= error; });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(cancelTimer);
       signal?.removeEventListener('abort', cancel);
       if (failure) return reject(failure);
       if (code !== 0) return reject(new Error(stderr.trim() || 'Windows desktop action failed'));
