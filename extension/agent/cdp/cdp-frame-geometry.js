@@ -440,7 +440,7 @@ export async function inspectPoint(controller, tabId, { x, y }) {
                   if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
                   if (action) resolvedFormAction = action;
                   if (isSubmitControl(control) && !isAllowedNavigationTarget(formTargetOf(control, control.form))) opensNewTab = true;
-              }
+                }
               }
               const href = linkHref ?? '';
               const hasHref = linkHref != null;
