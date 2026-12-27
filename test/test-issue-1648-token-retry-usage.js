@@ -183,3 +183,26 @@ test('retry usage retains observed totals through the bridge and MCP without tru
     }
   }
 });
+
+test('a completed CLI request retains usage when aborted before its result is returned', async () => {
+  isolateTempDir();
+  const controller = new AbortController();
+  const session = new CliSession({ backend: 'codex', goal: 'Select the product' }, {
+    createTransport: () => ({
+      async request() {
+        controller.abort();
+        return { text: '{"action":"snapshot"}', usage: firstAttempt };
+      },
+      async close() {},
+    }),
+  }, {});
+  try {
+    await session.start();
+    await assert.rejects(session.sendTurn([{ text: 'test' }], controller.signal, undefined, {}, {}, {}), (err) => {
+      assert.deepEqual(err.usage, firstAttempt);
+      return true;
+    });
+  } finally {
+    await session.close();
+  }
+});
