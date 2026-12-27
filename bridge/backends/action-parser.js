@@ -63,7 +63,7 @@ function hoistArgsFields(action) {
   let moved = false;
   for (const key of HOISTABLE_ARG_FIELDS) {
     if (!Object.hasOwn(nested, key)) continue;
-    const present = action.action === 'press_key' && key === 'key'
+    const present = (action.action === 'press_key' || action.action === 'desktop_key') && key === 'key'
       ? hasKeyArg(action[key])
       : !actionFieldIsEmpty(action[key]);
     if (present || nested[key] == null) continue;
@@ -269,6 +269,7 @@ const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !=
 const isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
 const hasTarget = (action) => isPresent(action.ref) || (isPresent(action.x) && isPresent(action.y));
 const hasDestination = (action) => isPresent(action.toRef) || (isPresent(action.toX) && isPresent(action.toY));
+const hasDesktopPoint = (action) => isPresent(action.x) && isPresent(action.y);
 
 const REQUIRED_ARG_RULES = {
   click: { ok: hasTarget, need: 'a "ref" or both "x" and "y"' },
@@ -292,6 +293,13 @@ const REQUIRED_ARG_RULES = {
   dialog: { ok: (a) => typeof a.accept === 'boolean', need: 'a boolean "accept"' },
   get_read_result: { ok: (a) => typeof a.id === 'string' && a.id.trim() !== '', need: 'an "id" string' },
   save_download: { ok: (a) => isPresent(a.source) && isPresent(a.format), need: 'a "source" ("extract_table" or "read") and a "format" ("csv", "tsv", "json", or "md")' },
+  desktop_focus: { ok: (a) => typeof a.id === 'string' && /^[1-9][0-9]*$/.test(a.id), need: 'a window "id" string from desktop_list_windows' },
+  desktop_launch: { ok: (a) => isNonEmptyString(a.text), need: 'an application name or executable path in "text"' },
+  desktop_click: { ok: hasDesktopPoint, need: 'both "x" and "y"' },
+  desktop_drag: { ok: (a) => hasDesktopPoint(a) && isPresent(a.toX) && isPresent(a.toY), need: '"x", "y", "toX" and "toY"' },
+  desktop_scroll: { ok: (a) => isPresent(a.direction) && isPresent(a.amount), need: 'a "direction" and an "amount"' },
+  desktop_type: { ok: (a) => typeof a.text === 'string' && a.text.length > 0 && a.text.length <= 4096, need: 'a "text" string of 1–4096 characters' },
+  desktop_key: { ok: (a) => typeof a.key === 'string' && hasKeyArg(a.key), need: 'a "key" string' },
   done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
 };
 
@@ -307,6 +315,8 @@ const oneOfArg = (values) => ({
 });
 
 const stringArg = { ok: (value) => typeof value === 'string', need: 'a string' };
+const desktopCoordinateArg = { ok: isNonNegativeIntegerArg, normalize: Number, need: 'a non-negative integer' };
+const desktopPointArgs = { x: desktopCoordinateArg, y: desktopCoordinateArg };
 
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
@@ -334,6 +344,23 @@ const TYPED_ARG_RULES = {
     source: oneOfArg(['extract_table', 'read']),
     format: oneOfArg(['csv', 'tsv', 'json', 'md']),
     all: { ok: (value) => typeof value === 'boolean', need: 'a boolean' },
+  },
+  desktop_click: {
+    ...desktopPointArgs,
+    button: oneOfArg(['left', 'right', 'middle']),
+    count: { ok: (value) => isNonNegativeIntegerArg(value) && [1, 2].includes(Number(value)), normalize: Number, need: '1 or 2' },
+  },
+  desktop_drag: { ...desktopPointArgs, toX: desktopCoordinateArg, toY: desktopCoordinateArg },
+  desktop_scroll: {
+    direction: oneOfArg(['down', 'up', 'left', 'right']),
+    amount: { ok: (value) => isNonNegativeIntegerArg(value) && Number(value) >= 1 && Number(value) <= 20, normalize: Number, need: 'an integer from 1 to 20' },
+  },
+  desktop_key: {
+    modifiers: {
+      ok: (value) => isStringArray(value) && value.every((modifier) => ['ctrl', 'alt', 'shift', 'meta'].includes(modifier.toLowerCase())),
+      normalize: (value) => [...new Set(value.map((modifier) => modifier.toLowerCase()))],
+      need: 'a string array containing ctrl, alt, shift, or meta',
+    },
   },
 };
 

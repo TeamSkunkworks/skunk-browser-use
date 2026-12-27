@@ -39,6 +39,7 @@ const QUERY_ACTION_FIELDS = [
   'attachmentsExpected',
   'screenToModel',
   'screenshot',
+  'screenMeta',
   'mcp',
   'mcpGoal',
   'allowedHosts',

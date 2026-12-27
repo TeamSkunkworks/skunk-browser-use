@@ -5,11 +5,20 @@ import { MISSING_TAB, PAGE_UNREADABLE, RunTimeLimitError, pageControlFailureReas
 import { originKeyOf } from '../risky-actions.js';
 import { freezeSnapshotTree } from '../snapshot/dom-snapshot.js';
 import { riskyHostnameOf } from '../../settings/risky-host-rules.js';
+import { t } from '../../shared/i18n.js';
 
 const redactedSnapshotVaults = new WeakMap();
 
 export function isSnapshotRedactedBy(snapshot, secretVault) {
   return Boolean(snapshot && typeof snapshot === 'object' && secretVault && redactedSnapshotVaults.get(snapshot) === secretVault);
+}
+
+function reportPendingReobservation(state) {
+  if (!state.pendingReobservation) return;
+  const { report, code, batchIndex } = state.pendingReobservation;
+  report('reobserve', code, batchIndex);
+  state.recoveringActionFailure ||= code === 'action_failed';
+  state.pendingReobservation = undefined;
 }
 
 export async function observeTurn(loop, state, { abortController, discardObservation, checkReadContinuation, restoreReadContinuation }) {
@@ -19,6 +28,7 @@ export async function observeTurn(loop, state, { abortController, discardObserva
   }
   await loop.refreshSecretVault();
   if (loop.isStopped) return TURN_STOPPED;
+  if (loop.scope === 'computer' && loop.secretVault.entries.length) throw new Error(t('agent.computerSecretError'));
   loop.assertSafeResultSchema();
   if (loop.maxSteps && loop.currentStep - loop.stepOffset >= loop.maxSteps) {
     const reason = loop.isScheduled
@@ -59,6 +69,13 @@ export async function observeTurn(loop, state, { abortController, discardObserva
   loop.restoredStepMetric = null;
   loop.stepMetric = restoredStepMetric || createStepMetric(loop.currentStep);
   if (!loop.stepMetrics.includes(loop.stepMetric)) loop.stepMetrics.push(loop.stepMetric);
+  if (loop.desktopMode) {
+    reportPendingReobservation(state);
+    loop.observeFailureReason = '';
+    loop.observeFailures = { key: '', count: 0 };
+    const snapshot = { url: '', title: 'Desktop workspace', visibleText: '', interactiveElements: [] };
+    return { stepBackup, snapshot, document: null };
+  }
   loop.setPreQueryFailure('tab_lookup');
   if (typeof chrome === 'undefined' || !chrome.tabs) {
     throw new Error('chrome.tabs API not available');
@@ -114,12 +131,7 @@ export async function observeTurn(loop, state, { abortController, discardObserva
   loop.observeFailureReason = '';
   const snapshotStartedAt = Date.now();
   let snapshot;
-  if (state.pendingReobservation) {
-    const { report, code, batchIndex } = state.pendingReobservation;
-    report('reobserve', code, batchIndex);
-    state.recoveringActionFailure ||= code === 'action_failed';
-    state.pendingReobservation = undefined;
-  }
+  reportPendingReobservation(state);
   try {
     try {
       snapshot = await loop.observePage();

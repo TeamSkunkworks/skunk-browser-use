@@ -13,7 +13,6 @@ const SUPPORTED_VERSIONS = [
   'grok 1.0.104 (c886b8920efa)',
   'grok 1.0.118 (679acdc20aa7)',
 ];
-const SUPPORTED_VERSION_SET = new Set(SUPPORTED_VERSIONS);
 const SUPPORTED_VERSION = SUPPORTED_VERSIONS.join(', ');
 const UNSUPPORTED_FLAG_PATTERN = /unexpected argument|unknown (?:option|flag)|unrecognized (?:option|flag)/i;
 const VERSION_CACHE_LIMIT = 8;

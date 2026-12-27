@@ -183,7 +183,7 @@ export function createSettingsController({ state, dom, services, api }) {
       const key = !scopeAllows ? 'settings.modelScreenHintDisabled'
         : !state.agentState.backend ? 'settings.checking'
         : !backendAllows ? 'settings.modelScreenHintBackend'
-        : 'settings.modelScreenHint';
+        : state.execScope === 'computer' ? 'settings.modelScreenHintComputer' : 'settings.modelScreenHint';
       dom.drawerModelScreenHint.textContent = t(key, { cli: agentCliName(effectiveAgentBackend()) });
     }
   }

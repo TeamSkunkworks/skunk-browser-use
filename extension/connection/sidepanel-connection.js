@@ -47,7 +47,7 @@ export function createConnectionController({
       conversationId: state.conversationId,
       url: state.secretVault.redact(rawUrl),
       screenToModel: supportsImages && !hasSecrets && modelScreenAllowed({
-        enabled: dom.drawerModelScreenToggle?.checked === true,
+        enabled: state.execScope === 'computer' || dom.drawerModelScreenToggle?.checked === true,
         scope: state.execScope,
         isScheduled: false,
       }),

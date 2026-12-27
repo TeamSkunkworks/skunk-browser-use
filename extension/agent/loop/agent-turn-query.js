@@ -8,6 +8,7 @@ import { t } from '../../shared/i18n.js';
 import { agentCliName } from '../../shared/agent-backend.js';
 import { normalizeUserNote } from '../../settings/user-instructions.js';
 import { accumulateBridgeMetrics } from '../run-metrics.js';
+import { DESKTOP_ACTIONS } from '../../shared/exec-scope.js';
 
 function pageLogs(snapshot) {
   const consoleText = Array.isArray(snapshot?.consoleLogs)
@@ -27,7 +28,7 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
   const lastActionYielded = Boolean(loop.repeatState?.lastActionYielded);
   const actionKey = `${lastActionType} ${lastActionRef}`;
   const exactChanged = Boolean(loop.lastExactSignature && exactSignature !== loop.lastExactSignature);
-  if (!loop.lastSignature || signature !== loop.lastSignature) {
+  if (loop.desktopMode || !loop.lastSignature || signature !== loop.lastSignature) {
     loop.consecutiveUnchangedSignatures = 0;
     loop.consecutiveReadChunks = 0;
     loop.lastSignature = signature;
@@ -65,7 +66,7 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
   }
 
   loop.lastElements = snapshot.interactiveElements || [];
-  const repeat = nextRepeatState(loop.repeatState, signature, exactSignature);
+  const repeat = nextRepeatState(loop.desktopMode ? null : loop.repeatState, signature, exactSignature);
   loop.repeatState = {
     previousSignature: repeat.previousSignature,
     previousExactSignature: repeat.previousExactSignature,
@@ -115,9 +116,17 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
     }
   }
   const needsPlanApproval = loop.needsPlanApproval;
-  const modelFrame = replayAction || needsPlanApproval || loop.isStopped || loop.pauseRequested ? undefined : await loop.captureModelFrame({
-    skipCapture: Boolean(loop.observeFailureReason),
-  });
+  let modelFrame;
+  let screenMeta;
+  if (!replayAction && !needsPlanApproval && !loop.isStopped && !loop.pauseRequested) {
+    if (loop.desktopMode) {
+      const frame = loop.takeDesktopFrame();
+      modelFrame = frame?.screenshot;
+      screenMeta = frame?.screenMeta;
+    } else {
+      modelFrame = await loop.captureModelFrame({ skipCapture: Boolean(loop.observeFailureReason) });
+    }
+  }
   if (document && (!needsPlanApproval || stepBackup.activeReplay) && !(await loop.observationDocumentMatches(document))) {
     if (await discardObservation()) throw new Error(DOCUMENT_CHANGE_LIMIT_REASON);
     if (loop.isStopped) return TURN_STOPPED;
@@ -157,10 +166,10 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
   }
   loop.assertRunTimeRemaining();
 
-  return { logs, repeat, guard, replayAction, modelFrame };
+  return { logs, repeat, guard, replayAction, modelFrame, screenMeta };
 }
 
-export async function queryTurnAction(loop, state, { snapshot, document, stepBackup }, { logs, repeat, replayAction, modelFrame }, discardObservation) {
+export async function queryTurnAction(loop, state, { snapshot, document, stepBackup }, { logs, repeat, replayAction, modelFrame, screenMeta }, discardObservation) {
   const spentBudgetReason = loop.tokenBudgetReason();
   if (spentBudgetReason) return { result: loop.stopForTokenBudget(snapshot, spentBudgetReason) };
 
@@ -175,12 +184,14 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
     attachments: stepAttachments,
     lastResults: currentLastResults,
     screenshot: modelFrame,
+    screenMeta,
     userNote: currentUserNote,
   };
   const queryAbortController = new AbortController();
   loop.turnAbortController = queryAbortController;
 
   const queryStartedAt = Date.now();
+  if (loop.desktopMode) loop.markDesktopFrameSent(screenMeta?.source === 'desktop' && modelFrame);
   const query = loop.trackQueryAbort(queryAbortController.signal, modelFrame ? () => { loop.modelFrames += 1; } : undefined);
   const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : loop.queryBridgeAction(
     loop.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
@@ -273,7 +284,8 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
     if (unmeteredResult !== undefined) return unmeteredResult;
   }
 
-  const staleQuery = await discardStaleDocument(loop, document, snapshot, {
+  const desktopAction = DESKTOP_ACTIONS.includes(rawBridgeResponse.action?.action?.toLowerCase());
+  const staleQuery = await discardStaleDocument(loop, desktopAction ? null : document, snapshot, {
     skip, discardObservation, stepBackup, restoreOptions,
     beforeDiscard: unavailable && rawBridgeResponse.action?.action?.toLowerCase() === 'done'
       ? async () => {
