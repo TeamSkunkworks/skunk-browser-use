@@ -438,6 +438,7 @@ namespace AgyDesktop {
         finally { if (attached) AttachThreadInput(currentThread, foregroundThread, false); }
       }
       Thread.Sleep(100);
+      CheckCancel(cancelPath);
       if (GetForegroundWindow() != hwnd) throw new InvalidOperationException("Windows refused to focus the requested window.");
       return new { detail="Focused window " + id + ": " + TextLine(Title(hwnd), 256) + ". Capture a desktop snapshot before input." };
     }

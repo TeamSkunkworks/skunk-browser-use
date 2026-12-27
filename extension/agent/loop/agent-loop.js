@@ -1760,7 +1760,7 @@ export class AgentLoop {
     this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = DESKTOP_ACTIONS.includes(actionType)
-      ? JSON.stringify([actionType, action.id, actionType === 'desktop_launch' ? action.text : undefined, String(reason || '').split('\n')[0]])
+      ? JSON.stringify([actionType, action.id, actionType === 'desktop_launch' ? action.text?.trim() : undefined, String(reason || '').split('\n')[0]])
       : LOCAL_ACTIONS.includes(actionType)
         ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
         : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;

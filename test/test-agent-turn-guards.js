@@ -906,6 +906,8 @@ test('Computer Use groups repeated desktop input failures while separating focus
   loop.recordFailure(snapshot, { action: 'desktop_focus', id: '2' }, 'Window is no longer available.');
   assert.equal(loop.consecutiveFailures.count, 1);
   loop.recordFailure(snapshot, { action: 'desktop_launch', text: 'C:\\a.exe' }, 'Application executable was not found.');
+  loop.recordFailure(snapshot, { action: 'desktop_launch', text: '  C:\\a.exe  ' }, 'Application executable was not found.');
+  assert.equal(loop.consecutiveFailures.count, 2);
   loop.recordFailure(snapshot, { action: 'desktop_launch', text: 'C:\\b.exe' }, 'Application executable was not found.');
   assert.equal(loop.consecutiveFailures.count, 1);
   loop.recordFailure(snapshot, { action: 'desktop_click', x: 10, y: 20 }, 'Capture a fresh desktop snapshot');
