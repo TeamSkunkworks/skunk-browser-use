@@ -206,7 +206,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
 
   function wireTurnControls(turn) {
     const copyBtn = turn.tools.querySelector('.tool-copy');
-    copyBtn.onclick = () => copyWithFeedback(copyBtn, turn.answerText || '', 16);
+    copyBtn.onclick = () => copyWithFeedback(copyBtn, turn.answerText || turn.errorText || '', 16);
     const copyTableBtn = turn.tools.querySelector('.tool-copy-table');
     copyTableBtn.onclick = () => {
       if (turn.doneCard?.querySelector('table')) {
@@ -429,7 +429,8 @@ export function createTurnRenderer({ state, dom, services, api }) {
     }
 
     const done = outcome === 'done';
-    turn.tools.querySelector('.tool-copy').classList.toggle('hidden', !done);
+    const canCopy = done || (outcome === 'incomplete' && Boolean(turn.errorText));
+    turn.tools.querySelector('.tool-copy').classList.toggle('hidden', !canCopy);
     turn.tools.querySelector('.tool-save').classList.toggle('hidden', !done);
     const downloadScript = done && turn.replayPath && !turn.tools.querySelector('.tool-save-script')
       ? replayDownloadAction(turn.replayPath, { downloadBlob, stoppedMessageKey: 'turn.saveScriptStopped' })
@@ -443,7 +444,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
       scriptBtn.onclick = downloadScript;
       turn.tools.querySelector('.tool-save').after(scriptBtn);
     }
-    if (done || steps > 0) turn.tools.classList.remove('hidden');
+    if (canCopy || steps > 0) turn.tools.classList.remove('hidden');
   }
 
   function updateRunView(view, turn) {
@@ -561,7 +562,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
     const entry = redactStepEntry(rawEntry);
     attachStepShot(turn, entry);
 
-    const thoughtText = entry.thought || (entry.badge !== 'done' ? entry.reason : '');
+    const thoughtText = entry.thought || (entry.badge !== 'done' && entry.action !== 'done' ? entry.reason : '');
     if (thoughtText && entry.action !== 'user_note') {
       appendThought(turn, `Step ${entry.step} · ${thoughtText}`);
     }
@@ -570,6 +571,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
       renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups, entry.structured, entry.notice);
       return;
     }
+    if (entry.action === 'done') return;
 
     if (!entry.observationOnly && !TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
       turn.historySteps.push({
@@ -929,6 +931,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
     const title = options.title || t(`outcome.${limitReached && !promptContinue ? 'error' : outcome}`);
     turn.failureLabel = options.badge || t(`outcome.${turn.outcome}`);
     const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || turn.outcome === 'needs_confirm' || options.tone === 'neutral';
+    const markdown = turn.outcome === 'incomplete';
 
     const row = document.createElement('div');
     row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
@@ -937,7 +940,7 @@ export function createTurnRenderer({ state, dom, services, api }) {
       <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : neutral ? 'info' : 'alert', 15)}</span>
       <div class="turn-error-body">
         <span class="turn-error-title">${escapeHtml(title)}</span>
-        <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
+        <div class="turn-error-text${markdown ? ' is-markdown' : ''}">${markdown ? '' : escapeHtml(errorMessage)}</div>
         ${promptContinue ? `<span class="continue-target" aria-live="polite"></span>
           <div class="turn-error-actions" style="margin-top: 8px;">
             <button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button>
@@ -945,6 +948,10 @@ export function createTurnRenderer({ state, dom, services, api }) {
           </div>` : ''}
       </div>
     `;
+    if (markdown) {
+      const textEl = row.querySelector('.turn-error-text');
+      if (textEl) renderAnswer(textEl, errorMessage);
+    }
 
     turn.cardsContainer.appendChild(row);
     scrollChatToBottom();

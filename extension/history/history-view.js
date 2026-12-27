@@ -396,6 +396,14 @@ export function createHistoryView({
           control.dataset.focusKey = `${key}:answer:${index}`;
         });
         section.appendChild(answer);
+      } else if (turn.outcome === 'incomplete') {
+        const error = element(doc, 'div', 'history-turn-error is-markdown');
+        error.replaceChildren(renderMarkdown(turn.result, doc));
+        bindCodeCopyButtons(error);
+        error.querySelectorAll('a[href], button').forEach((control, index) => {
+          control.dataset.focusKey = `${key}:answer:${index}`;
+        });
+        section.appendChild(error);
       } else {
         section.appendChild(element(doc, 'p', 'history-turn-error', turn.result));
       }

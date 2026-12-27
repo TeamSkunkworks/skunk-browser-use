@@ -3164,6 +3164,74 @@ run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알�
   }),
 );
 
+run('chrome:// 설정 페이지를 직접 열고 완료하면 성공으로 렌더링한다', () => {
+  const answer = '새 탭으로 `chrome://settings/languages` 페이지를 열었습니다. **언어 추가**를 눌러 변경하세요.';
+  const queries = [];
+  let step = 0;
+  return openSidepanel({
+    storage: { confirmRiskyActions: false },
+    bridge: bridgeHandler((ws, msg) => {
+      queries.push(msg);
+      step += 1;
+      if (step === 1) {
+        ws.send(JSON.stringify({
+          type: 'action_result', id: msg.id, success: true,
+          action: { action: 'new_tab', url: 'chrome://settings/languages', reason: 'Open Chrome language settings' },
+        }));
+        return;
+      }
+      ws.send(JSON.stringify({
+        type: 'action_result', id: msg.id, success: true,
+        action: { action: 'done', goalAchieved: true, message: answer },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const origCreate = chrome.tabs.create;
+      chrome.tabs.create = async (props) => {
+        const created = await origCreate(props);
+        if (String(props?.url || '').startsWith('chrome://')) {
+          const origAttach = chrome.debugger.attach;
+          chrome.debugger.attach = async (target, version) => {
+            if (target?.tabId === created.id) throw new Error('Cannot access a chrome:// URL');
+            return origAttach(target, version);
+          };
+        }
+        return created;
+      };
+    });
+    await submitGoal(page, '크롬 언어 설정 창 열어줘');
+    await waitForText(page, '.turn-answer', 'chrome://settings/languages');
+    assert.strictEqual(await page.locator('.turn-error').count(), 0);
+    assert.strictEqual(await page.locator('.turn-answer code').textContent(), 'chrome://settings/languages');
+    assert.strictEqual(await page.locator('.turn-answer strong').textContent(), '언어 추가');
+    assert.match(queries[1].controlNote, /goalAchieved: true/);
+  });
+});
+
+run('미완료 응답은 타임라인에 done을 중복 표시하지 않고 마크다운을 렌더링하며 복사 버튼을 보여 준다', () => {
+  const reason = '설정은 **직접 변경**해야 합니다. `chrome://settings/languages`를 참고하세요.';
+  return openSidepanel({
+    storage: { confirmRiskyActions: false },
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result', id: msg.id, success: true,
+        action: { action: 'done', goalAchieved: false, message: reason },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, '크롬 언어 설정 변경해줘');
+    await waitForText(page, '.turn-error-title', '미완료');
+    assert.strictEqual(await page.locator('.turn-answer').count(), 0);
+    assert.strictEqual(await page.locator('.step-list > li').count(), 0);
+    assert.strictEqual(await page.locator('.turn-error-text strong').textContent(), '직접 변경');
+    assert.strictEqual(await page.locator('.turn-error-text code').textContent(), 'chrome://settings/languages');
+    assert.strictEqual(await page.locator('.tool-copy').isVisible(), true);
+  });
+});
+
 run('페이지를 관찰하지 못한 예약 실행은 패널과 기록에 미완료 사유를 남기고 탭을 유지한다', () => {
   const reason = '페이지를 읽지 못해 가격을 확인하지 못했습니다.';
   const queries = [];

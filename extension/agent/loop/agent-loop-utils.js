@@ -16,10 +16,14 @@ const UNCONTROLLABLE_URL = /^(?:chrome(?:-untrusted|-extension|-error)?|edge|dev
 const DEBUGGER_DENIED = /cannot access (?:a |an )?[\w-]+:\/\/|cannot attach to this target|cannot access contents of (?:the )?(?:url|page)|extensions gallery cannot be scripted/i;
 export const MISSING_TAB = /찾을 수 없습니다|Tab not found|No tab/i;
 
+export function isUncontrollableUrl(url) {
+  return UNCONTROLLABLE_URL.test(String(url || '').trim());
+}
+
 export function pageControlFailureReason(url, error) {
   const message = String(error?.message || error || '');
   if (MISSING_TAB.test(message)) return message;
-  if (UNCONTROLLABLE_URL.test(String(url || '').trim()) || DEBUGGER_DENIED.test(message)) {
+  if (isUncontrollableUrl(url) || DEBUGGER_DENIED.test(message)) {
     return PAGE_UNCONTROLLABLE;
   }
   return PAGE_UNREADABLE;
