@@ -200,26 +200,26 @@ async function testBackgroundServiceWorker() {
   };
   await click(203);
   assert.deepStrictEqual(lastOptions(), { tabId: 203, enabled: false }, '워커 재시작 후에도 이미 열린 패널은 닫힘');
-  assert.strictEqual(sidePanel.opens.length, 1);
+  assert.strictEqual(sidePanel.opens.length, 2);
   chromeMock.runtime.getContexts = async () => [];
 
   await click(202);
-  assert.strictEqual(sidePanel.opens.length, 2);
+  assert.strictEqual(sidePanel.opens.length, 3);
   await chromeMock.tabs.onRemoved.dispatch(202);
   await click(202);
-  assert.strictEqual(sidePanel.opens.length, 3, '탭이 제거되면 추적이 끊겨 다시 열림');
+  assert.strictEqual(sidePanel.opens.length, 4, '탭이 제거되면 추적이 끊겨 다시 열림');
   assert.deepStrictEqual(lastOptions(), { tabId: 202, path: 'sidepanel.html?tabId=202', enabled: true });
 
   await click(undefined);
   await click(null);
-  assert.strictEqual(sidePanel.opens.length, 3, '탭 id가 없으면 아무 동작도 하지 않음');
+  assert.strictEqual(sidePanel.opens.length, 4, '탭 id가 없으면 아무 동작도 하지 않음');
 
   sidePanel.rejectOpens = 1;
   await click(1201);
-  assert.strictEqual(sidePanel.opens.length, 3, '열기에 실패한 탭은 열린 것으로 추적하지 않음');
+  assert.strictEqual(sidePanel.opens.length, 4, '열기에 실패한 탭은 열린 것으로 추적하지 않음');
   await click(1201);
   assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 1201 }, '실패한 뒤 다음 클릭은 패널을 다시 엶');
-  assert.strictEqual(sidePanel.opens.length, 4);
+  assert.strictEqual(sidePanel.opens.length, 5);
 
   const panel = createPort('agy-sidepanel-303');
   await chromeMock.runtime.onConnect.dispatch(panel);
@@ -1025,4 +1025,52 @@ test('context menu registration logs warning on removeAll rejection and recovers
 
   assert.strictEqual(createCalls, 2);
   assert.deepStrictEqual([...chromeMock.contextMenus.items.keys()], [SELECTION_MENU_ID, SUMMARY_MENU_ID]);
+});
+
+test('toggleSidePanel calls sidePanel.open synchronously before getContexts resolves', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+
+  let tracking = false;
+  const calls = [];
+  const pendingContexts = [];
+  chromeMock.runtime.getContexts = async () => {
+    if (!tracking) return [];
+    calls.push('getContexts:start');
+    const deferred = Promise.withResolvers();
+    pendingContexts.push(deferred);
+    return deferred.promise;
+  };
+  const originalOpen = chromeMock.sidePanel.open;
+  chromeMock.sidePanel.open = (opts) => {
+    calls.push(`open:${opts.tabId}`);
+    return originalOpen(opts);
+  };
+
+  await import(`${BACKGROUND_URL}?toggle-gesture-sync`);
+  tracking = true;
+
+  const clickPromise = chromeMock.action.onClicked.dispatch({ id: 3001 });
+  assert.deepStrictEqual(calls, ['getContexts:start', 'open:3001']);
+  pendingContexts.shift().resolve([]);
+  await clickPromise;
+  assert.deepStrictEqual(chromeMock.sidePanel.options.at(-1), {
+    tabId: 3001,
+    path: 'sidepanel.html?tabId=3001',
+    enabled: true,
+  });
+
+  calls.length = 0;
+  const commandPromise = chromeMock.commands.onCommand.dispatch('toggle-side-panel', { id: 3002 });
+  assert.deepStrictEqual(calls, ['getContexts:start', 'open:3002']);
+  pendingContexts.shift().resolve([
+    { tabId: -1, documentUrl: 'chrome-extension://agy-test-extension/sidepanel.html?tabId=3002' },
+  ]);
+  await commandPromise;
+  assert.deepStrictEqual(chromeMock.sidePanel.options.at(-1), { tabId: 3002, enabled: false });
+
+  const laterPanel = createPort('agy-sidepanel-3002');
+  await chromeMock.runtime.onConnect.dispatch(laterPanel);
+  assert.deepStrictEqual(laterPanel.posted, []);
 });
