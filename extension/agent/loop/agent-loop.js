@@ -1667,7 +1667,9 @@ export class AgentLoop {
       ref: action?.ref,
       text: desktopAction ? undefined : redactUrlsInText(this.secretVault.redact(action?.text)),
       url: desktopAction ? '' : publicPageUrl(snapshot?.url),
-      reason: desktopAction && status === 'success' ? t('history.markdown.stepAutoSucceeded') : redactUrlsInText(this.secretVault.redact(reason)),
+      reason: desktopAction
+        ? t(status === 'success' ? 'history.markdown.stepAutoSucceeded' : status === 'skipped' ? 'history.markdown.stepBlocked' : 'step.status.failed')
+        : redactUrlsInText(this.secretVault.redact(reason)),
       status,
       result: result && !desktopAction ? clipSnippet(redactUrlsInText(this.secretVault.redact(String(result))), 200) : undefined,
     }));

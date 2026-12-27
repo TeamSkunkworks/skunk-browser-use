@@ -856,3 +856,21 @@ test('Computer Use denies desktop actions in other scopes and manual scope witho
   loop.mcpGoal = true;
   assert.equal(loop.actionScopeError({ action: 'desktop_snapshot' }), t('agent.computerScopeError'));
 });
+
+test('Computer Use redacts desktop action reason in history for non-success statuses', () => {
+  const loop = new AgentLoop({ cdpController: {} });
+  const snapshot = { url: 'https://example.test/' };
+  loop.currentStep = 1;
+  loop.recordHistory(snapshot, { action: 'desktop_click', reason: 'Sensitive window title' }, 'failed', 'Sensitive window title');
+  loop.recordHistory(snapshot, { action: 'desktop_focus', id: '42', reason: 'Sensitive focus title' }, 'skipped', 'Sensitive focus title');
+  loop.recordHistory(snapshot, { action: 'desktop_snapshot', reason: 'Sensitive snapshot title' }, 'success', 'Sensitive snapshot title');
+  assert.deepEqual(
+    loop.history.map(({ action, status, reason }) => ({ action, status, reason })),
+    [
+      { action: 'desktop_click', status: 'failed', reason: t('step.status.failed') },
+      { action: 'desktop_focus', status: 'skipped', reason: t('history.markdown.stepBlocked') },
+      { action: 'desktop_snapshot', status: 'success', reason: t('history.markdown.stepAutoSucceeded') },
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(loop.history), /Sensitive/);
+});
