@@ -770,3 +770,19 @@ test('markShortcutExecutedForTest rejects unknown shortcut IDs and shortcuts wit
     { message: 'Scheduled shortcut not found: plain' },
   );
 }));
+
+for (const staleTimestamp of [at(9, 9).getTime(), 'invalid']) {
+  test(`saving a stale schedule edit preserves the latest execution (${staleTimestamp})`, () => withScheduler(async (s) => {
+    await s.saveShortcut(shortcutFor('daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));
+    const [stale] = await s.getShortcuts(at(10, 8));
+    await markShortcutExecutedForTest(s, stale.id, at(10, 9));
+    await s.saveShortcut({ ...stale, schedule: { ...stale.schedule, enabled: false, lastRunTimestamp: staleTimestamp } }, at(10, 9, 1));
+    const [disabled] = await s.getShortcuts(at(10, 9, 1));
+    assert.equal(disabled.schedule.lastRunTimestamp, at(10, 9).getTime());
+    await s.saveShortcut({ ...disabled, schedule: { ...disabled.schedule, enabled: true } }, at(11, 10));
+    const [enabled] = await s.getShortcuts(at(11, 10));
+    assert.equal(enabled.schedule.lastRunTimestamp, at(11, 9).getTime());
+    assert.deepEqual(await dueIds(s, at(11, 10)), []);
+    assert.deepEqual(await dueIds(s, at(12, 9)), ['daily']);
+  }));
+}
