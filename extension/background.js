@@ -456,17 +456,17 @@ function registerContextMenus() {
 if (chrome.contextMenus?.onClicked) {
   chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (!Number.isInteger(tab?.id) || tab.id <= 0) return;
-    await localeReady;
-    const goal = buildContextMenuGoal(info);
-    if (!goal) return;
-    const draft = { goal, opened: false };
+    if (!buildContextMenuGoal(info)) return;
+    const draft = { goal: null, opened: false };
     pendingContextGoals.set(tab.id, draft);
-    return openSidePanel(tab.id, { focusPrompt: false }).then((opened) => {
+    const opening = openSidePanel(tab.id, { focusPrompt: false });
+    return Promise.all([opening, localeReady]).then(([opened]) => {
       if (pendingContextGoals.get(tab.id) !== draft) return;
       if (!opened) {
         pendingContextGoals.delete(tab.id);
         return;
       }
+      draft.goal = buildContextMenuGoal(info);
       draft.opened = true;
       deliverContextGoal(tab.id);
     });

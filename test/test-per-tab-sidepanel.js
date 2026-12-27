@@ -384,6 +384,31 @@ async function testBackgroundServiceWorker() {
 test('background service worker per-tab sidepanel', async () => {
   await testBackgroundServiceWorker();
 });
+
+test('context menu opens synchronously while locale is loading', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const locale = Promise.withResolvers();
+  const get = chromeMock.storage.local.get.bind(chromeMock.storage.local);
+  chromeMock.storage.local.get = (key) => key === 'uiLocale' ? locale.promise : get(key);
+  await import(`${BACKGROUND_URL}?context-locale-pending`);
+
+  const info = { menuItemId: SUMMARY_MENU_ID };
+  const clicking = chromeMock.contextMenus.onClicked.dispatch(info, { id: 2201 });
+  assert.deepEqual(chromeMock.sidePanel.opens, [{ tabId: 2201 }]);
+  const panel = createPort('agy-sidepanel-2201');
+  await chromeMock.runtime.onConnect.dispatch(panel);
+  await panel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepEqual(panel.posted, []);
+  locale.resolve({ uiLocale: 'en' });
+  await clicking;
+  assert.deepEqual(panel.posted, [{
+    type: 'FILL_CONTEXT_GOAL',
+    tabId: 2201,
+    goal: 'Read the current page and summarize the key points in English.',
+  }]);
+});
 test('notify-only page watches check without a panel and never start a goal', async (t) => {
   const previous = globalThis.chrome;
   const chromeMock = installChromeMock();
