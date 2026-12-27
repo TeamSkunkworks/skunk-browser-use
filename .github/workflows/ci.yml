@@ -98,7 +98,7 @@ jobs:
 
       - name: Scan dependencies with OSV-Scanner
         id: osv-scanner
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
@@ -106,7 +106,7 @@ jobs:
             ./
 
       - name: Verify security scans
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         run: |
           if [ "${{ steps.trufflehog.outcome }}" != "success" ] || [ "${{ steps.osv-scanner.outcome }}" != "success" ]; then
             echo "Security scan failed (trufflehog=${{ steps.trufflehog.outcome }}, osv-scanner=${{ steps.osv-scanner.outcome }})" >&2
@@ -229,7 +229,7 @@ jobs:
 
       - name: Run Chromium integration tests
         id: chromium-tests
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         env:
           CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
@@ -238,7 +238,7 @@ jobs:
           npm run test:chromium 2>&1 | tee "${{ runner.temp }}/test-logs/chromium-tests.log"
 
       - name: Verify test suites
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         run: |
           if [ "${{ steps.unit-tests.outcome }}" != "success" ] || [ "${{ steps.chromium-tests.outcome }}" != "success" ]; then
             echo "Test suite failed (unit=${{ steps.unit-tests.outcome }}, chromium=${{ steps.chromium-tests.outcome }})" >&2
@@ -374,7 +374,7 @@ jobs:
 
       - name: Run Chromium integration tests
         id: chromium-tests
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         env:
           CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
@@ -384,7 +384,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Verify test suites
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         run: |
           if ('${{ steps.unit-tests.outcome }}' -ne 'success' -or '${{ steps.chromium-tests.outcome }}' -ne 'success') {
             Write-Error "Test suite failed (unit=${{ steps.unit-tests.outcome }}, chromium=${{ steps.chromium-tests.outcome }})"

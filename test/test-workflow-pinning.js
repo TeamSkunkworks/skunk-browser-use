@@ -89,3 +89,48 @@ test('remote download guard reports curl and PowerShell downloaders', () => {
   ].map((text, index) => ({ location: `sample.yml:${index + 1}`, text }));
   assert.equal(findRemoteDownloads(lines).length, 3);
 });
+
+function getStepCondition(content, jobName, stepName) {
+  const lines = content.split(/\r?\n/);
+  let inJob = false;
+  let inStep = false;
+  for (const line of lines) {
+    if (/^  [a-z0-9-]+:\s*$/.test(line)) {
+      if (inJob) break;
+      inJob = line.trim() === `${jobName}:`;
+      inStep = false;
+      continue;
+    }
+    if (!inJob) continue;
+    const stepMatch = line.match(/^      - name:\s*(.+?)\s*$/);
+    if (stepMatch) {
+      if (inStep) break;
+      inStep = stepMatch[1] === stepName;
+      continue;
+    }
+    if (inStep) {
+      const ifMatch = line.match(/^        if:\s*(.+?)\s*$/);
+      if (ifMatch) return ifMatch[1];
+    }
+  }
+  return null;
+}
+
+test('CI follow-up steps in security, test, and test-windows use success() instead of !cancelled()', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'ci.yml'), 'utf8');
+  const expectedSteps = [
+    ['security', 'Scan dependencies with OSV-Scanner'],
+    ['security', 'Verify security scans'],
+    ['test', 'Run Chromium integration tests'],
+    ['test', 'Verify test suites'],
+    ['test-windows', 'Run Chromium integration tests'],
+    ['test-windows', 'Verify test suites'],
+  ];
+  for (const [jobName, stepName] of expectedSteps) {
+    assert.equal(
+      getStepCondition(content, jobName, stepName),
+      '${{ success() }}',
+      `${jobName} -> ${stepName} must use \${{ success() }}`,
+    );
+  }
+});
