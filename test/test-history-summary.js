@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { summarizeHistoryPeriod } from '../extension/history/history-summary.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 
 const now = Date.UTC(2026, 10, 6, 12);
 const day = 86400000;
@@ -72,4 +73,20 @@ test('needs_confirm turns are counted under needs_confirm rather than paused or 
   const [all, interactive] = summarizeHistoryPeriod(entries, 1, now);
   assert.deepEqual(all.outcomes, { done: 0, incomplete: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 1 });
   assert.deepEqual(interactive.outcomes, { done: 0, incomplete: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 1 });
+});
+
+test('paused_* limit outcomes are counted under paused while unknown outcomes fall back to error', () => {
+  const limitOutcomes = Object.values(LIMIT_OUTCOME);
+  const entries = [
+    ...limitOutcomes.map((outcome, index) => entry(index * 0.1, outcome, null, index % 2 === 1)),
+    entry(1, 'unexpected_outcome', null, false),
+  ];
+  const [all, interactive, scheduled] = summarizeHistoryPeriod(entries, 7, now);
+  assert.equal(all.count, limitOutcomes.length + 1);
+  assert.equal(all.outcomes.paused, limitOutcomes.length);
+  assert.equal(all.outcomes.error, 1);
+  assert.equal(interactive.outcomes.paused, Math.ceil(limitOutcomes.length / 2));
+  assert.equal(interactive.outcomes.error, 1);
+  assert.equal(scheduled.outcomes.paused, Math.floor(limitOutcomes.length / 2));
+  assert.equal(scheduled.outcomes.error, 0);
 });
