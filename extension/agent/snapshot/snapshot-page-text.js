@@ -1,5 +1,5 @@
 import { capTextWithin, snapCut } from '../page-tools.js';
-import { ariaModalNode, deepElementFromPoint, domRoots, hasAriaModal, inertNode, nativeModalNode } from './dom-traversal.js';
+import { ariaModalNode, deepElementFromPoint, domMethod, domRoots, hasAriaModal, inertNode, nativeModalNode } from './dom-traversal.js';
 import { childNodesOf, closedDetailsSummary, hasInheritedSensitiveAncestor, hiddenStyle, insideClosedDetails, isActionControl, isEditableElement, isSensitiveValueControl, maskSensitivePlainText, parentNodeOf, redactSensitiveBodyText, skippedTag, visibleChildNodesOf } from './snapshot-masking.js';
 
 export function zeroAreaClip(style) {
@@ -187,7 +187,7 @@ function activeModalsIn(doc, styleOf = styleFor(doc), roots = null) {
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 
-const modalOnlyHelpers = [ariaModalNode, deepElementFromPoint, domRoots, hasAriaModal, inertNode, nativeModalNode, styleFor, insideNode, renderedNode, hiddenTextStyle, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+const modalOnlyHelpers = [ariaModalNode, deepElementFromPoint, domMethod, domRoots, hasAriaModal, inertNode, nativeModalNode, styleFor, insideNode, renderedNode, hiddenTextStyle, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
 const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, closedDetailsSummary, insideClosedDetails, ...modalOnlyHelpers];
 
 export function pageModalHelpersSource({ includeTraversalHelpers = true } = {}) {

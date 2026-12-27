@@ -1,5 +1,5 @@
 import { pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
-import { hasAriaModal, nativeModalNode, openDialogNode } from '../snapshot/dom-traversal.js';
+import { domMethod, hasAriaModal, nativeModalNode, openDialogNode } from '../snapshot/dom-traversal.js';
 import { parentNodeOf } from '../snapshot/snapshot-masking.js';
 import { findRefSource, sanitizeRef } from './shared.js';
 
@@ -101,6 +101,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
     const view = doc.defaultView;
     const page = doc.scrollingElement;
     ${scrollHelpersSource()}
+    ${domMethod}
     ${hasAriaModal}
     ${nativeModalNode}
     ${openDialogNode}

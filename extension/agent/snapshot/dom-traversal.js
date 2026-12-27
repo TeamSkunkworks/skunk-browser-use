@@ -1,32 +1,38 @@
+export function domMethod(node, name) {
+  const method = node?.[name];
+  if (typeof method === 'function') return method;
+  const inherited = node && Object.getPrototypeOf(node)?.[name];
+  return typeof inherited === 'function' ? inherited : undefined;
+}
+
 export function nativeModalNode(node) {
   try {
-    return Boolean(node?.matches?.('dialog:modal'));
+    return Boolean(domMethod(node, 'matches')?.call(node, 'dialog:modal'));
   } catch {
     return false;
   }
 }
 
 export function hasAriaModal(node) {
-  return typeof node?.matches === 'function'
-    ? node.matches('[aria-modal="true"]')
-    : node?.getAttribute?.('aria-modal') === 'true';
+  const matches = domMethod(node, 'matches');
+  return matches
+    ? matches.call(node, '[aria-modal="true"]')
+    : domMethod(node, 'getAttribute')?.call(node, 'aria-modal') === 'true';
 }
 
 export function ariaModalNode(node) {
   if (!hasAriaModal(node)) return false;
-  const role = node.getAttribute?.('role');
+  const role = domMethod(node, 'getAttribute')?.call(node, 'role');
   return node.tagName === 'DIALOG' || role === 'dialog' || role === 'alertdialog';
 }
 
 export function openDialogNode(node) {
-  return node?.tagName === 'DIALOG' && node.hasAttribute?.('open');
+  return node?.tagName === 'DIALOG' && domMethod(node, 'hasAttribute')?.call(node, 'open');
 }
 
 export function inertNode(node) {
-  const hasAttribute = typeof node?.hasAttribute === 'function'
-    ? node.hasAttribute
-    : node && Object.getPrototypeOf(node)?.hasAttribute;
-  return typeof hasAttribute === 'function'
+  const hasAttribute = domMethod(node, 'hasAttribute');
+  return hasAttribute
     ? Boolean(hasAttribute.call(node, 'inert'))
     : node?.inert === true;
 }
