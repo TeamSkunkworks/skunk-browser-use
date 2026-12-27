@@ -416,7 +416,7 @@ export function createRunController({ state, dom, services, api }) {
       const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
       api.renderInThreadError(err.message, turn, { outcome });
       options?.onComplete?.({ ok: false, outcome, text: state.secretVault.redact(err.message), metrics: null, ...(mcp ? { agent: options.agent } : {}) });
-      return options.batchMeta ? executionStarted : undefined;
+      return options.batchMeta ? executionStarted : false;
     } finally {
       if (state.currentAgentLoop === loop) {
         if (loop?.runId) services.lateRunUsage.remember(loop.runId, loop.createLateUsageHandler());
