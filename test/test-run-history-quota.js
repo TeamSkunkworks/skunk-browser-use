@@ -479,3 +479,166 @@ test('successful history retains only normalized replay paths and removes them w
     globalThis.chrome = previous;
   }
 });
+
+test('updateTurnMetrics removes and skips writing a thread excluded by updated retention', async () => {
+  const dayMs = 86400000;
+  const now = 40 * dayMs;
+  const tenDaysAgo = now - 10 * dayMs;
+  const backing = { historyMaxEntries: 10, historyMaxDays: 30 };
+
+  await withHistoryStorage(backing, async (writes) => {
+    const store = new RunHistoryStore();
+    const saved = await store.recordTurn({
+      now: tenDaysAgo,
+      turn: { goal: 'old-turn', startedAt: tenDaysAgo - 1000, endedAt: tenDaysAgo, outcome: 'done', steps: [] },
+    });
+    const key = threadStorageKey(saved.id);
+    assert.ok(backing[key]);
+
+    backing.historyMaxDays = 7;
+    writes.length = 0;
+
+    await store.updateTurnMetrics(saved.id, tenDaysAgo - 1000, {
+      totals: { inputTokens: 10, outputTokens: 20, totalTokens: 30, tokenReports: 1 },
+    }, now);
+
+    assert.equal(backing[HISTORY_INDEX_KEY].some((entry) => entry.id === saved.id), false);
+    assert.equal(key in backing, false);
+    assert.equal(writes.some((entry) => entry.type === 'remove' && entry.keys.includes(key)), true);
+    assert.equal(writes.some((entry) => entry.type === 'set' && entry.keys.includes(key)), false);
+  });
+});
+
+test('writeThread removes and skips writing excluded parent and child batch threads', async () => {
+  const dayMs = 86400000;
+  const now = 40 * dayMs;
+  const tenDaysAgo = now - 10 * dayMs;
+  const parent = {
+    id: 'batch-parent',
+    goal: 'batch',
+    scheduled: false,
+    shortcutId: null,
+    createdAt: tenDaysAgo,
+    updatedAt: tenDaysAgo,
+    turns: [],
+    batch: {
+      command: '/batch',
+      totalRows: 1,
+      outcome: 'done',
+      rows: [{ index: 0, input: 'row', status: 'done', outcome: 'done', result: '', stepCount: 1, totalTokens: 0, totalTokensPartial: false, hasTokens: false, threadId: 'batch-child' }],
+    },
+  };
+  const child = {
+    id: 'batch-child',
+    goal: 'row',
+    scheduled: false,
+    shortcutId: null,
+    batchMeta: { batchId: parent.id, parentThreadId: parent.id, rowIndex: 0 },
+    createdAt: tenDaysAgo,
+    updatedAt: tenDaysAgo,
+    turns: [{ goal: 'row', startedAt: tenDaysAgo - 1000, endedAt: tenDaysAgo, outcome: 'done', steps: [] }],
+  };
+  const backing = historyBacking([parent, child], { historyMaxEntries: 10, historyMaxDays: 7 });
+
+  await withHistoryStorage(backing, async (writes) => {
+    const parentKey = threadStorageKey(parent.id);
+    const childKey = threadStorageKey(child.id);
+    await new RunHistoryStore().writeThread(parent, [], { maxEntries: 10, maxDays: 7 }, now, summarizeThread(parent), child, summarizeThread(child));
+
+    assert.deepEqual(backing[HISTORY_INDEX_KEY], []);
+    assert.equal(parentKey in backing, false);
+    assert.equal(childKey in backing, false);
+    assert.equal(writes.some((entry) => entry.type === 'remove' && entry.keys.includes(parentKey) && entry.keys.includes(childKey)), true);
+    assert.equal(writes.some((entry) => entry.type === 'set' && (entry.keys.includes(parentKey) || entry.keys.includes(childKey))), false);
+  });
+});
+
+test('writeThread removes and skips writing an expired child when its parent is still kept', async () => {
+  const dayMs = 86400000;
+  const now = 40 * dayMs;
+  const tenDaysAgo = now - 10 * dayMs;
+  const parent = {
+    id: 'kept-parent',
+    goal: 'batch',
+    scheduled: false,
+    shortcutId: null,
+    createdAt: now - dayMs,
+    updatedAt: now - dayMs,
+    turns: [],
+    batch: {
+      command: '/batch',
+      totalRows: 1,
+      outcome: 'done',
+      rows: [{ index: 0, input: 'row', status: 'done', outcome: 'done', result: '', stepCount: 1, totalTokens: 0, totalTokensPartial: false, hasTokens: false, threadId: 'expired-child' }],
+    },
+  };
+  const child = {
+    id: 'expired-child',
+    goal: 'row',
+    scheduled: false,
+    shortcutId: null,
+    batchMeta: { batchId: parent.id, parentThreadId: parent.id, rowIndex: 0 },
+    createdAt: tenDaysAgo,
+    updatedAt: tenDaysAgo,
+    turns: [{ goal: 'row', startedAt: tenDaysAgo - 1000, endedAt: tenDaysAgo, outcome: 'done', steps: [] }],
+  };
+  const backing = historyBacking([parent, child], { historyMaxEntries: 10, historyMaxDays: 7 });
+
+  await withHistoryStorage(backing, async (writes) => {
+    const parentKey = threadStorageKey(parent.id);
+    const childKey = threadStorageKey(child.id);
+    await new RunHistoryStore().writeThread(parent, [], { maxEntries: 10, maxDays: 7 }, now, summarizeThread(parent), child, summarizeThread(child));
+
+    assert.deepEqual(backing[HISTORY_INDEX_KEY].map((entry) => entry.id), [parent.id]);
+    assert.ok(backing[parentKey]);
+    assert.equal(childKey in backing, false);
+    assert.equal(writes.some((entry) => entry.type === 'remove' && entry.keys.includes(childKey)), true);
+    assert.equal(writes.some((entry) => entry.type === 'set' && entry.keys.includes(childKey)), false);
+  });
+});
+
+test('failed write does not restore summaries of deleted incoming threads', async () => {
+  const now = 40 * 86400000;
+  const parent = thread('expired-parent', 1);
+  const child = thread('expired-child', 2);
+  const backing = historyBacking([parent, child]);
+  await withHistoryStorage(backing, async () => {
+    const storage = chrome.storage.local;
+    const set = storage.set.bind(storage);
+    let fail = true;
+    storage.set = async (items) => {
+      if (fail) {
+        fail = false;
+        throw new Error('write failed');
+      }
+      return set(items);
+    };
+    await assert.rejects(new RunHistoryStore().writeThread(parent, [], { maxEntries: 10, maxDays: 7 }, now,
+      summarizeThread(parent), child, summarizeThread(child)), /write failed/);
+    assert.deepEqual(backing[HISTORY_INDEX_KEY], []);
+    assert.equal(threadStorageKey(parent.id) in backing, false);
+    assert.equal(threadStorageKey(child.id) in backing, false);
+  });
+});
+
+test('recordTurn keeps the updated summary for an existing batch child', async () => {
+  const now = 10000;
+  const parent = {
+    ...thread('parent', now - 1000),
+    turns: [],
+    batch: { inProgress: true, totalRows: 1, rows: [{ index: 0, status: 'running' }] },
+  };
+  const batchMeta = { batchId: parent.id, parentThreadId: parent.id, rowIndex: 0 };
+  const child = { ...thread('child', now - 1000), batchMeta };
+  const backing = historyBacking([parent, child]);
+
+  await withHistoryStorage(backing, async (writes) => {
+    const saved = await new RunHistoryStore().recordTurn({
+      threadId: child.id, batchMeta, now,
+      turn: { goal: 'updated', outcome: 'done', result: 'ok' },
+    });
+    assert.deepEqual(backing[HISTORY_INDEX_KEY].filter((entry) => entry.id === child.id), [summarizeThread(saved)]);
+    assert.deepEqual(backing[threadStorageKey(child.id)], saved);
+    assert.equal(writes.some((entry) => entry.type === 'remove' && entry.keys.includes(threadStorageKey(child.id))), false);
+  });
+});

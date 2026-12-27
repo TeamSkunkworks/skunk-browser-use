@@ -776,7 +776,7 @@ export class RunHistoryStore {
     const incoming = child ? [summarizeThread(thread), summarizeThread(child)] : [summarizeThread(thread)];
     const activeBatchIds = await this.activeBatchIds();
     let kept = pruneThreads([...incoming, ...others], settings, now, { protectedBatchId, activeBatchIds });
-    let stale = others.filter((entry) => !kept.includes(entry));
+    let stale = [...incoming, ...others].filter((entry) => !kept.includes(entry));
     const prunedChildIds = await this.collectBatchChildIds(stale);
     if (prunedChildIds.size) {
       const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
@@ -785,20 +785,22 @@ export class RunHistoryStore {
         stale = [...stale, ...prunedChildren];
       }
     }
+    const keepThread = kept.some((entry) => entry.id === thread.id);
+    let keepChild = Boolean(child && kept.some((entry) => entry.id === child.id));
     await this.removeThreads(stale);
     let indexNeedsRepair = stale.length > 0;
     for (;;) {
       try {
         await this.storage.set({
-          [threadStorageKey(thread.id)]: thread,
-          ...(child ? { [threadStorageKey(child.id)]: child } : {}),
+          ...(keepThread ? { [threadStorageKey(thread.id)]: thread } : {}),
+          ...(keepChild ? { [threadStorageKey(child.id)]: child } : {}),
           [HISTORY_INDEX_KEY]: kept,
         });
         return;
       } catch (err) {
         const remaining = kept.filter((entry) => entry.id !== thread.id && entry.id !== child?.id);
-        if (previousSummary) remaining.push(previousSummary);
-        if (previousChildSummary) remaining.push(previousChildSummary);
+        if (keepThread && previousSummary) remaining.push(previousSummary);
+        if (keepChild && previousChildSummary) remaining.push(previousChildSummary);
         remaining.sort((a, b) => b.updatedAt - a.updatedAt);
         const victims = isQuotaError(err)
           ? await this.selectQuotaVictims(kept, thread.id, protectedBatchId, activeBatchIds) : [];
@@ -808,6 +810,7 @@ export class RunHistoryStore {
         }
         const victimIds = new Set(victims.map((entry) => entry.id));
         kept = kept.filter((entry) => !victimIds.has(entry.id));
+        if (child && victimIds.has(child.id)) keepChild = false;
         await this.removeThreads(victims);
         await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => !victimIds.has(entry.id)) });
         indexNeedsRepair = false;
@@ -865,7 +868,15 @@ export class RunHistoryStore {
           delete parent.batch.inProgress;
         }
         parent.updatedAt = now;
-        await this.writeThread(parent, index.filter((entry) => entry.id !== parent.id), settings, now, parentSummary, thread);
+        await this.writeThread(
+          parent,
+          index.filter((entry) => entry.id !== parent.id && entry.id !== thread.id),
+          settings,
+          now,
+          parentSummary,
+          thread,
+          existing ? index.find((entry) => entry.id === thread.id) : null,
+        );
         return thread;
       }
       await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
