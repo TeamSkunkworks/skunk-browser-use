@@ -899,12 +899,13 @@ export function createTurnRenderer({ state, dom, services, api }) {
     const copyButton = card.querySelector('[data-copy-risk-review]');
     if (copyButton) {
       copyButton.onclick = async () => {
+        copyStatusEl.replaceChildren();
         try {
           if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
           await navigator.clipboard.writeText(review.copyText);
-          copyStatusEl.textContent = t('risk.copied');
+          copyStatusEl.replaceChildren(t('risk.copied'));
         } catch {
-          copyStatusEl.textContent = t('risk.copyFailed');
+          copyStatusEl.replaceChildren(t('risk.copyFailed'));
         }
         copyStatusEl.classList.remove('hidden');
       };

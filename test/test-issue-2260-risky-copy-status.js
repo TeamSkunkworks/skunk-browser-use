@@ -51,6 +51,9 @@ function createFakeElement(initialClasses = [], dataset = {}) {
     removeAttribute(name) {
       attributes.delete(name);
     },
+    replaceChildren(...children) {
+      this.textContent = children.join('');
+    },
     getAttribute(name) {
       return attributes.get(name) ?? null;
     },
@@ -202,41 +205,51 @@ for (const [decision, expectedLabelKey] of [
     assert.equal(statusEl.textContent, t(expectedLabelKey));
     assert.equal(copyStatusEl.textContent, t('risk.copied'));
     assert.equal(copyStatusEl.classList.contains('hidden'), false);
+
+    const secondCopy = copyButton.onclick();
+    assert.equal(copyStatusEl.textContent, '');
+    await secondCopy;
+    assert.equal(copied.length, 2);
+    assert.equal(copyStatusEl.textContent, t('risk.copied'));
+    assert.equal(statusEl.textContent, t(expectedLabelKey));
   });
 }
 
-test('위험 확인 카드 확정 후 클립보드 복사가 실패해도 결정 상태 문구는 유지되고 실패 문구만 별도 영역에 표시된다', async (context) => {
-  const { renderer, cards } = setupRenderer(context, {
-    writeText: async () => { throw new Error('denied'); },
-  });
+for (const [failure, clipboard] of [
+  ['복사 거부', { writeText: async () => { throw new Error('denied'); } }],
+  ['클립보드 미지원', undefined],
+]) {
+  test(`위험 확인 카드 확정 후 ${failure} 시 결정 상태 문구는 유지되고 실패 문구만 별도 영역에 표시된다`, async (context) => {
+    const { renderer, cards } = setupRenderer(context, clipboard);
 
-  const decisionPromise = renderer.promptUserRiskyConfirmation(
-    {
-      cardsContainer: { appendChild() {} },
-      statusBadge: { textContent: '' },
-      statusLive: { textContent: '' },
-    },
-    {
-      kind: 'risky_action',
-      action: 'call_tool',
-      actionLabel: '도구 호출',
-      targetHost: 'example.com',
-      reviewDetails: {
-        targetSource: 'https://example.com',
-        tool: 'demo_tool',
-        hasArgs: true,
-        args: { id: 1 },
+    const decisionPromise = renderer.promptUserRiskyConfirmation(
+      {
+        cardsContainer: { appendChild() {} },
+        statusBadge: { textContent: '' },
+        statusLive: { textContent: '' },
       },
-    },
-  );
+      {
+        kind: 'risky_action',
+        action: 'call_tool',
+        actionLabel: '도구 호출',
+        targetHost: 'example.com',
+        reviewDetails: {
+          targetSource: 'https://example.com',
+          tool: 'demo_tool',
+          hasArgs: true,
+          args: { id: 1 },
+        },
+      },
+    );
 
-  const { copyButton, copyStatusEl, statusEl, decisionButtons } = cards[0];
-  decisionButtons.allow.click();
-  assert.equal(await decisionPromise, 'allow');
-  assert.equal(statusEl.textContent, t('risk.allowed'));
+    const { copyButton, copyStatusEl, statusEl, decisionButtons } = cards[0];
+    decisionButtons.allow.click();
+    assert.equal(await decisionPromise, 'allow');
+    assert.equal(statusEl.textContent, t('risk.allowed'));
 
-  await copyButton.onclick();
-  assert.equal(statusEl.textContent, t('risk.allowed'));
-  assert.equal(copyStatusEl.textContent, t('risk.copyFailed'));
-  assert.equal(copyStatusEl.classList.contains('hidden'), false);
-});
+    await copyButton.onclick();
+    assert.equal(statusEl.textContent, t('risk.allowed'));
+    assert.equal(copyStatusEl.textContent, t('risk.copyFailed'));
+    assert.equal(copyStatusEl.classList.contains('hidden'), false);
+  });
+}

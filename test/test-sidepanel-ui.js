@@ -5471,8 +5471,21 @@ for (const reviewCase of [
 
       await page.click('.confirm-card [data-decision="stop"]');
       await waitForText(page, '.confirm-card-status', '실행 중지됨');
+      await page.evaluate(() => {
+        window.__copiedRiskReview = '';
+        navigator.clipboard.writeText = (text) => new Promise((resolve) => {
+          window.__finishRiskReviewCopy = () => {
+            window.__copiedRiskReview = text;
+            resolve();
+          };
+        });
+      });
       await details.locator('[data-copy-risk-review]').click();
+      await page.waitForFunction(() => typeof window.__finishRiskReviewCopy === 'function');
+      assert.strictEqual(await details.locator('.confirm-card-review-status').textContent(), '');
+      await page.evaluate(() => window.__finishRiskReviewCopy());
       await waitForText(page, '.confirm-card-review-status', '가린 실행 내용을 복사했습니다.');
+      assert.ok((await page.evaluate(() => window.__copiedRiskReview)).includes(reviewCase.expected));
       assert.strictEqual(await page.locator('.confirm-card-status').textContent(), '실행 중지됨');
       assert.strictEqual(queries, 1);
     });
