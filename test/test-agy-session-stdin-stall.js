@@ -5,6 +5,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/backends/agy-session.js';
+import { AgentSession } from '../bridge/backends/agent-session.js';
+import { spawnCliProcess } from '../bridge/backends/cli-process-group.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -209,11 +211,12 @@ for (const { confirmed, naturalExit, label } of [
     });
     t.after(() => worker.emit('close', 0, null));
     let childCreatedAt;
-    worker.stdin.once('data', () => {
+    worker.stdin.on('data', () => {
       worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${childCreatedAt}\n__BRIDGE_WIN32_PROCESS_END__\n`);
     });
 
     let childAlive = true;
+    let allowChildExit = confirmed;
     t.mock.method(process, 'kill', (pid, signal) => {
       assert.equal(signal, 0);
       if (pid === childPid && childAlive) return true;
@@ -225,7 +228,7 @@ for (const { confirmed, naturalExit, label } of [
         const taskkill = new EventEmitter();
         if (Number(args[1]) === childPid) {
           setTimeout(() => {
-            childAlive = !confirmed;
+            childAlive = !allowChildExit;
             taskkill.emit('exit', 0);
           }, 3100);
           childStopStarted.resolve();
@@ -276,6 +279,14 @@ for (const { confirmed, naturalExit, label } of [
     assert.equal(await outcome, confirmed ? 'closed' : 'cliCleanupFailed');
     if (!naturalExit) assert.equal(root.stdout.destroyed, true);
     assert.equal(spawn.mock.calls.filter(({ arguments: [, args] }) => Number(args[1]) === childPid).length, 1);
+    if (!confirmed) {
+      allowChildExit = true;
+      const retry = session.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(3100);
+      await retry;
+      assert.equal(spawn.mock.calls.filter(({ arguments: [, args] }) => Number(args[1]) === childPid).length, 2);
+    }
   });
 }
 
@@ -450,5 +461,59 @@ for (const abort of [true, false]) {
     await session.close();
     assert.ok(child.proc.stdout.destroyed);
     assert.ok(child.proc.stderr.destroyed);
+  });
+}
+
+test('AgySession close can be retried after cleanup fails', async (t) => {
+  const error = Object.assign(new Error('cleanup failed'), { code: 'cliCleanupFailed' });
+  let attempts = 0;
+  t.mock.method(AgentSession.prototype, 'close', async () => {
+    if (++attempts === 1) throw error;
+  });
+  const session = new AgySession({ agyPath: 'agy' });
+
+  await assert.rejects(session.close(), error);
+  await session.close();
+  assert.equal(attempts, 2);
+});
+
+for (const action of ['close', 'start']) {
+  test(`AgySession ${action} retries a failed process group cleanup`, async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 12345,
+      exitCode: 0,
+      signalCode: null,
+      stdin: { end() {} },
+      stdout: { destroy() {} },
+      stderr: { destroy() {} },
+    });
+    const spawn = t.mock.method(childProcess, 'spawn', () => proc);
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+    });
+    let calls = 0;
+    t.mock.method(process, 'kill', () => {
+      calls++;
+      throw Object.assign(new Error('kill failed'), { code: calls <= (action === 'start' ? 2 : 1) ? 'EACCES' : 'ESRCH' });
+    });
+    const session = new AgySession({ agyPath: 'agy' });
+    session.proc = spawnCliProcess('agy', []);
+    await assert.rejects(session.close(), { code: 'cliCleanupFailed' });
+    if (action === 'start') {
+      const error = new Error('startup reached');
+      t.mock.method(session, 'prepareDirectory', async () => { throw error; });
+      await assert.rejects(session.start(), { code: 'cliCleanupFailed' });
+      assert.equal(calls, 2);
+      await assert.rejects(session.start(), error);
+      await session.close();
+    } else {
+      await session.close();
+    }
+    assert.equal(calls, action === 'start' ? 3 : 2);
   });
 }

@@ -70,7 +70,14 @@ export function cleanupError(cause) {
 export function stopCliGroup(proc) {
   const group = groups.get(proc);
   if (!group) return;
-  return group.stopping ??= stopGroup(group);
+  if (!group.stopping) {
+    const stopping = stopGroup(group).catch((err) => {
+      if (group.stopping === stopping) group.stopping = null;
+      throw err;
+    });
+    group.stopping = stopping;
+  }
+  return group.stopping;
 }
 
 export const cliGroupCleanup = { stop: stopCliGroup };
