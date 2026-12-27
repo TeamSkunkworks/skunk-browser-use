@@ -751,7 +751,8 @@
   gap: 6px;
 }
 
-.confirm-card-status {
+.confirm-card-status,
+.confirm-card-review-status {
   font-size: 12px;
   line-height: 18px;
   color: var(--text-3);
