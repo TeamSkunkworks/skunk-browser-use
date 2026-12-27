@@ -407,22 +407,39 @@ export async function inspectPoint(controller, tabId, { x, y }) {
         if (!activationBackendNodeId) return null;
         const inspected = await controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: activationObjectId,
-          functionDeclaration: `function() {
+          arguments: [{ objectId }],
+          functionDeclaration: `function(hit) {
               ${labelHelpers}
               const el = this;
               const tag = String(el.tagName || '').toLowerCase();
               if (tag === 'iframe' || tag === 'frame') return null;
               const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
               const computed = accessibleName(el, ariaLabel);
-              const linkHref = rawHrefOf(el);
+              let linkHref = rawHrefOf(el);
+              let resolvedHref = resolvedHrefOf(el);
+              let resolvedFormAction = resolvedFormActionOf(el);
+              const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
+              if ((linkHref != null && !resolvedHref) || resolvedFormAction === null) return null;
+              let opensNewTab = (linkHref != null && !isAllowedNavigationTarget(linkTargetOf(el)))
+                || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
+              for (let node = hit; node; node = parentNodeOf(node)) {
+                const rawHref = rawHrefOf(node);
+                if (rawHref != null) {
+                  const destination = resolvedHrefOf(node);
+                  if (!destination || (linkHref != null && resolvedHref !== destination)) return null;
+                  linkHref = rawHref;
+                  resolvedHref = destination;
+                  if (!isAllowedNavigationTarget(linkTargetOf(node))) opensNewTab = true;
+                }
+                const control = node.matches?.('label') && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
+                  ? node.control : node;
+                const action = resolvedFormActionOf(control);
+                if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
+                if (action) resolvedFormAction = action;
+                if (isSubmitControl(control) && !isAllowedNavigationTarget(formTargetOf(control, control.form))) opensNewTab = true;
+              }
               const href = linkHref ?? '';
               const hasHref = linkHref != null;
-              const resolvedHref = resolvedHrefOf(el);
-              const resolvedFormAction = resolvedFormActionOf(el);
-              const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
-              if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
-              const opensNewTab = (hasHref && !isAllowedNavigationTarget(linkTargetOf(el)))
-                || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
               return {
                 tag,
                 type: String(el.getAttribute?.('type') || '').toLowerCase(),
