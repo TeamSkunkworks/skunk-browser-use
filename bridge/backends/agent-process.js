@@ -80,6 +80,18 @@ function executable(file) {
 }
 
 function inspectCliFile(name, file) {
+  let stats;
+  try {
+    stats = fs.statSync(file);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      return { ok: false, pathError: 'notFound', error: `File not found: ${file}` };
+    }
+    return { ok: false, pathError: 'notExecutable', error: `File is not accessible (${err?.code || err?.message}): ${file}` };
+  }
+  if (!stats.isFile()) {
+    return { ok: false, pathError: 'notExecutable', error: `Path is not a file: ${file}` };
+  }
   if (WINDOWS && /\.(cmd|bat|ps1)$/i.test(file)) {
     if (!Object.hasOwn(WINDOWS_WRAPPER_ENTRIES, name) || /\.ps1$/i.test(file)) {
       return { ok: false, pathError: 'unsupportedWrapper', error: `Unsupported Windows wrapper script: ${file}` };
@@ -93,18 +105,6 @@ function inspectCliFile(name, file) {
       return { ok: false, pathError: 'notExecutable', error: `Wrapper entry is not executable: ${entry}` };
     }
     return name === 'codex' ? { ok: true, command: process.execPath, prefix: [entry] } : { ok: true, command: entry, prefix: [] };
-  }
-  let stats;
-  try {
-    stats = fs.statSync(file);
-  } catch (err) {
-    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
-      return { ok: false, pathError: 'notFound', error: `File not found: ${file}` };
-    }
-    return { ok: false, pathError: 'notExecutable', error: `File is not accessible (${err?.code || err?.message}): ${file}` };
-  }
-  if (!stats.isFile()) {
-    return { ok: false, pathError: 'notExecutable', error: `Path is not a file: ${file}` };
   }
   try {
     fs.accessSync(file, fs.constants.X_OK);
@@ -150,7 +150,7 @@ export function findAgentCli(name, env = process.env) {
   const binName = name === 'meta' ? 'muse' : name;
   const basename = WINDOWS ? `${binName}.exe` : binName;
   const home = os.homedir();
-  const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
+  const dirs = (env.PATH || env.Path || '').split(path.delimiter).map((dir) => dir.trim()).filter(Boolean);
   if (name === 'claude') dirs.push(path.join(home, '.local', 'bin'));
   if (name === 'grok') dirs.push(path.join(home, '.grok', 'bin'), path.join(home, '.local', 'bin'));
   if (name === 'opencode') dirs.push(path.join(home, '.opencode', 'bin'), path.join(home, '.local', 'bin'));
