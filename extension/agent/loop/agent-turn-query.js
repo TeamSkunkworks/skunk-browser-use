@@ -134,12 +134,6 @@ export async function prepareTurnQuery(loop, state, { snapshot, document, stepBa
     return null;
   }
   if (loop.isStopped) return TURN_STOPPED;
-  const budgetReason = loop.tokenBudgetReason();
-  if (unavailable && budgetReason && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
-    skip('budget_exhausted');
-    return { result: loop.stopForTokenBudget(snapshot, budgetReason) };
-  }
-
   if (loop.pauseRequested) {
     loop.restoreStepState(stepBackup);
     await loop.enterPause();
