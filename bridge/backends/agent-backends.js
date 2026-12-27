@@ -261,6 +261,7 @@ export class CliSession extends AgentSession {
     const transport = this.transport;
     let timer;
     let requestedAt;
+    let result;
     const onActivity = () => {
       clearTimeout(timer);
       timer = setTimeout(() => controller.abort(new AgentSessionError(`${this.backend} session timed out`, 'AGENT_SESSION_TIMEOUT')), this.silenceLimitMs);
@@ -291,7 +292,7 @@ export class CliSession extends AgentSession {
       this.turnRequest = transport.request(prompt, {
         signal: combined, onActivity, onReady, onPromptAccepted: acceptPrompt, planOnly, ...imageInput,
       });
-      const result = await this.turnRequest;
+      result = await this.turnRequest;
       acceptPrompt();
       combined.throwIfAborted();
       return {
@@ -315,7 +316,7 @@ export class CliSession extends AgentSession {
       else if (controller.signal.aborted) error = controller.signal.reason;
       else if (waitingForExit) error = new AgentSessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
       else error = new AgentSessionError(err.message, classifyBackendTurnError(err), { errorKey: err.errorKey, errorParams: err.errorParams });
-      error.usage = err.usage;
+      error.usage = err.usage ?? result?.usage;
       throw error;
     } finally {
       clearTimeout(timer);
