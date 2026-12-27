@@ -521,6 +521,7 @@ export class BridgeClient {
     const message = {
       type: 'end_run',
       runId,
+      endId: crypto.randomUUID(),
       endedAt: Date.now(),
       ...(RUN_END_OUTCOMES.has(outcome) || isLimitOutcome(outcome) ? { outcome } : {}),
       ...(Number.isInteger(step) && step >= 0 ? { step } : {}),

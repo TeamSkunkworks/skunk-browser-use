@@ -95,7 +95,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
   const clientRuns = new WeakMap();
   const clientLocales = new WeakMap();
   const endedRuns = new WeakMap();
-  const lateEndedRuns = new Set();
+  const recentRunEnds = new Map();
   const mcpGoalRuns = new WeakMap();
 
   function rememberBounded(set, value) {
@@ -103,9 +103,27 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     set.add(value);
   }
 
-  function hasEndedRun(ws, runId, { allowLate = false } = {}) {
-    if (endedRuns.get(ws)?.has(runId)) return true;
-    return allowLate && !clientRuns.get(ws)?.has(runId) && lateEndedRuns.has(runId);
+  function endMessageId(msg) {
+    return typeof msg.endId === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(msg.endId)
+      ? msg.endId : null;
+  }
+
+  function endMessageKey(msg) {
+    return JSON.stringify([msg.runId, endMessageId(msg)]);
+  }
+
+  function hasEndedRun(ws, msg) {
+    if (endedRuns.get(ws)?.has(msg.runId)) return true;
+    if (clientRuns.get(ws)?.has(msg.runId)) return false;
+    const previous = recentRunEnds.get(endMessageKey(msg));
+    return previous && (endMessageId(msg) !== null || previous.closed);
+  }
+
+  function rememberRunEnd(msg, connection) {
+    const key = endMessageKey(msg);
+    recentRunEnds.delete(key);
+    if (recentRunEnds.size === MAX_ENDED_RUNS) recentRunEnds.delete(recentRunEnds.keys().next().value);
+    recentRunEnds.set(key, connection);
   }
 
   function clientLocale(ws) {
@@ -234,6 +252,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
   }
 
   return function handleConnection(ws) {
+    const connection = { closed: false };
     ws.on('message', guardMessageHandler((raw) => {
       if (isShuttingDown()) return;
       let msg;
@@ -303,7 +322,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       if (msg.type === 'end_run') {
         if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
         resetDesktop(ws, msg.runId);
-        if (!hasEndedRun(ws, msg.runId, { allowLate: true })) {
+        if (!hasEndedRun(ws, msg)) {
           abortQueries(ws, {
             runId: msg.runId,
             reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
@@ -470,15 +489,14 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
 
         if (msg.type === 'end_run') {
           const { runId } = msg;
-          const ownedRun = clientRuns.get(ws)?.has(runId);
-          if (!hasEndedRun(ws, runId, { allowLate: true })) {
+          if (!hasEndedRun(ws, msg)) {
             let clientEndedRuns = endedRuns.get(ws);
             if (!clientEndedRuns) {
               clientEndedRuns = new Set();
               endedRuns.set(ws, clientEndedRuns);
             }
             rememberBounded(clientEndedRuns, runId);
-            if (!ownedRun) rememberBounded(lateEndedRuns, runId);
+            rememberRunEnd(msg, connection);
             const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
             devLog('run ended', '', {
               kind: 'run.end',
@@ -792,6 +810,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     }));
 
     ws.on('close', () => {
+      connection.closed = true;
       abortQueries(ws);
       resetDesktop(ws);
       for (const [runId] of clientRuns.get(ws) ?? []) {

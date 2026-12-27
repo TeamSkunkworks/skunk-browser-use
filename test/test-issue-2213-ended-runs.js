@@ -73,12 +73,16 @@ test('endedRuns is isolated per WebSocket connection for end_run cleanup, loggin
   const wsB = createFakeWs();
   handleConnection(wsA);
   handleConnection(wsB);
+  const wsC = createFakeWs();
+  handleConnection(wsC);
 
   t.after(async () => {
     wsA.readyState = WebSocket.CLOSED;
     wsB.readyState = WebSocket.CLOSED;
     wsA.emit('close');
     wsB.emit('close');
+    wsC.readyState = WebSocket.CLOSED;
+    wsC.emit('close');
     await drainSessionWork();
     await flushDevLog();
     resetDevLog();
@@ -112,6 +116,35 @@ test('endedRuns is isolated per WebSocket connection for end_run cleanup, loggin
   await flushDevLog();
   assert.equal(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === 'dup-1').length, 2);
 
+  const preQueryEnd = {
+    type: 'end_run', runId: 'pre-query', outcome: 'error',
+    preQueryFailure: { stage: 'setup', code: 'unknown' },
+  };
+  const endA = { ...preQueryEnd, endId: crypto.randomUUID() };
+  const endB = { ...preQueryEnd, endId: crypto.randomUUID(), preQueryFailure: { stage: 'tab_lookup', code: 'tab_not_found' } };
+  assert.equal((await sendMessage(wsA, endA)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsB, endB)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsC, endA)).type, 'end_run_ack');
+  await flushDevLog();
+  assert.deepEqual(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === 'pre-query')
+    .map((e) => e.data.preQueryFailure), [endA.preQueryFailure, endB.preQueryFailure]);
+
+  const legacyEnd = { ...preQueryEnd, runId: 'legacy-pre-query' };
+  assert.equal((await sendMessage(wsA, legacyEnd)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsB, legacyEnd)).type, 'end_run_ack');
+  await flushDevLog();
+  assert.equal(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === legacyEnd.runId).length, 2);
+
+  const unownedEnd = { ...preQueryEnd, runId: 'unowned-then-owned' };
+  assert.equal((await sendMessage(wsA, unownedEnd)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsB, { type: 'query_action', runId: unownedEnd.runId, backend: 'agy', step: 1, scope: 'browser' })).success, true);
+  const ownedEnd = { type: 'end_run', runId: unownedEnd.runId, outcome: 'done', endId: crypto.randomUUID() };
+  assert.equal((await sendMessage(wsB, ownedEnd)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsC, ownedEnd)).type, 'end_run_ack');
+  await flushDevLog();
+  assert.deepEqual(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === unownedEnd.runId)
+    .map((e) => e.data.outcome), ['error', 'done']);
+
   const computerQuery = { type: 'query_action', runId: 'computer-run', backend: 'agy', step: 1, scope: 'computer', screenToModel: true };
   assert.equal((await sendMessage(wsA, computerQuery)).success, true);
   assert.equal((await sendMessage(wsA, { type: 'end_run', runId: computerQuery.runId, outcome: 'done' })).type, 'end_run_ack');
@@ -133,4 +166,14 @@ test('endedRuns is isolated per WebSocket connection for end_run cleanup, loggin
   assert.equal(endEvents2.length, 2);
   assert.equal(endEvents2[0].data?.outcome, 'done');
   assert.equal(endEvents2[1].data?.connectionLost, true);
+
+  assert.equal((await sendMessage(wsC, ownedEnd)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsC, legacyEnd)).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsC, { type: 'query_action', runId: legacyEnd.runId, backend: 'agy', step: 1, scope: 'browser' })).success, true);
+  assert.equal((await sendMessage(wsC, { type: 'end_run', runId: legacyEnd.runId, outcome: 'done' })).type, 'end_run_ack');
+  await flushDevLog();
+  assert.deepEqual(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === legacyEnd.runId)
+    .map((e) => e.data.outcome), ['error', 'error', 'done']);
+  assert.deepEqual(readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === ownedEnd.runId)
+    .map((e) => e.data.outcome), ['error', 'done']);
 });
