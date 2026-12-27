@@ -374,3 +374,44 @@ test('작성 중인 폼이 없으면 언어 변경 때 슬래시 목록을 닫�
   assert.equal(ui.slashPopup.classList.contains('hidden'), true);
   assert.equal(ui.context.slashFillOpen, false);
 });
+
+test('자리표시자 폼에서 IME 조합 중 Escape를 눌러도 폼이 닫히지 않고, 일반 Escape만 폼을 닫는다', () => {
+  const ui = setup();
+  ui.openSlashFill({ command: '/tpl', prompt: '{{도시}} 날씨 알려줘' }, { start: 0, end: 4 });
+  const form = ui.slashPopupList.children[0];
+  const city = findOne(form, (element) => element.dataset.slot === '도시');
+  city.value = '서';
+
+  let prevented = false;
+  form.onkeydown({
+    key: 'Escape',
+    isComposing: true,
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(ui.slashPopup.classList.contains('hidden'), false);
+  assert.equal(ui.context.slashFillOpen, true);
+  assert.equal(city.value, '서');
+
+  form.onkeydown({
+    key: 'Escape',
+    isComposing: false,
+    keyCode: 229,
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(ui.slashPopup.classList.contains('hidden'), false);
+  assert.equal(ui.context.slashFillOpen, true);
+  assert.equal(city.value, '서');
+
+  form.onkeydown({
+    key: 'Escape',
+    isComposing: false,
+    keyCode: 27,
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(ui.slashPopup.classList.contains('hidden'), true);
+  assert.equal(ui.context.slashFillOpen, false);
+  assert.equal(ui.doc.activeElement, ui.promptInput);
+});

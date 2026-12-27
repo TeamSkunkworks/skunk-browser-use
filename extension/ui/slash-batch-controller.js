@@ -624,6 +624,7 @@ export function createSlashBatchController({ state, dom, services, api }) {
     };
 
     form.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key !== 'Escape') return;
       e.preventDefault();
       closeSlashFill();
