@@ -72,6 +72,10 @@ export async function getFocusedMcpTabId(windows, boundTabId) {
   return Number.isInteger(tabId) && tabId > 0 && (!boundTabId || boundTabId === tabId) ? tabId : null;
 }
 
+export function isMcpExecutionBusy(state) {
+  return Boolean(state.activeBatch || state.activeSubmit || state.runActive || state.currentAgentLoop?.isRunning);
+}
+
 export function createSidepanelMcp({
   elements,
   bridgeClient,
