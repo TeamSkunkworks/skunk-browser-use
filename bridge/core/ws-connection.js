@@ -94,8 +94,37 @@ function guardMessageHandler(handler) {
 export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailure, bridgeIdentityFields, desktopControllerFactory = createDesktopController }) {
   const clientRuns = new WeakMap();
   const clientLocales = new WeakMap();
-  const endedRuns = new Set();
+  const endedRuns = new WeakMap();
+  const recentRunEnds = new Map();
   const mcpGoalRuns = new WeakMap();
+
+  function rememberBounded(set, value) {
+    if (set.size === MAX_ENDED_RUNS) set.delete(set.values().next().value);
+    set.add(value);
+  }
+
+  function endMessageId(msg) {
+    return typeof msg.endId === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(msg.endId)
+      ? msg.endId : null;
+  }
+
+  function endMessageKey(msg) {
+    return JSON.stringify([msg.runId, endMessageId(msg)]);
+  }
+
+  function hasEndedRun(ws, msg) {
+    if (endedRuns.get(ws)?.has(msg.runId)) return true;
+    if (clientRuns.get(ws)?.has(msg.runId)) return false;
+    const previous = recentRunEnds.get(endMessageKey(msg));
+    return previous && (endMessageId(msg) !== null || previous.closed);
+  }
+
+  function rememberRunEnd(msg, connection) {
+    const key = endMessageKey(msg);
+    recentRunEnds.delete(key);
+    if (recentRunEnds.size === MAX_ENDED_RUNS) recentRunEnds.delete(recentRunEnds.keys().next().value);
+    recentRunEnds.set(key, connection);
+  }
 
   function clientLocale(ws) {
     return clientLocales.get(ws) || normalizeLocale(undefined);
@@ -223,6 +252,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
   }
 
   return function handleConnection(ws) {
+    const connection = { closed: false };
     ws.on('message', guardMessageHandler((raw) => {
       if (isShuttingDown()) return;
       let msg;
@@ -292,7 +322,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       if (msg.type === 'end_run') {
         if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
         resetDesktop(ws, msg.runId);
-        if (!endedRuns.has(msg.runId)) {
+        if (!hasEndedRun(ws, msg)) {
           abortQueries(ws, {
             runId: msg.runId,
             reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
@@ -313,7 +343,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
           if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
           if (normalizeExecScope(msg.scope) === 'computer') {
-            if (typeof msg.runId !== 'string' || !msg.runId.trim() || endedRuns.has(msg.runId)) throw new Error('Computer Use requires an active run ID');
+            if (typeof msg.runId !== 'string' || !msg.runId.trim() || endedRuns.get(ws)?.has(msg.runId)) throw new Error('Computer Use requires an active run ID');
             if (!agentSupportsImages(backend) || msg.screenToModel !== true) throw new Error('Computer Use requires an image-capable agent session');
           }
           msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
@@ -459,9 +489,14 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
 
         if (msg.type === 'end_run') {
           const { runId } = msg;
-          if (!endedRuns.has(runId)) {
-            if (endedRuns.size === MAX_ENDED_RUNS) endedRuns.delete(endedRuns.values().next().value);
-            endedRuns.add(runId);
+          if (!hasEndedRun(ws, msg)) {
+            let clientEndedRuns = endedRuns.get(ws);
+            if (!clientEndedRuns) {
+              clientEndedRuns = new Set();
+              endedRuns.set(ws, clientEndedRuns);
+            }
+            rememberBounded(clientEndedRuns, runId);
+            rememberRunEnd(msg, connection);
             const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
             devLog('run ended', '', {
               kind: 'run.end',
@@ -775,10 +810,11 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
     }));
 
     ws.on('close', () => {
+      connection.closed = true;
       abortQueries(ws);
       resetDesktop(ws);
       for (const [runId] of clientRuns.get(ws) ?? []) {
-        if (endedRuns.has(runId)) continue;
+        if (endedRuns.get(ws)?.has(runId)) continue;
         devLog('run connection lost', '', {
           kind: 'run.end',
           runId,
@@ -798,6 +834,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       unmarkRunPaused(ws);
       clientRuns.delete(ws);
       clientLocales.delete(ws);
+      endedRuns.delete(ws);
       mcpGoalRuns.delete(ws);
       console.log('[Bridge] Client disconnected');
     });

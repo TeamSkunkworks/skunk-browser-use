@@ -292,9 +292,11 @@ test('client resends only unacknowledged run metadata to the same endpoint', asy
   assert.equal(secondEndRuns.length, 2);
   assert.equal(failedSend.runId, 'failed-send');
   assert.equal(failedSend.outcome, 'stopped');
+  assert.notEqual(failedSend.endId, offline.endId);
+  assert.match(offline.endId, /^[\da-f-]{36}$/i);
   assert.ok(offline.endedAt >= earliest && offline.endedAt <= Date.now());
   assert.deepEqual(offline, {
-    type: 'end_run', runId: 'offline', endedAt: offline.endedAt, outcome: 'error', step: 3, steps: 2,
+    type: 'end_run', runId: 'offline', endId: offline.endId, endedAt: offline.endedAt, outcome: 'error', step: 3, steps: 2,
     preQueryFailure: { stage: 'setup', code: 'unknown' },
   });
   second.receive({ type: 'end_run_ack', runId: 'failed-send' });

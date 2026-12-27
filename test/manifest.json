@@ -114,7 +114,8 @@
     "test/test-issue-2080-diagnostics-cli.js",
     "test/test-issue-2238-inert-clobbering.js",
     "test/test-async-session-io.js",
-    "test/test-agent-turn-guards.js"
+    "test/test-agent-turn-guards.js",
+    "test/test-issue-2213-ended-runs.js"
   ],
   "chromium": [
     "test/test-wait-deadline-chromium.js",
