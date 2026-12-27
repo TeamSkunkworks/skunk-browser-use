@@ -109,7 +109,7 @@ export function redactSensitiveBodyText(text) {
   let out = text;
 
   out = out.replace(
-    /\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{16,})\b/gi,
+    /\b(Bearer|Basic)\s+(?=[A-Za-z0-9._~+/=-]{16})([A-Za-z0-9._~+/=-]*\b=*)/gi,
     (_, scheme, token) => `${scheme} ${maskSensitiveText(token)}`,
   );
 
