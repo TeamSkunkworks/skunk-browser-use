@@ -93,7 +93,7 @@ jobs:
         with:
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}
-          version: 3.100.1
+          version: 3.100.2@sha256:95a65156437eb1a8c5504806f2cea2052a2d0ca08d105a44eae22017fe979332
           extra_args: --results=verified,unknown
 
       - name: Scan dependencies with OSV-Scanner
