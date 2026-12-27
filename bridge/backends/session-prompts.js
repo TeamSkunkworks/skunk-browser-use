@@ -240,7 +240,7 @@ export function buildRetryPrompt(previousError, { planOnly = false, compactOutpu
         break;
     }
   }
-  return `Your previous response failed validation: ${previousError}\n${corrected}\n`;
+  return `Your previous response failed validation: ${fenceUntrusted(previousError)}\n${corrected}\n`;
 }
 
 export function buildRunGoalPrompt(goal) {

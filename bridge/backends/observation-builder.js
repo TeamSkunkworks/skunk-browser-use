@@ -451,7 +451,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
   }
   if (previousError && !(compactOutput && planOnly)) {
     prompt += planOnly
-      ? `\nYour previous response failed validation: ${previousError}\nReturn one corrected plan.\n`
+      ? `\nYour previous response failed validation: ${fenceUntrusted(previousError)}\nReturn one corrected plan.\n`
       : `\n${buildRetryPrompt(previousError, { compactOutput })}`;
   }
   if (planOnly) {
