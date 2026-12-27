@@ -94,8 +94,19 @@ function guardMessageHandler(handler) {
 export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailure, bridgeIdentityFields, desktopControllerFactory = createDesktopController }) {
   const clientRuns = new WeakMap();
   const clientLocales = new WeakMap();
-  const endedRuns = new Set();
+  const endedRuns = new WeakMap();
+  const lateEndedRuns = new Set();
   const mcpGoalRuns = new WeakMap();
+
+  function rememberBounded(set, value) {
+    if (set.size === MAX_ENDED_RUNS) set.delete(set.values().next().value);
+    set.add(value);
+  }
+
+  function hasEndedRun(ws, runId, { allowLate = false } = {}) {
+    if (endedRuns.get(ws)?.has(runId)) return true;
+    return allowLate && !clientRuns.get(ws)?.has(runId) && lateEndedRuns.has(runId);
+  }
 
   function clientLocale(ws) {
     return clientLocales.get(ws) || normalizeLocale(undefined);
@@ -292,7 +303,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       if (msg.type === 'end_run') {
         if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
         resetDesktop(ws, msg.runId);
-        if (!endedRuns.has(msg.runId)) {
+        if (!hasEndedRun(ws, msg.runId, { allowLate: true })) {
           abortQueries(ws, {
             runId: msg.runId,
             reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
@@ -313,7 +324,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
           if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
           if (normalizeExecScope(msg.scope) === 'computer') {
-            if (typeof msg.runId !== 'string' || !msg.runId.trim() || endedRuns.has(msg.runId)) throw new Error('Computer Use requires an active run ID');
+            if (typeof msg.runId !== 'string' || !msg.runId.trim() || endedRuns.get(ws)?.has(msg.runId)) throw new Error('Computer Use requires an active run ID');
             if (!agentSupportsImages(backend) || msg.screenToModel !== true) throw new Error('Computer Use requires an image-capable agent session');
           }
           msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
@@ -459,9 +470,15 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
 
         if (msg.type === 'end_run') {
           const { runId } = msg;
-          if (!endedRuns.has(runId)) {
-            if (endedRuns.size === MAX_ENDED_RUNS) endedRuns.delete(endedRuns.values().next().value);
-            endedRuns.add(runId);
+          const ownedRun = clientRuns.get(ws)?.has(runId);
+          if (!hasEndedRun(ws, runId, { allowLate: true })) {
+            let clientEndedRuns = endedRuns.get(ws);
+            if (!clientEndedRuns) {
+              clientEndedRuns = new Set();
+              endedRuns.set(ws, clientEndedRuns);
+            }
+            rememberBounded(clientEndedRuns, runId);
+            if (!ownedRun) rememberBounded(lateEndedRuns, runId);
             const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
             devLog('run ended', '', {
               kind: 'run.end',
@@ -778,7 +795,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       abortQueries(ws);
       resetDesktop(ws);
       for (const [runId] of clientRuns.get(ws) ?? []) {
-        if (endedRuns.has(runId)) continue;
+        if (endedRuns.get(ws)?.has(runId)) continue;
         devLog('run connection lost', '', {
           kind: 'run.end',
           runId,
@@ -798,6 +815,7 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
       unmarkRunPaused(ws);
       clientRuns.delete(ws);
       clientLocales.delete(ws);
+      endedRuns.delete(ws);
       mcpGoalRuns.delete(ws);
       console.log('[Bridge] Client disconnected');
     });

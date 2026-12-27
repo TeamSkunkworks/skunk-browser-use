@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { WebSocket } from 'ws';
+import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
+import { drainSessionWork, resetSessionFactory, setSessionFactory } from '../bridge/core/session-registry.js';
+import { createWsConnectionHandler } from '../bridge/core/ws-connection.js';
+
+function createFakeWs() {
+  const ws = new EventEmitter();
+  ws.readyState = WebSocket.OPEN;
+  ws.send = (raw) => ws.emit('reply', JSON.parse(raw));
+  return ws;
+}
+
+function sendMessage(ws, message) {
+  return new Promise((resolve) => {
+    const id = message.id || `req-${Math.random().toString(36).slice(2)}`;
+    const onReply = (reply) => {
+      if (reply.id !== id && reply.runId !== message.runId) return;
+      ws.off('reply', onReply);
+      resolve(reply);
+    };
+    ws.on('reply', onReply);
+    ws.emit('message', JSON.stringify({ id, ...message }));
+  });
+}
+
+function readLogEvents(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+test('endedRuns is isolated per WebSocket connection for end_run cleanup, logging, and close', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-2213-'));
+  const logFile = path.join(dir, 'dev.jsonl');
+  const prevDev = process.env.AGY_BRIDGE_DEV;
+  const prevDevLog = process.env.AGY_BRIDGE_DEV_LOG;
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = logFile;
+  resetDevLog();
+
+  const closedSessions = [];
+  let sessionSeq = 0;
+  setSessionFactory((options) => {
+    const sessionId = ++sessionSeq;
+    return {
+      ...options,
+      turns: 0,
+      async start() {},
+      async ask() {
+        return { action: { action: 'done', message: `ok-${sessionId}` }, attempt: 1 };
+      },
+      async close() {
+        closedSessions.push(sessionId);
+      },
+    };
+  });
+
+  const handleConnection = createWsConnectionHandler({
+    isShuttingDown: () => false,
+    reportShutdownFailure: assert.fail,
+    bridgeIdentityFields: () => ({}),
+  });
+  const wsA = createFakeWs();
+  const wsB = createFakeWs();
+  handleConnection(wsA);
+  handleConnection(wsB);
+
+  t.after(async () => {
+    wsA.readyState = WebSocket.CLOSED;
+    wsB.readyState = WebSocket.CLOSED;
+    wsA.emit('close');
+    wsB.emit('close');
+    await drainSessionWork();
+    await flushDevLog();
+    resetDevLog();
+    resetSessionFactory();
+    if (prevDev === undefined) delete process.env.AGY_BRIDGE_DEV;
+    else process.env.AGY_BRIDGE_DEV = prevDev;
+    if (prevDevLog === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
+    else process.env.AGY_BRIDGE_DEV_LOG = prevDevLog;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.equal((await sendMessage(wsA, { type: 'query_action', runId: 'dup-1', backend: 'agy', step: 1, scope: 'browser' })).success, true);
+  assert.equal((await sendMessage(wsB, { type: 'query_action', runId: 'dup-1', backend: 'agy', step: 1, scope: 'browser' })).success, true);
+
+  assert.equal((await sendMessage(wsA, { type: 'end_run', runId: 'dup-1', outcome: 'done', steps: 1 })).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsB, { type: 'end_run', runId: 'dup-1', outcome: 'stopped', steps: 2 })).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsB, { type: 'end_run', runId: 'dup-1', outcome: 'error', steps: 3 })).type, 'end_run_ack');
+  await flushDevLog();
+
+  assert.deepEqual(closedSessions, [1, 2]);
+  const endEvents1 = readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === 'dup-1');
+  assert.equal(endEvents1.length, 2);
+  assert.deepEqual(endEvents1.map((e) => e.data?.outcome), ['done', 'stopped']);
+
+  assert.equal((await sendMessage(wsA, { type: 'query_action', runId: 'dup-2', backend: 'agy', step: 1, scope: 'browser' })).success, true);
+  assert.equal((await sendMessage(wsA, { type: 'end_run', runId: 'dup-2', outcome: 'done', steps: 1 })).type, 'end_run_ack');
+  assert.equal((await sendMessage(wsB, { type: 'query_action', runId: 'dup-2', backend: 'agy', step: 1, scope: 'browser' })).success, true);
+  wsB.readyState = WebSocket.CLOSED;
+  wsB.emit('close');
+  await drainSessionWork();
+  await flushDevLog();
+
+  const endEvents2 = readLogEvents(logFile).filter((e) => e.kind === 'run.end' && e.runId === 'dup-2');
+  assert.equal(endEvents2.length, 2);
+  assert.equal(endEvents2[0].data?.outcome, 'done');
+  assert.equal(endEvents2[1].data?.connectionLost, true);
+});
