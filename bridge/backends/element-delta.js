@@ -4,7 +4,7 @@ export function elementLineMap(entries) {
   const lines = new Map();
   for (const entry of entries) {
     if (!entry.ref) return null;
-    lines.set(entry.ref, entry.region ? `${entry.line} region=${entry.region}` : entry.line);
+    lines.set(entry.ref, `${entry.line} region=${entry.region || 'no region'}`);
   }
   return lines;
 }
