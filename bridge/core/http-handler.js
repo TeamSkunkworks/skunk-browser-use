@@ -244,7 +244,14 @@ export function createHttpHandler({ host, listeningPort, isShuttingDown, bridgeI
         res.writeHead(403, { 'Content-Type': 'text/plain' });
         return res.end('Forbidden');
       }
-      Promise.resolve().then(() => getAgentStatus(resolveAgentBackend(url.searchParams.get('backend')))).then((status) => {
+      let backend;
+      try {
+        backend = resolveAgentBackend(url.searchParams.get('backend'));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        return res.end(`Bad Request: ${err.message}`);
+      }
+      Promise.resolve().then(() => getAgentStatus(backend)).then((status) => {
         const publicStatus = status && typeof status === 'object' ? { ...status } : status;
         if (publicStatus && typeof publicStatus === 'object') {
           delete publicStatus.cliPath;
