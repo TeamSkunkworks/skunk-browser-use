@@ -69,9 +69,10 @@ const SENSITIVE_BODY_LABELS = [
   '인증\\s*(?:번호|코드)', '보안\\s*(?:코드|문자)', '카드\\s*번호', '계좌\\s*번호',
   '주민등록번호', '여권\\s*번호', 'パスワード', '密码', '密碼',
 ].join('|');
-const SENSITIVE_BODY_VALUE = '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d(?=$|[\\s,;|)\\]}"\'\\r\\n])|[^\\s,;|)\\]}"\'\\r\\n]+';
-const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(^|[\\s,;|(\\[{"'])(${SENSITIVE_BODY_LABELS})(\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
-const SENSITIVE_BODY_SPACED_RE = new RegExp(`(^|[\\s,;|(\\[{"'])(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
+const QUOTED_SENSITIVE_VALUE = String.raw`"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'`;
+const SENSITIVE_BODY_VALUE = QUOTED_SENSITIVE_VALUE + '|' + '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d(?=$|[\\s,;|)\\]}"\'\\r\\n])|[^\\s,;|)\\]}"\'\\r\\n]+';
+const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(^|[\\s,;|(\\[{"'?&#_])(${SENSITIVE_BODY_LABELS})(["']?\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
+const SENSITIVE_BODY_SPACED_RE = new RegExp(`(^|[\\s,;|(\\[{"'?&#_])(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
 
 export function redactSensitiveBodyText(text) {
   if (typeof text !== 'string' || !text) return '';
@@ -124,6 +125,10 @@ export function redactSensitiveBodyText(text) {
   );
 
   out = out.replace(SENSITIVE_BODY_SEPARATED_RE, (full, prefix, label, sep, value, offset, whole) => {
+    if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
+      const inner = value.slice(1, -1);
+      return inner && !isAlreadyMasked(inner) ? `${prefix}${label}${sep}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
+    }
     if (isAlreadyMasked(value)) return full;
     if (isCardOrFormattedId(value)) return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
     if (value.length < 3 || nonSecretWords.test(value)) return full;
@@ -134,6 +139,10 @@ export function redactSensitiveBodyText(text) {
   });
 
   out = out.replace(SENSITIVE_BODY_SPACED_RE, (full, prefix, label, space, value) => {
+    if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
+      const inner = value.slice(1, -1);
+      return isSecretLikeToken(inner) ? `${prefix}${label}${space}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
+    }
     if (isAlreadyMasked(value)) return full;
     if (isCardOrFormattedId(value) || isSecretLikeToken(value)) {
       return `${prefix}${label}${space}${maskSensitiveText(value)}`;
@@ -250,13 +259,18 @@ function hasSensitivePlainTextKeyword(text) {
 export function maskSensitivePlainText(text) {
   if (typeof text !== 'string' || !text) return '';
   const pattern = new RegExp(
-    `(^|[\\s([{"'“‘])(${SENSITIVE_PLAIN_TEXT_KEYWORDS})([ \\t]*[:=：][ \\t]*|[ \\t]+)(\\(filled,[ \\t]*\\d+[ \\t]*chars\\)|(?:\\d{3,}(?:[ \\t-]+\\d+)*|\\d{1,2}\\/\\d{2,4})(?=$|[\\s,;|)\\]}])|\\S+)`,
+    `(^|[\\s([{"'“‘,;|?&#_])(${SENSITIVE_PLAIN_TEXT_KEYWORDS})(["']?[ \\t]*[:=：][ \\t]*|[ \\t]+)(${QUOTED_SENSITIVE_VALUE}|\\(filled,[ \\t]*\\d+[ \\t]*chars\\)|(?:\\d{3,}(?:[ \\t-]+\\d+)*|\\d{1,2}\\/\\d{2,4})(?=$|[\\s,;|)\\]}])|\\S+)`,
     'gi',
   );
   return text.replace(pattern, (full, prefix, label, sep, value) => {
     if (/^\(filled,\s*\d+\s*chars\)$/i.test(value)) return full;
     const flags = sensitiveFieldFlags({ label });
     if (!flags.isPassword && !flags.isPayment && !flags.isIdentity) return full;
+    if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
+      const inner = value.slice(1, -1);
+      if (/^\(filled,\s*\d+\s*chars\)$/i.test(inner) || !inner) return full;
+      return `${prefix}${label}${sep}${value[0]}${maskSensitiveText(inner)}${value[0]}`;
+    }
     const isGroupedDigits = /^\d+(?:[ \t-]+\d+)+$/.test(value) || /^\d{1,2}\/\d{2,4}$/.test(value);
     if (isGroupedDigits) {
       const digitCount = (value.match(/\d/g) || []).length;
@@ -688,6 +702,7 @@ export function maskingHelpersSource(secretValues) {
     `const SENSITIVE_KOREAN_VALUE_KEYWORDS = ${JSON.stringify(SENSITIVE_KOREAN_VALUE_KEYWORDS)};`,
     `const SENSITIVE_CJK_KEYWORDS = ${JSON.stringify(SENSITIVE_CJK_KEYWORDS)};`,
     `const SENSITIVE_PLAIN_TEXT_KEYWORDS = ${JSON.stringify(SENSITIVE_PLAIN_TEXT_KEYWORDS)};`,
+    `const QUOTED_SENSITIVE_VALUE = ${JSON.stringify(QUOTED_SENSITIVE_VALUE)};`,
     `const SENSITIVE_BODY_SEPARATED_RE = ${SENSITIVE_BODY_SEPARATED_RE};`,
     `const SENSITIVE_BODY_SPACED_RE = ${SENSITIVE_BODY_SPACED_RE};`,
     `const SECRET_VALUE_MIN_LENGTH = ${JSON.stringify(SECRET_VALUE_MIN_LENGTH)};`,

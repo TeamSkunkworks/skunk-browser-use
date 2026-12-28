@@ -353,3 +353,38 @@ test('embedded value labels skip the field itself and check hidden slot ancestor
   input.assignedSlot = { nodeType: 1, tagName: 'SLOT', parentElement: hidden };
   assert.equal(flatTextOf(input, false, true, 'all', true), '');
 });
+
+
+test('quoted, JSON, URL and environment-variable credentials are masked', () => {
+  const mask = (text) => maskSensitivePlainText(redactSensitiveBodyText(text));
+  assert.equal(mask('{"password":"myplainpassword"}'), '{"password":"(filled, 15 chars)"}');
+  assert.equal(mask('password: "myplainpassword"'), 'password: "(filled, 15 chars)"');
+  assert.equal(mask('https://example.com/cb?api_key=mycustomapikey123'), 'https://example.com/cb?api_key=(filled, 17 chars)');
+  assert.equal(mask('DB_PASSWORD=myplainpassword'), 'DB_PASSWORD=(filled, 15 chars)');
+  assert.equal(mask('foo,expiry: 12/28'), 'foo,expiry: (filled, 5 chars)');
+  assert.equal(mask(mask('password: "myplainpassword"')), 'password: "(filled, 15 chars)"');
+});
+
+test('form destination helpers use inherited DOM methods when controls clobber them', () => {
+  const { formSubmitActionOf, formTargetOf, enterFormActionOf, enterFormTargetOf } = runInNewContext(
+    `${labelHelpersSource()}\n({ formSubmitActionOf, formTargetOf, enterFormActionOf, enterFormTargetOf })`, { URL },
+  );
+  const ownerDocument = { URL: 'https://example.com/' };
+  const submit = {
+    tagName: 'BUTTON', type: 'submit', ownerDocument, baseURI: ownerDocument.URL,
+    hasAttribute: () => false, getAttribute: () => null, matches: () => false,
+  };
+  const root = { querySelectorAll: () => [submit] };
+  const form = Object.assign(Object.create({
+    getAttribute(name) { return { action: '/submit', target: '_blank' }[name] || null; },
+    getRootNode() { return root; },
+  }), {
+    getAttribute: { tagName: 'INPUT' }, getRootNode: { tagName: 'INPUT' }, ownerDocument, baseURI: ownerDocument.URL,
+  });
+  submit.form = form;
+  const field = { tagName: 'INPUT', form };
+  assert.equal(formSubmitActionOf(submit, form, form), 'https://example.com/submit');
+  assert.equal(formTargetOf(submit, form), '_blank');
+  assert.equal(enterFormActionOf(field), 'https://example.com/submit');
+  assert.equal(enterFormTargetOf(field), '_blank');
+});

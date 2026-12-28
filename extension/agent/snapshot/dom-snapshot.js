@@ -1,7 +1,7 @@
 import { interactionScopeSource } from './interaction-scope.js';
 import { clipText, textHelpersSource } from '../page-tools.js';
-import { deepActiveElement, domRoots, frameDocument, isFrameElement } from './dom-traversal.js';
-import { composeFrameTexts, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
+import { deepActiveElement, domMethod, domRoots, frameDocument, isFrameElement } from './dom-traversal.js';
+import { composeFrameTexts, frameOwnerShown, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
 import {
   accessibleName, asText, computedStyleOf, flatTextOf, hasLayoutBox, hiddenElement, insideClosedDetails, isDesignModeEditor,
   isSensitiveValue, isValueControl, labelScope, maskingHelpersSource, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText,
@@ -195,7 +195,7 @@ function isSubmitControl(el) {
 }
 
 function formSubmitActionOf(submitter, form, base) {
-  const action = submitter?.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
+  const action = submitter?.hasAttribute('formaction') ? submitter.getAttribute('formaction') : domMethod(form, 'getAttribute')?.call(form, 'action');
   try {
     return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
@@ -221,14 +221,14 @@ function linkTargetOf(el) {
 }
 
 function formTargetOf(submitter, form) {
-  return submitter?.getAttribute?.('formtarget') ?? form?.getAttribute?.('target') ?? baseTargetOf(submitter || form);
+  return submitter?.getAttribute?.('formtarget') ?? domMethod(form, 'getAttribute')?.call(form, 'target') ?? baseTargetOf(submitter || form);
 }
 
 function enterFormTargetOf(el) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
-  const root = form.getRootNode();
-  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+  const root = domMethod(form, 'getRootNode')?.call(form) || form.ownerDocument;
+  for (const candidate of root?.querySelectorAll('button, input[type="submit" i], input[type="image" i]') || []) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
     return candidate.matches(':disabled') ? '' : formTargetOf(candidate, form);
   }
@@ -239,9 +239,9 @@ function enterFormActionOf(el, cache) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
   if (cache && cache.has(form)) return cache.get(form);
-  const root = form.getRootNode();
+  const root = domMethod(form, 'getRootNode')?.call(form) || form.ownerDocument;
   let action;
-  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+  for (const candidate of root?.querySelectorAll('button, input[type="submit" i], input[type="image" i]') || []) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
     action = candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
     break;
@@ -348,7 +348,7 @@ export function areaLayoutHelpersSource() {
 
 export function labelHelpersSource(secretValues = []) {
   const fns = [
-    collapseObservationLineBreaks, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf,
+    domMethod, collapseObservationLineBreaks, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf,
     isAllowedNavigationTarget, baseTargetOf, linkTargetOf, formTargetOf, enterFormTargetOf, enterFormActionOf,
     imageMapHostOf, areaRectOf, elementRectOf,
   ];
@@ -1386,7 +1386,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         for (const frame of frames) {
           if (!isFrameElement(frame)) continue;
-          if (insideClosedDetails(frame)) {
+          if (insideClosedDetails(frame) || !frameOwnerShown(frame, blockedBy)) {
             const hiddenInner = frameDocument(frame);
             if (hiddenInner) {
               for (const hiddenRoot of domRoots(hiddenInner, frameDocument)) recordSnapshotRoot(hiddenRoot);

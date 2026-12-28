@@ -1,7 +1,8 @@
 import { clipText, redactNetUrl } from '../page-tools.js';
 import { frameDocument, isFrameElement } from './dom-traversal.js';
-import { redactSensitiveBodyText } from './snapshot-masking.js';
-import { composePageText } from './snapshot-page-text.js';
+import { computedStyleOf, hasLayoutBox, hiddenElement, insideClosedDetails, parentNodeOf, redactSensitiveBodyText } from './snapshot-masking.js';
+import { composePageText, zeroAreaClip } from './snapshot-page-text.js';
+import { createInteractionScope } from './interaction-scope.js';
 
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
@@ -71,6 +72,16 @@ export function isNonEmptyFrameDoc(doc, onSkippedShadow) {
   return false;
 }
 
+export function frameOwnerShown(frame, blockedBy) {
+  const box = frame.getBoundingClientRect();
+  if (!hasLayoutBox(frame, box) || insideClosedDetails(frame)) return false;
+  for (let node = frame; node; node = parentNodeOf(node)) {
+    const style = computedStyleOf(node);
+    if (hiddenElement(node) || style?.opacity === '0' || zeroAreaClip(style)) return false;
+  }
+  return !frame.ownerDocument || !blockedBy(frame);
+}
+
 export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = MAX_FRAME_TEXTS } = {}) {
   const blocks = [];
   const skipped = [];
@@ -80,6 +91,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   let skippedFrame = false;
   let skippedShadow = false;
   let hitShadowLimit = false;
+  const blockedBy = createInteractionScope();
 
   function markSkippedShadow() {
     skippedShadow = true;
@@ -105,12 +117,11 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
         return;
       }
       remainingFrames -= 1;
+      if (!frameOwnerShown(node, blockedBy)) continue;
       const inner = frameDocument(node);
       if (!inner) continue;
       const blank = inner.URL === 'about:blank';
       if (blank) blankOrder += 1;
-      const box = node.getBoundingClientRect();
-      if (!(box.width >= 1 && box.height >= 1)) continue;
       if (blocks.length < max) {
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
@@ -134,7 +145,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
 export function frameTextHelpersSource() {
   return [
     frameLabelHelpersSource(),
-    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
+    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, frameOwnerShown, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
     `const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};`,
     `const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};`,
     `const MAX_FRAME_VISITS = ${MAX_FRAME_VISITS};`,

@@ -6,7 +6,7 @@ export function interactionScopeSource() {
   return `(() => { ${helpers.join('\n')} return ${createInteractionScope}; })()`;
 }
 
-function createInteractionScope(options = {}) {
+export function createInteractionScope(options = {}) {
   const modalCache = new WeakMap();
   const rootsForDoc = typeof options?.rootsOf === 'function' ? options.rootsOf : null;
 

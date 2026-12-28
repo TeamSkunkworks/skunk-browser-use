@@ -107,3 +107,18 @@ test('an empty shadow root in an omitted blank frame reports only the text limit
   assert.deepEqual(composeFrameTexts(doc(frames), { max: 1 }), [...expected, incomplete]);
   assert.equal(shadowReads, 0);
 });
+
+
+test('frame text excludes hidden and inert frame owners', () => {
+  const hidden = frame(doc([], 'hidden-frame-content'));
+  const invisible = frame(doc([], 'invisible-frame-content'));
+  const inert = frame(doc([], 'inert-frame-content'));
+  const visible = frame(doc([], 'visible-frame-content'));
+  const main = doc([hidden, invisible, inert, visible]);
+  main.defaultView = { getComputedStyle(node) {
+    return { opacity: node === hidden ? '0' : '1', visibility: node === invisible ? 'hidden' : 'visible', display: 'block' };
+  } };
+  for (const owner of [hidden, invisible, inert, visible]) Object.assign(owner, { ownerDocument: main });
+  inert.inert = true;
+  assert.deepEqual(composeFrameTexts(main), ['[frame about:blank]\nvisible-frame-content']);
+});
