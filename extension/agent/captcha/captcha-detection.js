@@ -256,6 +256,7 @@ export function detectCaptchaWidgets() {
     const label = String(el.getAttribute('aria-label') || el.textContent || '').slice(0, 160);
     if (!HUMAN_LABEL_PATTERN.test(label)) continue;
     const checked = isCheckboxCheckedElement(el);
+    if (!checked && !isVisibleElement(el)) continue;
     const target = widgets.find((w) => w.kind === fallbackKind && w.checkboxChecked === null);
     if (target) {
       target.seen = true;
