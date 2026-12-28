@@ -2901,6 +2901,40 @@ for (const [mode, options, note] of [
   });
 }
 
+for (const done of [false, true]) {
+  test(`partial token usage exceeds the budget (done: ${done})`, { timeout: 3000 }, async () => {
+    setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
+    const cdp = new MockCdpController();
+    const reports = [];
+    const loop = new AgentLoop({ cdpController: cdp, maxTokens: 50 });
+    loop.confirmUnmeteredContinuation = async () => assert.fail('the known usage already exceeds the budget');
+    loop.enterPause = async () => assert.fail('the known usage already exceeds the budget');
+    const bridgeClient = {
+      async queryAction() {
+        return {
+          success: true,
+          requestId: 'partial-budget',
+          action: done ? { action: 'done', message: 'Done' } : { action: 'click', ref: 2 },
+          usage: { minimumTotalTokens: 60, incomplete: true },
+        };
+      },
+      reportActionExecution(_runId, requestId, { status, code }) {
+        reports.push([requestId, status, code]);
+      },
+    };
+    const result = await loop.start({ goal: 'Check items', targetTabId: 128, bridgeClient });
+    assert.equal(result.success, done);
+    assert.equal(loop.totalTokens, 60);
+    assert.deepEqual(cdp.executedActions, []);
+    if (done) {
+      assert.deepEqual(reports, []);
+    } else {
+      assert.equal(result.outcome, 'paused_budget');
+      assert.deepEqual(reports, [['partial-budget', 'skipped', 'budget_limit']]);
+    }
+  });
+}
+
 describe('Codex CLI token budget', () => {
   let releaseWindowsPsLock = () => {};
 
