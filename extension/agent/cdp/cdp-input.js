@@ -1021,7 +1021,7 @@ export async function hover(controller, tabId, { ref, frameId, sessionId }) {
           const frames = flattenFrameTree(frameTree);
           for (let i = 0; i < depth; i++) id = frames.find((frame) => frame.id === id)?.parentId;
           let parentId = frames.find((frame) => frame.id === id)?.parentId;
-          if (ownerTarget.sessionId && id === frameTree.frame.id) {
+          if (ownerTarget.sessionId && frameTree?.frame?.id && id === frameTree.frame.id) {
             const parentSessionId = controller.frameSessionsFor(target).get(ownerTarget.sessionId)?.parentSessionId;
             ownerTarget = parentSessionId ? childTarget(target, parentSessionId) : target;
             frameTree = undefined;
