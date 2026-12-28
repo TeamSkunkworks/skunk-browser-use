@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'scheduledWatchTabs';
+export const SCHEDULED_WATCH_TABS_STORAGE_KEY = 'scheduledWatchTabs';
 
 const validTabId = (value) => Number.isInteger(value) && value > 0;
 
@@ -12,14 +12,14 @@ export function createScheduledWatchTabRegistry({ storage, tabs, isOwnerActive =
   }
 
   async function readTabs() {
-    const stored = await storage.get(STORAGE_KEY);
-    return Array.isArray(stored[STORAGE_KEY])
-      ? stored[STORAGE_KEY].filter((item) => validTabId(item?.tabId) && validTabId(item?.ownerTabId))
+    const stored = await storage.get(SCHEDULED_WATCH_TABS_STORAGE_KEY);
+    return Array.isArray(stored[SCHEDULED_WATCH_TABS_STORAGE_KEY])
+      ? stored[SCHEDULED_WATCH_TABS_STORAGE_KEY].filter((item) => validTabId(item?.tabId) && validTabId(item?.ownerTabId))
       : [];
   }
 
   async function writeTabs(items) {
-    await storage.set({ [STORAGE_KEY]: items });
+    await storage.set({ [SCHEDULED_WATCH_TABS_STORAGE_KEY]: items });
   }
 
   function register(tabId, ownerTabId) {
