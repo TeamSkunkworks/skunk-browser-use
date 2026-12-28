@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isMainModule } from '../bridge/core/main-module.js';
 import { findTestGroupConflicts, loadTestManifest } from './test-manifest.js';
 
 function ciTestGroups(root) {
@@ -96,7 +97,7 @@ export function checkTestRegistry(root) {
 
 const USAGE = 'Usage: node scripts/check-test-registry.js [--help|-h]';
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(USAGE);
