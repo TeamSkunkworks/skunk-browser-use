@@ -629,12 +629,12 @@ export async function runMcpStdio({
             skipHeader = false;
             headerScan = null;
             ended = true;
-            if (!finished.truncated) {
-              const lineBytes = Buffer.byteLength(finished.text);
-              const jsonStart = finished.text[0] === '{' || finished.text[0] === '[';
-              if (jsonStart && lineBytes <= STDIO_BODY_LIMIT) handleText(finished.text);
-              else if (jsonStart) emit(rpcError(null, -32600, 'Request too large'));
-              else if (lineBytes <= STDIO_HEADER_LIMIT) handleText(finished.text);
+            const jsonStart = finished.text[0] === '{' || finished.text[0] === '[';
+            const lineBytes = finished.truncated ? Infinity : Buffer.byteLength(finished.text);
+            if (jsonStart && lineBytes > STDIO_BODY_LIMIT) {
+              emit(rpcError(null, -32600, 'Request too large'));
+            } else if (jsonStart || lineBytes <= STDIO_HEADER_LIMIT) {
+              handleText(finished.text);
             }
             break;
           }

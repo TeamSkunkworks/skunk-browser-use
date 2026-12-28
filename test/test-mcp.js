@@ -3834,6 +3834,54 @@ test('stdio framing discards body when headers before Content-Length exceed the 
   }
 });
 
+test('stdio framing reports Request too large for oversized JSON lines during skipHeader recovery', async () => {
+  const oversizedHeader = `X-Pad: ${'a'.repeat(STDIO_HEADER_LIMIT + 100)}\r\n`;
+  const bigJson = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', pad: 'p'.repeat(STDIO_BODY_LIMIT + 100) });
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' });
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(oversizedHeader);
+      yield Buffer.from(`${bigJson}\n`);
+      yield Buffer.from(`${ok}\n`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [2]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } },
+    { jsonrpc: '2.0', id: 2, result: {} },
+  ]);
+
+  const nonJsonPosted = [];
+  const nonJsonWrites = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(oversizedHeader);
+      yield Buffer.from(`${'x'.repeat(STDIO_BODY_LIMIT + 100)}\n`);
+      yield Buffer.from(`${ok}\n`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      nonJsonPosted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => nonJsonWrites.push(message),
+  });
+  assert.deepEqual(nonJsonPosted, [2]);
+  assert.deepEqual(nonJsonWrites, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: 2, result: {} },
+  ]);
+});
+
 test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
   resetMcpHub();
   setMcpTimeouts({ run_goal: 20, run_stop: 100 });
