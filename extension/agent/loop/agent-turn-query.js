@@ -269,6 +269,12 @@ export async function queryTurnAction(loop, state, { snapshot, document, stepBac
     }
   };
 
+  const budgetReason = loop.tokenBudgetReason();
+  if (unavailable && budgetReason && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
+    skip('budget_limit');
+    return { result: loop.stopForTokenBudget(snapshot, budgetReason) };
+  }
+
   if (loop.pauseRequested) {
     pauseAndRestoreTurn(loop, skip, stepBackup, restoreOptions);
     await loop.enterPause();
