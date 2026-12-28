@@ -32,11 +32,12 @@ function usageError(message) {
 
 function scalar(value) {
   const trimmed = String(value).trim();
-  const quoted = (trimmed.startsWith("'") && trimmed.endsWith("'"))
-    || (trimmed.startsWith('"') && trimmed.endsWith('"'));
-  if (quoted && trimmed.length >= 2) return trimmed.slice(1, -1);
-  const comment = trimmed.indexOf(' #');
-  return comment === -1 ? trimmed : trimmed.slice(0, comment).trim();
+  const quoted = trimmed.match(/^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")/);
+  if (quoted) {
+    const suffix = trimmed.slice(quoted[1].length);
+    if (!suffix || /^[ \t]+#/.test(suffix)) return quoted[1].slice(1, -1);
+  }
+  return trimmed.replace(/[ \t]+#.*$/, '').trimEnd();
 }
 
 function assertRepo(repo) {
@@ -313,12 +314,13 @@ function workflowName(yaml) {
   throw new Error('워크플로 이름이 없습니다.');
 }
 
-function parseJobs(yaml) {
+function parseWorkflow(yaml) {
   const lines = yaml.split(/\r?\n/);
   const start = lines.findIndex((line) => line === 'jobs:');
   if (start === -1) throw new Error('jobs 블록이 없습니다.');
   const jobs = [];
   let current = null;
+  let end = lines.length;
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.trim() === '' || line.trim().startsWith('#')) {
@@ -331,12 +333,19 @@ function parseJobs(yaml) {
       jobs.push(current);
       continue;
     }
-    if (!line.startsWith(' ')) break;
+    if (!line.startsWith(' ')) {
+      end = i;
+      break;
+    }
     if (!current) throw new Error('작업 정의를 읽지 못했습니다.');
     current.lines.push(line);
   }
   if (jobs.length === 0) throw new Error('작업이 없습니다.');
-  return jobs;
+  return {
+    header: lines.slice(0, start).join('\n'),
+    jobs,
+    footer: lines.slice(end).join('\n'),
+  };
 }
 
 function explicitName(lines) {
@@ -402,7 +411,7 @@ function expandJob(job) {
 }
 
 export function jobCheckNames(yaml) {
-  const names = parseJobs(yaml).flatMap(expandJob);
+  const names = parseWorkflow(yaml).jobs.flatMap(expandJob);
   if (new Set(names).size !== names.length) throw new Error('검사 이름이 중복됩니다.');
   return names;
 }
@@ -416,7 +425,7 @@ export function workflowContract(ciYaml) {
   const ciChecks = [];
   const docsChecks = [];
   const seen = new Set();
-  for (const job of parseJobs(ciYaml)) {
+  for (const job of parseWorkflow(ciYaml).jobs) {
     const names = expandJob(job);
     for (const name of names) {
       if (seen.has(name)) throw new Error('검사 이름이 중복됩니다.');
@@ -923,24 +932,13 @@ function gateInputChanges(client, baseSha, headSha) {
   return inputs;
 }
 
-function splitWorkflow(yaml) {
-  const normalized = normalizeSource(yaml);
-  const lines = normalized.split('\n');
-  const start = lines.findIndex((line) => line === 'jobs:');
-  if (start === -1) return null;
-  return {
-    header: lines.slice(0, start).join('\n'),
-    jobs: parseJobs(normalized),
-  };
-}
-
 function changedCiCheckNames(baseCi, headCi) {
   if (baseCi === headCi) return new Set();
   if (baseCi == null || headCi == null) return null;
   try {
-    const base = splitWorkflow(baseCi);
-    const head = splitWorkflow(headCi);
-    if (!base || !head || base.header !== head.header) return null;
+    const base = parseWorkflow(baseCi);
+    const head = parseWorkflow(headCi);
+    if (base.header !== head.header || base.footer !== head.footer) return null;
     const baseById = new Map(base.jobs.map((job) => [job.id, job]));
     const headById = new Map(head.jobs.map((job) => [job.id, job]));
     if (baseById.size !== headById.size) return null;

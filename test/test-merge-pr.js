@@ -184,6 +184,15 @@ test('matrix job names stay in axis order and unknown matrix forms fail closed',
   assert.throws(() => jobCheckNames(yaml.replace('node:', 'include:')), /include\/exclude/);
 });
 
+test('quoted workflow scalars preserve content and discard trailing comments', () => {
+  const ci = readRepo('.github/workflows/ci.yml')
+    .replace('name: CI', "name: 'CI' # main workflow 'label'")
+    .replace('  lint:', '  lint:\n    name: "Lint # check" # lint job')
+    .replace("if: needs.changes.outputs.code == 'true'", "if: \"needs.changes.outputs.code == 'true'\" # code only");
+  assert.ok(jobCheckNames(ci).includes('Lint # check'));
+  assert.ok(workflowContract(ci).ciChecks.some((check) => check.name === 'Lint # check' && check.workflow === 'CI'));
+});
+
 test('invalid changes path filter or job condition refuses to choose required checks', () => {
   const ci = readRepo('.github/workflows/ci.yml');
   assert.throws(() => workflowContract(ci.replace('case "$file" in', 'case "$other" in')), /경로 필터/);
@@ -1419,6 +1428,29 @@ test('bootstrap cannot waive an edited security job when other CI jobs remain tr
   const reviewed = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
   assert.equal(reviewed.blockers[0]?.code, 'security-check-changed');
   assert.deepEqual(calls, []);
+});
+
+test('bootstrap rejects top-level settings added or changed after the jobs block', () => {
+  const workflow = '.github/workflows/ci.yml';
+  for (const [baseSuffix, headSuffix] of [
+    ['', '\nenv:\n  NODE_OPTIONS: --require=./hook.js\n'],
+    ['', '\ndefaults:\n  run:\n    shell: bash\n'],
+    ['\nenv:\n  DEBUG: foo\n', '\nenv:\n  DEBUG: bar\n'],
+    ['\nenv:\n  DEBUG: foo\n', ''],
+  ]) {
+    const { calls, client } = gateClient({
+      files: () => [workflow],
+      gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
+      file: (filePath, ref) => filePath === workflow
+        ? readRepo(filePath) + (ref === SHA ? headSuffix : baseSuffix)
+        : readRepo(filePath),
+      jobs: () => assert.fail('Changed workflow-level settings invalidate all checks.'),
+    });
+    const result = runMerge(['12', '--dry-run', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+    assert.equal(result.ok, false);
+    assert.equal(result.blockers[0]?.code, 'no-unchanged-checks');
+    assert.deepEqual(calls, []);
+  }
 });
 
 test('adding a separate security.yml cannot replace or waive the trusted security job', () => {
