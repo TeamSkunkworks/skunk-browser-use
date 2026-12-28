@@ -1,4 +1,4 @@
-import { createScheduledWatchTabRegistry } from './schedule/scheduled-watch-tabs.js';
+import { createScheduledWatchTabRegistry, SCHEDULED_WATCH_TABS_STORAGE_KEY } from './schedule/scheduled-watch-tabs.js';
 import { SchedulerManager } from './schedule/scheduler.js';
 import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './schedule/scheduled-runner.js';
 import { createScheduledNotifications } from './schedule/scheduled-notifications.js';
@@ -656,6 +656,8 @@ async function cleanupScheduledWatchTabIds(attemptedIds, { clearCheckState = fal
   return remainingTabIds;
 }
 
+const pendingPanelWatchTabUrls = new Set();
+
 async function recoverScheduledWatchState() {
   const session = chrome.storage?.session;
   const stored = session?.get
@@ -667,8 +669,23 @@ async function recoverScheduledWatchState() {
   );
   const markerUrl = chrome.runtime.getURL(WATCH_TAB_PATH);
   const markerTabs = await chrome.tabs.query({ url: `${markerUrl}*` });
+  const pendingDuringQuery = new Set(pendingPanelWatchTabUrls);
+  const panelStored = session?.get ? await session.get(SCHEDULED_WATCH_TABS_STORAGE_KEY) : {};
+  const panelWatchTabIds = new Set(
+    (Array.isArray(panelStored[SCHEDULED_WATCH_TABS_STORAGE_KEY]) ? panelStored[SCHEDULED_WATCH_TABS_STORAGE_KEY] : [])
+      .map((item) => item?.tabId)
+      .filter((tabId) => Number.isInteger(tabId)),
+  );
   for (const tab of markerTabs) {
-    if (Number.isInteger(tab.id) && tab.url?.startsWith(`${markerUrl}?token=`)) tabIds.add(tab.id);
+    if (
+      Number.isInteger(tab.id)
+      && tab.url?.startsWith(`${markerUrl}?token=`)
+      && !pendingDuringQuery.has(tab.url)
+      && !pendingPanelWatchTabUrls.has(tab.url)
+      && !panelWatchTabIds.has(tab.id)
+    ) {
+      tabIds.add(tab.id);
+    }
   }
   return cleanupScheduledWatchTabIds([...tabIds], { clearCheckState: true });
 }
@@ -863,14 +880,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const operation = (async () => {
       const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const markerUrl = `${chrome.runtime.getURL(WATCH_TAB_PATH)}?token=${token}`;
-      const tab = await chrome.tabs.create({ url: markerUrl, active: false });
+      pendingPanelWatchTabUrls.add(markerUrl);
+      let tab;
       try {
+        tab = await chrome.tabs.create({ url: markerUrl, active: false });
         if (!(await scheduledWatchTabs.register(tab.id, message.ownerTabId))) throw new Error('inactive_owner');
         await chrome.tabs.update(tab.id, { url: message.url, active: false });
         return tab.id;
       } catch (error) {
-        await chrome.tabs.remove(tab.id).catch(() => {});
+        if (Number.isInteger(tab?.id)) await chrome.tabs.remove(tab.id).catch(() => {});
         throw error;
+      } finally {
+        pendingPanelWatchTabUrls.delete(markerUrl);
       }
     })();
     operation.then((tabId) => sendResponse({ ok: true, tabId }), () => sendResponse({ ok: false }));
