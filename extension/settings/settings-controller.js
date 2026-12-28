@@ -1,6 +1,7 @@
 import { effectiveTheme, normalizeThemePreference } from '../ui/ui-theme.js';
 import { chooseBridgeTokenFile } from '../connection/bridge-token-file.js';
 import { DuplicateShortcutError } from '../schedule/scheduler.js';
+import { containsSecretReference } from '../schedule/scheduled-runner.js';
 import { parseResultSchemaInput } from '../shared/result-schema.js';
 import { fillMetricsRows } from '../history/metrics-table.js';
 import { HISTORY_SETTING_KEYS, normalizeHistorySettings } from '../history/run-history.js';
@@ -825,6 +826,10 @@ export function createSettingsController({ state, dom, services, api }) {
         return;
       }
       const resultSchema = parsedSchema.schema;
+      if (resultSchema && (containsSecretReference(resultSchema) || state.secretVault.containsValue(resultSchema))) {
+        showFormError(t('sched.err.secretSchema'));
+        return;
+      }
       const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
       const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
         : runsGoal && formCloseTabs;

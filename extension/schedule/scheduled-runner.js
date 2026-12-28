@@ -9,7 +9,7 @@ const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
 export function containsSecretReference(value) {
   if (typeof value === 'string') return SECRET_PLACEHOLDER.test(value);
   if (Array.isArray(value)) return value.some(containsSecretReference);
-  if (value && typeof value === 'object') return Object.values(value).some(containsSecretReference);
+  if (value && typeof value === 'object') return Object.entries(value).some(([key, item]) => containsSecretReference(key) || containsSecretReference(item));
   return false;
 }
 
