@@ -134,6 +134,12 @@ test('상위 네이티브 모달의 ::backdrop이 비활성화돼도 오버라�
     { visibility: 'hidden' },
     { width: '0px' },
     { height: '0px' },
+    { left: '20px' },
+    { position: 'absolute' },
+    { transform: 'matrix(0, 0, 0, 0, 0, 0)' },
+    { clipPath: 'inset(100%)' },
+    { clip: 'rect(0px, 0px, 0px, 0px)' },
+    { marginTop: '20px' },
     { top: 'auto', right: 'auto', bottom: 'auto', left: 'auto' },
   ]) {
     const dialogA = createElement('dialog', {
@@ -270,7 +276,7 @@ test('상위에 열린 popover나 네이티브 모달 안의 뷰포트 밖 컨�
   assert.equal(loadCreateInteractionScope()({ rootsOf: () => [docWithNativeTop] })(nativeOffscreenBtn), '');
 });
 
-test('native dialog pointer-events override applies to and restores document and shadow root sheets', () => {
+test('네이티브 모달의 pointer-events 오버라이드는 문서와 Shadow DOM 스타일시트를 적용하고 복구한다', () => {
   const dialogA = createElement('dialog', { nativeModal: true });
   const dialogB = createElement('dialog', { nativeModal: true, style: { pointerEvents: 'none' } });
   const initialDocumentSheet = {};
@@ -306,4 +312,22 @@ test('native dialog pointer-events override applies to and restores document and
   }
   assert.deepEqual(Array.from(doc.adoptedStyleSheets), [initialDocumentSheet]);
   assert.deepEqual(Array.from(shadowRoot.adoptedStyleSheets), [initialShadowSheet]);
+});
+
+test('문서의 clientWidth와 clientHeight가 0이면 유효한 뷰포트 크기를 사용한다', () => {
+  const modal = createElement('div', {
+    attrs: { role: 'dialog', 'aria-modal': 'true' },
+    rect: createRect(0, 0, 1280, 800),
+  });
+  const button = createElement('button', { rect: createRect(120, 120, 220, 160) });
+  const doc = createDoc({
+    width: 0,
+    height: 0,
+    innerWidth: 1280,
+    innerHeight: 800,
+    modals: [modal],
+    elementFromPoint: () => button,
+  });
+  attachChild(doc.body, button, doc);
+  assert.equal(loadCreateInteractionScope()({ rootsOf: () => [doc] })(button), '');
 });

@@ -45,8 +45,8 @@ function createInteractionScope(options = {}) {
   function viewportSize(doc, fallback = Infinity) {
     const view = doc.defaultView;
     return {
-      width: doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? fallback,
-      height: doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? fallback,
+      width: [doc.documentElement?.clientWidth, view?.visualViewport?.width, view?.innerWidth].find((value) => value > 0) ?? fallback,
+      height: [doc.documentElement?.clientHeight, view?.visualViewport?.height, view?.innerHeight].find((value) => value > 0) ?? fallback,
     };
   }
 
@@ -93,6 +93,11 @@ function createInteractionScope(options = {}) {
       const backdropHeight = Number.parseFloat(backdrop.height);
       return backdrop.pointerEvents === 'none' || backdrop.display === 'none' ||
         (backdrop.visibility != null && backdrop.visibility !== 'visible') ||
+        (backdrop.position && backdrop.position !== 'fixed') ||
+        (backdrop.transform && backdrop.transform !== 'none') ||
+        (backdrop.clipPath && backdrop.clipPath !== 'none') ||
+        (backdrop.clip && backdrop.clip !== 'auto') ||
+        [backdrop.marginTop, backdrop.marginRight, backdrop.marginBottom, backdrop.marginLeft].some((margin) => Number.parseFloat(margin) > 0) ||
         (Number.isFinite(backdropWidth) && backdropWidth < width) ||
         (Number.isFinite(backdropHeight) && backdropHeight < height) ||
         [backdrop.top, backdrop.right, backdrop.bottom, backdrop.left].some((inset) =>
