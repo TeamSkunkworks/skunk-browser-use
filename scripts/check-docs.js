@@ -3,7 +3,6 @@ import path from 'node:path';
 import { isMainModule } from '../bridge/core/main-module.js';
 
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
-const LINK = /!?\[[^\]]*\]\(([^)]+)\)/g;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
 function scanFences(text) {
@@ -60,6 +59,46 @@ function stripInlineCode(text) {
   }).join('');
 }
 
+function* linkMatches(text) {
+  const pattern = /!?\[([^\]]*)\]\(/g;
+  let match;
+  while ((match = pattern.exec(text))) {
+    const start = pattern.lastIndex;
+    let cursor = start;
+    while (/\s/.test(text[cursor] ?? '')) cursor++;
+    if (text[cursor] === '<') {
+      cursor = text.indexOf('>', cursor + 1);
+      if (cursor === -1) continue;
+      cursor++;
+    }
+    let depth = 1;
+    for (; cursor < text.length; cursor++) {
+      if (depth === 1 && /\s/.test(text[cursor - 1] ?? '') && ['"', "'"].includes(text[cursor])) {
+        const title = text.slice(cursor).match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=\s*\))/);
+        if (title) {
+          cursor += title[0].length - 1;
+          continue;
+        }
+      }
+      if (text[cursor] === '(') depth++;
+      else if (text[cursor] === ')' && --depth === 0) break;
+    }
+    if (depth !== 0) continue;
+    pattern.lastIndex = cursor + 1;
+    yield { index: match.index, end: cursor + 1, label: match[1], raw: text.slice(start, cursor) };
+  }
+}
+
+function linkLabels(text) {
+  let result = '';
+  let offset = 0;
+  for (const match of linkMatches(text)) {
+    result += text.slice(offset, match.index) + match.label;
+    offset = match.end;
+  }
+  return result + text.slice(offset);
+}
+
 function headingAnchors(text, visible) {
   const source = text.split('\n');
   const lines = visible.split('\n');
@@ -70,7 +109,7 @@ function headingAnchors(text, visible) {
     const setext = lines[i].trim() && /^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[i + 1] ?? '');
     if (!atx && !setext) continue;
     const title = atx ? source[i].slice(atx[0].length).replace(/[ \t]+#+[ \t]*$/, '') : source[i];
-    const base = title.replace(LINK, (link) => link.slice(link.indexOf('[') + 1, link.indexOf(']')))
+    const base = linkLabels(title)
       .trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '').replace(/\s/g, '-');
     let count = counts.get(base) ?? 0;
     let anchor = count ? `${base}-${count}` : base;
@@ -92,7 +131,7 @@ function destination(raw) {
 
 function isInside(root, target) {
   const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
 function labelOf(root, file) {
@@ -112,8 +151,8 @@ function linkProblemsOf(scan, file, root, exists) {
   const problems = [];
   const visible = stripInlineCode(scan.visible);
   let anchors;
-  for (const match of visible.matchAll(LINK)) {
-    const dest = destination(match[1]);
+  for (const match of linkMatches(visible)) {
+    const dest = destination(match.raw);
     if (!dest || dest === '#' || dest.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(dest)) continue;
     if (dest.startsWith('#')) {
       anchors ??= headingAnchors(scan.visible, visible);
