@@ -123,7 +123,7 @@ export async function observeTurn(loop, state, { abortController, discardObserva
     }
     if (decision.status !== 'allow') {
       const reason = decision.reason || '미확인 출처에서 실행을 계속하지 않고 중지했습니다.';
-      const outcome = decision.status === 'stop' ? 'error' : decision.status === 'needs_confirm' ? 'needs_confirm' : 'stopped';
+      const outcome = loop.isStopped ? loop.stopOutcome : decision.status === 'needs_confirm' ? 'needs_confirm' : 'stopped';
       loop.stop(reason, outcome);
       return { result: { success: false, outcome, reason } };
     }

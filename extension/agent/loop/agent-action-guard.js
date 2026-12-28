@@ -349,7 +349,7 @@ export class AgentActionGuard {
         status: t('step.status.confirm'),
       });
       this.onStatusChange({ status: 'error', text: reason });
-      this.stop(reason);
+      this.stop(reason, 'needs_confirm');
       return { status: 'needs_confirm', reason };
     }
     if (this.pauseRequested()) return { status: 'paused' };
