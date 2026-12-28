@@ -155,6 +155,21 @@ test('a denied token file still reports the token state', async (t) => {
   assert.equal(dom.advancedConnection.open, true);
 });
 
+test('a newly read token file reports offline consistently while the bridge is down', async (t) => {
+  const { controller, bridgeClient, state, dom, setTokenFile } = loadReconnect(t);
+  bridgeClient.token = '';
+  dom.drawerTokenInput.value = '';
+  setTokenFile('valid-file-token');
+
+  assert.equal(await controller.connectBridgeOnce(false), false);
+  assert.equal(state.currentConnectionState, 'offline');
+  assert.equal(dom.advancedConnection.open, false);
+
+  assert.equal(await controller.connectBridgeOnce(false), false);
+  assert.equal(state.currentConnectionState, 'offline');
+  assert.equal(dom.advancedConnection.open, false);
+});
+
 async function capBackoff({ state, controller, bridgeClient, pending }) {
   bridgeClient.isConnected = false;
   bridgeClient.failConnect = true;

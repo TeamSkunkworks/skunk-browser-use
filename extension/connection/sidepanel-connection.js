@@ -313,7 +313,6 @@ export function createConnectionController({
         return await openSocket();
       } catch {
         if (revision !== bridgeClient.endpointRevision) return false;
-        tokenMismatch = true;
       }
     } else if (fetched?.denied) {
       tokenMismatch = true;
