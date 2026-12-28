@@ -588,12 +588,11 @@ export async function childFrameHostId(controller, target, cand, commandOptions)
   return cand.child?.frameId || '';
 }
 
-export async function childFrameHostVisible(controller, target, cand, frameParents, commandOptions, cache) {
+export async function childFrameHostVisible(controller, target, cand, frameParents, commandOptions, cache, rootId) {
+  if (!rootId) return null;
   const frameId = await controller.childFrameHostId(target, cand, commandOptions);
   if (!frameId) return null;
   const ownerTargets = controller.frameOwnerTargets(target, cand);
-  const rootId = Array.from(frameParents).find(([, parentId]) => !parentId)?.[0];
-  if (!rootId) return null;
   const parents = new Map(frameParents);
   const remember = (node, parentId) => {
     if (!node?.frame?.id) return;
@@ -603,7 +602,8 @@ export async function childFrameHostVisible(controller, target, cand, frameParen
     for (const child of node.childFrames || []) remember(child, id);
   };
   remember(cand.localTree);
-  const remaining = ownerTargets.filter((owner) => owner.sessionId).values();
+  const localSessionId = cand.localTree?.frame?.id && cand.child?.sessionId;
+  const remaining = ownerTargets.filter((owner) => owner.sessionId && owner.sessionId !== localSessionId).values();
   const seen = new Set();
   let current = frameId;
   let unknown = false;

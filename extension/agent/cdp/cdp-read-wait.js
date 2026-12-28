@@ -274,7 +274,7 @@ export async function textInChildFrames(controller, target, text, commandOptions
     filter: (frameUrl) => readableFrameUrl(frameUrl) && (!sourceAllowed || sourceAllowed(frameUrl)),
     timeoutMs: FRAME_READ_TIMEOUT_MS,
     commandOptions: hostCommandOptions,
-    admit: (cand, frameParents) => controller.childFrameHostVisible(target, cand, frameParents, hostCommandOptions, hostShown),
+    admit: (cand, frameParents, rootId) => controller.childFrameHostVisible(target, cand, frameParents, hostCommandOptions, hostShown, rootId),
   }, async (scope, meta) => {
     if (!scope.contextId && !sourceAllowed && controller.storedSecretsByTab.get(target.tabId)?.size) {
       const isolated = await controller.scopeFor(scope.target, {
