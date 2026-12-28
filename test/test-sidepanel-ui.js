@@ -5749,6 +5749,28 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
   }),
 );
 
+run('언어: 실행 중 대기열 상태와 버튼 및 이미지 개수 문구를 갱신한다', () =>
+  openSidepanel({ bridge: snapshotForever() }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForCount(page, '.step', 1);
+    await pasteImages(page, [{ width: 32, height: 32 }]);
+    await waitForCount(page, '.attachment-item', 1);
+    await submitGoal(page, '다음 요청');
+    await waitForText(page, '#submitQueueStatus', '대기 중인 요청 1개');
+    const row = page.locator('#submitQueueList li').first();
+    assert.equal(await row.locator('p').textContent(), '다음 요청 · 이미지 1개');
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#submitQueueStatus', '1 queued requests');
+    assert.equal(await row.locator('p').textContent(), '다음 요청 · 1 images');
+    assert.equal(await row.locator('[data-queue-action="queue.edit"]').getAttribute('aria-label'), 'Request 1: Edit');
+    assert.equal(await row.locator('[data-queue-action="queue.delete"]').textContent(), 'Delete');
+    await page.click('#btnCloseSettings');
+    await page.click('#btnStop');
+  }),
+);
+
 run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저장된다', () =>
   openSidepanel({ bridge: snapshotForever() }, async (page) => {
     await waitForReady(page);

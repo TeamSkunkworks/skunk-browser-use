@@ -268,7 +268,7 @@ export function createSettingsController({ state, dom, services, api }) {
   function applySendKey(value) {
     state.sendKey = value === 'mod-enter' ? value : 'enter';
     setRadioValue('sendKey', state.sendKey);
-    renderSendKeyHints();
+    api.renderSubmitControls();
   }
 
   const themeQuery = globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null;
@@ -293,7 +293,7 @@ export function createSettingsController({ state, dom, services, api }) {
     }
     renderConfirmRiskyActionsUI();
     api.renderPromptPlaceholder();
-    renderSendKeyHints();
+    api.renderSubmitControls();
     renderDefaultModelOption();
     renderEffortOptions();
     renderGrokAvailability();

@@ -125,6 +125,7 @@ function setup() {
   diagResult.classList.add('hidden');
   const inserted = [];
   let submittedValues = null;
+  let submitControlRenders = 0;
   const context = {
     document: doc,
     t,
@@ -137,6 +138,7 @@ function setup() {
     promptInput,
     promptCombobox,
     slashFillOpen: false,
+    sendKey: 'enter',
     slashFillLocaleRefresh: null,
     slashSearchSeq: 0,
     slashSelectedIndex: -1,
@@ -163,6 +165,8 @@ function setup() {
     renderConfirmRiskyActionsUI() {},
     renderPromptPlaceholder() {},
     renderSendKeyHints() {},
+    setRadioValue() {},
+    renderSubmitControls: () => { submitControlRenders += 1; },
     renderDefaultModelOption() {},
     renderEffortOptions() {},
     renderGrokAvailability() {},
@@ -197,6 +201,7 @@ function setup() {
   };
   const names = [
     ['renderLocale', settingsSource],
+    ['applySendKey', settingsSource],
     ['hideSlashPopup', slashSource],
     ['resetSlashPopup', slashSource],
     ['setSlashListStatus', slashSource],
@@ -214,7 +219,7 @@ function setup() {
       .replaceAll('services.', '');
   });
   const api = runInNewContext(
-    `${functions.join('\n')}\n({ renderLocale, openSlashFill, closeSlashFill });`,
+    `${functions.join('\n')}\n({ renderLocale, applySendKey, openSlashFill, closeSlashFill });`,
     context,
   );
   return {
@@ -229,6 +234,7 @@ function setup() {
     inserted,
     setLocale: (next) => { locale = next; },
     submittedValues: () => submittedValues,
+    submitControlRenders: () => submitControlRenders,
   };
 }
 
@@ -414,4 +420,18 @@ test('자리표시자 폼에서 IME 조합 중 Escape를 눌러도 폼이 닫히
   assert.equal(ui.slashPopup.classList.contains('hidden'), true);
   assert.equal(ui.context.slashFillOpen, false);
   assert.equal(ui.doc.activeElement, ui.promptInput);
+});
+
+test('언어 또는 제출 키 설정을 바꾸면 제출 버튼과 대기열을 다시 렌더링한다', () => {
+  const ui = setup();
+  assert.equal(ui.submitControlRenders(), 0);
+  ui.setLocale('en');
+  ui.renderLocale();
+  assert.equal(ui.submitControlRenders(), 1);
+  ui.applySendKey('mod-enter');
+  assert.equal(ui.context.sendKey, 'mod-enter');
+  assert.equal(ui.submitControlRenders(), 2);
+  ui.applySendKey('enter');
+  assert.equal(ui.context.sendKey, 'enter');
+  assert.equal(ui.submitControlRenders(), 3);
 });
