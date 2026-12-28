@@ -137,14 +137,51 @@ test('stale session cleanup removes abandoned AGY and Grok directories but prese
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   t.mock.method(os, 'tmpdir', () => root);
   for (const prefix of ['agy-browser-', 'browser-bridge-grok-']) {
-    fs.mkdirSync(path.join(root, `${prefix}stale`));
+    const stale = path.join(root, `${prefix}stale`);
+    fs.mkdirSync(stale);
+    fs.writeFileSync(path.join(stale, '.owner-pid'), '2147483647');
+    for (const [suffix, pidText] of [['empty', ''], ['invalid', '123x'], ['zero', '0']]) {
+      const dir = path.join(root, prefix + suffix);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, '.owner-pid'), pidText);
+    }
+    fs.mkdirSync(path.join(root, `${prefix}new`));
     const live = path.join(root, `${prefix}live`);
     fs.mkdirSync(live);
     fs.writeFileSync(path.join(live, '.owner-pid'), String(process.pid));
   }
   fs.mkdirSync(path.join(root, 'unrelated'));
   cleanupStaleDirs();
-  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-live', 'browser-bridge-grok-live', 'unrelated']);
+  assert.deepEqual(fs.readdirSync(root).sort(), ['agy-browser-empty', 'agy-browser-invalid', 'agy-browser-live', 'agy-browser-new', 'agy-browser-zero', 'browser-bridge-grok-empty', 'browser-bridge-grok-invalid', 'browser-bridge-grok-live', 'browser-bridge-grok-new', 'browser-bridge-grok-zero', 'unrelated']);
+});
+
+test('stale session cleanup falls back to modification time and continues after per-entry errors', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-agent-dirs-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => root);
+  const entries = ['agy-browser-a-read-error', 'agy-browser-b-stat-error', 'agy-browser-c-new', 'agy-browser-d-stale'];
+  for (const entry of entries) fs.mkdirSync(path.join(root, entry));
+  const readFileSync = fs.readFileSync;
+  const statSync = fs.statSync;
+  const now = Date.now();
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === path.join(root, entries[0], '.owner-pid')) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return readFileSync(file, ...args);
+  });
+  t.mock.method(fs, 'statSync', (file, ...args) => {
+    if (file === path.join(root, entries[1])) {
+      throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
+    }
+    if (file === path.join(root, entries[2])) return { birthtimeMs: 0, mtimeMs: now };
+    if (file === path.join(root, entries[3])) return { birthtimeMs: 0, mtimeMs: now - 120_000 };
+    return statSync(file, ...args);
+  });
+  t.mock.method(console, 'warn', () => {});
+  cleanupStaleDirs();
+  assert.deepEqual(fs.readdirSync(root).sort(), entries.slice(0, 3));
+  assert.equal(console.warn.mock.callCount(), 1);
 });
 
 test('action extraction only unwraps payloads without an action', () => {
