@@ -42,6 +42,80 @@ function createInteractionScope(options = {}) {
     }
   }
 
+  function selectActiveNativeModals(doc, nativeModals) {
+    if (nativeModals.length <= 1 || typeof doc?.elementFromPoint !== 'function') {
+      return nativeModals;
+    }
+    const nativeSet = new Set(nativeModals);
+    const modalAt = (x, y) => {
+      const hit = deepElementFromPoint(doc, x, y);
+      for (let cur = hit; cur; cur = parentNodeOf(cur)) {
+        if (nativeSet.has(cur)) return cur;
+      }
+      return null;
+    };
+    const view = doc.defaultView;
+    const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
+    const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+    const hitPoints = [];
+    for (const modal of nativeModals) {
+      if (typeof modal.getBoundingClientRect !== 'function') continue;
+      const rect = modal.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      const x = width > 0 ? Math.min(Math.max(rect.left + rect.width / 2, 0), width - 1) : rect.left + rect.width / 2;
+      const y = height > 0 ? Math.min(Math.max(rect.top + rect.height / 2, 0), height - 1) : rect.top + rect.height / 2;
+      hitPoints.push([x, y, modal]);
+    }
+    const fallbackPoints = width > 0 && height > 0 ? [[0, 0], [width - 1, height - 1], [width / 2, height / 2]] : [];
+    const probeTopModal = () => {
+      for (const [x, y, modal] of hitPoints) {
+        const hitModal = modalAt(x, y);
+        if (hitModal && hitModal !== modal) return hitModal;
+      }
+      for (const [x, y] of fallbackPoints) {
+        const hitModal = modalAt(x, y);
+        if (hitModal) return hitModal;
+      }
+      return null;
+    };
+    const needsBackdropOverride = Boolean(view) && typeof view.getComputedStyle === 'function' && nativeModals.some((modal) => {
+      if (view.getComputedStyle(modal)?.pointerEvents === 'none') return true;
+      const backdrop = view.getComputedStyle(modal, '::backdrop');
+      return backdrop?.pointerEvents === 'none' || backdrop?.display === 'none' || (backdrop?.visibility != null && backdrop.visibility !== 'visible');
+    });
+    if (needsBackdropOverride) {
+      const Ctor = view?.CSSStyleSheet || globalThis.CSSStyleSheet;
+      if (typeof Ctor === 'function') {
+        const saved = [];
+        try {
+          const sheet = new Ctor();
+          sheet.replaceSync('dialog:modal { pointer-events: all !important; } dialog:modal::backdrop { pointer-events: all !important; display: block !important; visibility: visible !important; position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; min-width: 100vw !important; min-height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important; clip-path: none !important; clip: auto !important; }');
+          const roots = new Set([doc]);
+          for (const modal of nativeModals) {
+            const root = typeof modal.getRootNode === 'function' ? modal.getRootNode() : null;
+            if (root) roots.add(root);
+          }
+          for (const root of roots) {
+            if (!root.adoptedStyleSheets || typeof root.adoptedStyleSheets.length !== 'number') return nativeModals;
+            const prev = Array.from(root.adoptedStyleSheets);
+            saved.push([root, prev]);
+            root.adoptedStyleSheets = [...prev, sheet];
+          }
+          const hitModal = modalAt(0, 0) || probeTopModal();
+          if (hitModal) return [hitModal];
+        } catch {} finally {
+          for (const [root, prev] of saved) {
+            try { root.adoptedStyleSheets = prev; } catch {}
+          }
+        }
+      }
+      return nativeModals;
+    }
+    const hitModal = probeTopModal();
+    if (hitModal) return [hitModal];
+    return nativeModals;
+  }
+
   function modalsOf(doc) {
     if (modalCache.has(doc)) return modalCache.get(doc);
     const native = [];
@@ -58,7 +132,8 @@ function createInteractionScope(options = {}) {
         }
       }
     }
-    const result = { native, aria, overlays, all: [...native, ...aria, ...overlays] };
+    const activeNative = selectActiveNativeModals(doc, native);
+    const result = { native: activeNative, aria, overlays, all: [...activeNative, ...aria, ...overlays] };
     modalCache.set(doc, result);
     return result;
   }
@@ -72,7 +147,38 @@ function createInteractionScope(options = {}) {
     const outsideX = box.right <= 0 || box.left >= width;
     const outsideY = box.bottom <= 0 || box.top >= height;
     if (outsideX || outsideY) {
-      if (modalChain) return true;
+      if (modalChain) {
+        const insideNative = modalChain.some((node) => nativeModalNode(node));
+        const blocking = modals.filter((modal) => !modalChain.includes(modal) &&
+          typeof modal.getBoundingClientRect === 'function' &&
+          (insideNative ? nativeModalNode(modal) : (nativeModalNode(modal) || ariaModalNode(modal))));
+        if (!blocking.length) return true;
+        const container = modalChain.find((node) => modals.includes(node) && typeof node.getBoundingClientRect === 'function');
+        const containerRect = container?.getBoundingClientRect();
+        const containerVisible = containerRect &&
+          containerRect.right > 0 && containerRect.bottom > 0 &&
+          containerRect.left < width && containerRect.top < height;
+        if (containerVisible) {
+          const cx = (Math.max(containerRect.left, 0) + Math.min(containerRect.right, width)) / 2;
+          const cy = (Math.max(containerRect.top, 0) + Math.min(containerRect.bottom, height)) / 2;
+          const hit = deepElementFromPoint(doc, cx, cy);
+          if (hit) {
+            const chain = ancestors(hit);
+            return !blocking.some((modal) => chain.includes(modal));
+          }
+        }
+        return !blocking.some((modal) => {
+          const rect = modal.getBoundingClientRect();
+          if (!(rect.left <= 0 && rect.top <= 0 && rect.right >= width && rect.bottom >= height)) return false;
+          if (typeof doc.elementFromPoint === 'function') {
+            const mx = (Math.max(rect.left, 0) + Math.min(rect.right, width)) / 2;
+            const my = (Math.max(rect.top, 0) + Math.min(rect.bottom, height)) / 2;
+            const hit = deepElementFromPoint(doc, mx, my);
+            if (hit) return ancestors(hit).includes(modal);
+          }
+          return true;
+        });
+      }
       return !modals.some((modal) => {
         const rect = modal.getBoundingClientRect();
         if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height) return false;
