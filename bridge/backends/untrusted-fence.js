@@ -17,6 +17,8 @@ const FENCE_MARKER_LOOKALIKES = new Map([
   ['ꮪ', 'S'], ['Ꮥ', 'S'], ['Ꮪ', 'S'], ['ꓢ', 'S'],
   ['Ꭲ', 'T'], ['ꓔ', 'T'],
   ['ꓴ', 'U'],
+  ['ᴀ', 'A'], ['ᴄ', 'C'], ['ᴅ', 'D'], ['ᴇ', 'E'], ['ɢ', 'G'], ['ɴ', 'N'], ['ᴏ', 'O'],
+  ['ᴘ', 'P'], ['ʀ', 'R'], ['ꜱ', 'S'], ['ᴛ', 'T'], ['ᴜ', 'U'],
 ]);
 
 function neutralizeUntrustedMarkers(text) {
@@ -49,7 +51,7 @@ const MARKER_BREAK = 0;
 const MARKER_WILD = 1;
 const MARKER_LATIN = 2;
 const MARKER_LOOKALIKE = 3;
-const MARKER_GAP = /[\s\u2800]+/y;
+const MARKER_GAP = /[\s\u2800\u115F\u1160\u3164\uFFA0]+/y;
 const INVISIBLE_GAP = /\p{Cf}/u;
 const MARKER_CLASS_CACHE_LIMIT = 4096;
 const markerClassCache = new Map();
@@ -64,11 +66,10 @@ function markerClass(char, code) {
   let classified = { kind: MARKER_BREAK, upper: 0 };
   if (up.length === 1 && up.charCodeAt(0) >= 65 && up.charCodeAt(0) <= 90) {
     classified = { kind: MARKER_LATIN, upper: up.charCodeAt(0) };
+  } else if (FENCE_MARKER_LOOKALIKES.has(char)) {
+    classified = { kind: MARKER_LOOKALIKE, upper: FENCE_MARKER_LOOKALIKES.get(char).charCodeAt(0) };
   } else if (NON_LATIN_LETTER.test(char)) {
-    const mapped = FENCE_MARKER_LOOKALIKES.get(char);
-    classified = mapped
-      ? { kind: MARKER_LOOKALIKE, upper: mapped.charCodeAt(0) }
-      : { kind: MARKER_WILD, upper: 0 };
+    classified = { kind: MARKER_WILD, upper: 0 };
   }
   if (markerClassCache.size < MARKER_CLASS_CACHE_LIMIT) markerClassCache.set(char, classified);
   return classified;

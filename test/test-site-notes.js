@@ -535,3 +535,31 @@ test('withSiteNotesLock takes the agy-site-notes lock when available and runs th
     Object.defineProperty(globalThis, 'navigator', originalNavigator);
   }
 });
+
+
+test('reissued observations repeat a site note or release after a failed turn', async () => {
+  const session = new AgySession({ goal: '쇼핑', agyPath: 'agy' });
+  session.proc = { exitCode: null, killed: false };
+  const prompts = [];
+  let failure;
+  session.exchange = async (parts, _signal, onCommit) => {
+    onCommit();
+    prompts.push(parts.map((part) => part.text).join('\n'));
+    if (failure) throw failure;
+    return { action: 'wait', timeoutMs: 100 };
+  };
+  const base = { url: 'https://shop.example.com/item', snapshotText: 'Item', interactiveElements: [] };
+  const note = { host: 'shop.example.com', note: '장바구니까지만' };
+  await session.turn({ ...base, step: 1 });
+  failure = Object.assign(new Error('paused'), { code: 'PAUSED' });
+  await assert.rejects(session.turn({ ...base, step: 2, siteNote: note }), /paused/);
+  failure = undefined;
+  session.abortedTurnWritten = true;
+  await session.turn({ ...base, step: 3, siteNote: note });
+  assert.match(prompts.at(-1), /Site notes for shop.example.com:\n장바구니까지만/);
+  failure = Object.assign(new Error('upstream'), { upstreamError: true });
+  await assert.rejects(session.turn({ ...base, step: 4 }, undefined, undefined, { bypassReuse: true }), /upstream/);
+  failure = undefined;
+  await session.turn({ ...base, step: 5 }, undefined, undefined, { bypassReuse: true });
+  assert.match(prompts.at(-1), /Site notes for shop.example.com no longer apply/);
+});

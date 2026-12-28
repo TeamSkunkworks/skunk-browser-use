@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   appendBoundedText,
   createBoundedLineReader,
@@ -310,6 +310,37 @@ test('Windows agy wrapper rejects an oversized escaped command before spawning',
   const args = ['--model', '%'.repeat(1000)];
   assert.throws(() => agyLaunch('agy.cmd', args, 'win32'), /cmd\.exe.*8191.*AGY_PATH.*agy\.exe/);
   assert.deepEqual(agyLaunch('agy.exe', args, 'win32').args, args);
+});
+
+test('Windows agy wrapper preserves quoted and backslash-ended argument boundaries', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-quotes-'));
+  const shim = writeFakeAgyScript(dir, 'console.log(JSON.stringify(process.argv.slice(2)));');
+  const args = ['--model', 'gemini\\" --agent default --allow-all "', 'abc\\', 'next'];
+  try {
+    const spec = agyLaunch(shim, args, 'win32');
+    const result = spawnSync(spec.command, spec.args, {
+      encoding: 'utf8', windowsVerbatimArguments: true, env: { ...process.env, ...spec.envPatch },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), args);
+    assert.throws(() => agyLaunch(shim, ['a\necho bad'], 'win32'), /line breaks/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows agy wrapper has space for deep installation paths and ordinary local schemas', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    for (const scope of ['full', 'local-read']) {
+      const agyPath = `C:\\${'folder\\'.repeat(30)}agy.cmd`;
+      const session = new AgySession({ agyPath, scope, model: 'gemini-3.8-flash-high' });
+      assert.doesNotThrow(() => agyLaunch(agyPath, session.args(), 'win32'));
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
 });
 
 test('agy receives a usable MCP schema with a large host list', async () => {

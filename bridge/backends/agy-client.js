@@ -129,8 +129,11 @@ export function agyLaunch(agyPath, args, platform = process.platform) {
   if (!isCmd) {
     return { command: agyPath, args: list, shell: false, windowsVerbatimArguments: false, envPatch: null };
   }
+  if ([agyPath, ...list].some((value) => /[\r\n\0]/.test(value))) {
+    throw new Error('Windows agy.cmd/.bat arguments cannot contain line breaks or NUL.');
+  }
   const token = percentToken([agyPath, ...list]);
-  const quote = (value) => `"${String(value).replace(/%/g, `%${token}%`).replace(/"/g, '""')}"`;
+  const quote = (value) => `"${String(value).replace(/%/g, `%${token}%`).replace(/(\\+)(?="|$)/g, '$1$1').replace(/"/g, '""')}"`;
   const commandLine = [quote(agyPath), ...list.map(quote)].join(' ');
   const command = process.env.ComSpec || 'cmd.exe';
   const cmdArgs = ['/d', '/s', '/c', `"${commandLine}"`];

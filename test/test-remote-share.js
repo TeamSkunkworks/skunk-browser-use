@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   assertLocalLookupPath,
   DRIVE_TYPE_UNCONFIRMED_ERROR,
+  createDriveTypeLookup,
   linkPointsToRemoteShare,
   POSIX_FS_UNCONFIRMED_ERROR,
   posixPathAccess,
@@ -263,3 +264,39 @@ test('posixPathError and posixTargetError preserve loopback and remote UNC prece
   assert.equal(await posixPathError('/remote-slash-unc', localMounts), REMOTE_SHARE_ERROR);
 });
 
+
+
+test('an empty Windows drive lookup cannot confirm a local path', async () => {
+  assert.equal(await remoteShareError('Z:\\secret.txt', createDriveTypeLookup(async () => new Map())), DRIVE_TYPE_UNCONFIRMED_ERROR);
+});
+
+test('Windows relative link targets inspect intermediate links before parent traversal', async (t) => {
+  mockFilesystem(t, [
+    ['C:\\rel', 'sub\\..\\ok'],
+    ['C:\\sub', '\\\\evil.example\\share'],
+  ]);
+  assert.equal(await linkPointsToRemoteShare('C:\\rel', fixedDrive), true);
+});
+
+test('POSIX link targets with parent traversal inspect the remaining path after following links', async (t) => {
+  mockFilesystem(t, [
+    ['/tmp', null],
+    ['/tmp/a', '/tmp/b/sub/..'],
+    ['/tmp/b', null],
+    ['/tmp/b/sub', '/var/deep/nested'],
+    ['/var', null],
+    ['/var/deep', null],
+    ['/var/deep/nested', null],
+    ['/var/deep/secret', '/mnt/nfs/secret'],
+  ]);
+  const mounts = async () => [{ mountPoint: '/', fsType: 'apfs', local: true }, { mountPoint: '/mnt/nfs', fsType: 'nfs' }];
+  assert.equal(await posixPathError('/tmp/a/secret/file.txt', mounts), REMOTE_SHARE_ERROR);
+});
+
+test('macOS drive mount comparison treats differently cased remote mount names as remote', async (t) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  t.after(() => Object.defineProperty(process, 'platform', { value: platform }));
+  const mounts = async () => [{ mountPoint: '/', fsType: 'apfs', local: true }, { mountPoint: '/Volumes/Share', fsType: 'smbfs' }];
+  assert.equal(await posixPathAccess('/volumes/share/file.txt', mounts), 'remote');
+});
