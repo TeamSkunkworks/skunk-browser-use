@@ -965,9 +965,11 @@ export function createSettingsController({ state, dom, services, api }) {
     try {
       const stored = await chrome.storage.local.get(EXPORTED_SETTING_KEYS);
       const shortcuts = await services.scheduler.getShortcuts();
+      await api.refreshSecretVault();
       const data = buildSettingsExport(stored, shortcuts);
+      const redacted = state.secretVault.redact(data);
       api.downloadBlob(
-        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+        new Blob([JSON.stringify(redacted, null, 2)], { type: 'application/json' }),
         `agy-settings-${data.exportedAt.slice(0, 10)}.json`,
       );
       showSettingsTransferMessage(t('backup.exported', { settings: Object.keys(data.settings).length, shortcuts: data.shortcuts.length }));
