@@ -207,6 +207,42 @@ test('scroll actions preserve zero, default omitted or null amounts, and reject 
   });
 });
 
+test('smart scroll scans inner containers when root or propagated body overflow is hidden or clip', async () => {
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
+    const run = (dx, dy) => page.evaluate((script) => eval(script), buildSmartScrollScript(dx, dy));
+
+    for (const style of [
+      'html{overflow:hidden;height:100vh}body{margin:0}',
+      'html{overflow:clip;height:100vh}body{margin:0}',
+      'body{overflow:hidden;height:100vh;margin:0}',
+      'html{overflow:hidden;height:100vh}body{overflow:auto;margin:0}',
+    ]) {
+      await page.setContent(`
+        <style>${style} main{position:fixed;left:0;top:0;width:250px;height:400px;overflow-y:auto}</style>
+        <div style="position:absolute;top:1500px;width:10px;height:10px"></div>
+        <main id="scroller"><div style="height:1200px"></div></main>
+      `);
+      assert.deepEqual(await run(0, 300), { ok: true, target: 'container', moved: true }, style);
+      assert.equal(await page.locator('#scroller').evaluate((el) => el.scrollTop), 300, style);
+      assert.equal(await page.evaluate(() => window.scrollY), 0, style);
+    }
+
+    for (const style of [
+      'html{overflow-x:hidden}body{margin:0}',
+      'html{overflow-x:clip}body{margin:0}',
+    ]) {
+      await page.setContent(`
+        <style>${style} main{position:fixed;left:0;top:0;width:250px;height:400px;overflow-x:auto}</style>
+        <div style="position:absolute;left:1500px;width:10px;height:10px"></div>
+        <main id="scroller"><div style="width:1200px;height:100px"></div></main>
+      `);
+      assert.deepEqual(await run(300, 0), { ok: true, target: 'container', moved: true }, style);
+      assert.equal(await page.locator('#scroller').evaluate((el) => el.scrollLeft), 300, style);
+      assert.equal(await page.evaluate(() => window.scrollX), 0, style);
+    }
+  });
+});
+
 test('scroll script builders sanitize fractional, non-finite, and invalid deltas', () => {
   for (const [build, args, expectedX, expectedY] of [
     [buildSmartScrollScript, [1.5, NaN], 1, 0],
