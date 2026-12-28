@@ -57,6 +57,7 @@ const KNOWN_ERROR_TYPES = new Set([
   'agent_not_logged_in',
   'agent_previous_process_pending',
   'agent_request_failed',
+  'agent_cleanup_failed',
 ]);
 
 const ERROR_CODE_ALIASES = new Map([

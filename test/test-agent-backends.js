@@ -1213,3 +1213,27 @@ test('CliSession classifies rate-limit errors narrowly without overriding explic
     }
   }
 });
+
+
+test('CliSession preserves cleanup failures during a pause instead of reporting a normal pause', async () => {
+  const controller = new AbortController();
+  const session = new CliSession({ backend: 'codex' }, {
+    supportsImages: true,
+    createTransport() {
+      return {
+        async request() {
+          controller.abort(PAUSE_ABORT_REASON);
+          throw Object.assign(new Error('CLI process exit could not be confirmed.'), { code: 'cliCleanupFailed' });
+        },
+        async close() {},
+      };
+    },
+  }, {});
+  await session.start();
+  try {
+    await assert.rejects(session.sendTurn([{ text: 'test' }], controller.signal, undefined, {}, {}, {}), { code: 'AGENT_CLEANUP_FAILED' });
+    assert.equal(session.dead, true);
+  } finally {
+    await session.close();
+  }
+});
