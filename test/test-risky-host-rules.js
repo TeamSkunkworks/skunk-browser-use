@@ -1267,6 +1267,8 @@ test('coordinate inspection checks both label and associated control ancestor de
   };
   const label = {
     tagName: 'LABEL', nodeType: 1, ownerDocument: document,
+    namespaceURI: 'http://www.w3.org/1999/xhtml',
+    matches: (selector) => selector === 'label',
     control: submit, getAttribute: () => null,
   };
   mockPointHit(controller, label);
@@ -1275,5 +1277,8 @@ test('coordinate inspection checks both label and associated control ancestor de
   assert.equal(hit.resolvedHref, 'https://outside.test/path');
   assert.equal(hit.opensNewTab, true);
   label.parentElement = anchor('https://elsewhere.test/path');
+  assert.equal(await controller.inspectPoint(1, point), null);
+  label.parentElement = null;
+  label.control = undefined;
   assert.equal(await controller.inspectPoint(1, point), null);
 });

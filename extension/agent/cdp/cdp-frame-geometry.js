@@ -436,6 +436,7 @@ export async function inspectPoint(controller, tabId, { x, y }) {
                   }
                   const control = node.matches?.('label') && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
                     ? node.control : node;
+                  if (control === undefined) return null;
                   const action = resolvedFormActionOf(control);
                   if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
                   if (action) resolvedFormAction = action;
