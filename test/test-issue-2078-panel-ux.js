@@ -128,7 +128,7 @@ test('upload aborts directory polling promptly when signal fires', async () => {
       }
       return { result: { value: { multiple: false, webkitdirectory: true, accept: '', disabled: false } } };
     },
-    async clearFileInput() {},
+    async clearFileInput() { assert.fail("directory abort must not clear original input"); },
   };
 
   setTimeout(() => ac.abort(), 30);
@@ -140,6 +140,52 @@ test('upload aborts directory polling promptly when signal fires', async () => {
   });
   const elapsed = Date.now() - start;
   assert.deepEqual(result, { ok: false, reason: 'aborted' });
+  assert.ok(elapsed < 1000, `expected quick abort, took ${elapsed}ms`);
+});
+
+test('upload aborts ordinary input and clears files when signal fires', async () => {
+  const ac = new AbortController();
+  const calls = [];
+  const cdp = {
+    uploadDirectoryWaitMs: 30000,
+    async withSession(_tabId, fn) {
+      return fn({ tabId: 1 });
+    },
+    async scopeStrict(target) {
+      return { ok: true, scoped: { target } };
+    },
+    async sendCommand(_target, method, params) {
+      calls.push({ method, params });
+      if (method === 'Runtime.evaluate') {
+        return { result: { objectId: 'input-1' } };
+      }
+      if (method === 'DOM.requestNode') {
+        return { nodeId: 10 };
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('const tracker')) {
+        return { result: { objectId: 'tracker-1' } };
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('this.canceled = true')) {
+        return {};
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.awaitPromise) {
+        return new Promise((resolve) => setTimeout(() => resolve({ result: { value: { changed: false } } }), 5000).unref());
+      }
+      return { result: { value: { multiple: false, webkitdirectory: false, accept: '', disabled: false } } };
+    },
+    async clearFileInput(target, params) { calls.push({ method: 'clearFileInput', target, params }); },
+  };
+
+  setTimeout(() => ac.abort(), 30);
+  const start = Date.now();
+  const result = await upload(cdp, 1, {
+    ref: '1',
+    path: '/tmp/file.txt',
+    signal: ac.signal,
+  });
+  const elapsed = Date.now() - start;
+  assert.deepEqual(result, { ok: false, reason: 'aborted' });
+  assert.deepEqual(calls.filter(({ method }) => method === 'clearFileInput'), [{ method: 'clearFileInput', target: { tabId: 1 }, params: { nodeId: 10, objectId: 'input-1' } }]);
   assert.ok(elapsed < 1000, `expected quick abort, took ${elapsed}ms`);
 });
 

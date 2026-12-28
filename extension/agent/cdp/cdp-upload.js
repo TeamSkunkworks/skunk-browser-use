@@ -477,7 +477,10 @@ export async function upload(controller, tabId, { ref, path, files, sessionId, f
           },
         );
       });
-      if (applied?.__aborted) return { ok: false, reason: 'aborted' };
+      if (applied?.__aborted || signal?.aborted) {
+        if (!stageId) await controller.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+        return { ok: false, reason: 'aborted' };
+      }
       const result = applied?.result?.value;
       if (result?.typeRejected) return { ok: false, reason: 'file_type_not_accepted' };
       if (!isUploadApplied(result, clean, info.webkitdirectory)) {
