@@ -243,6 +243,30 @@ test('smart scroll scans inner containers when root or propagated body overflow 
   });
 });
 
+test('smart scroll uses the viewport when only the other axis is hidden or clip', async () => {
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
+    for (const overflow of ['hidden', 'clip']) {
+      for (const axis of ['x', 'y']) {
+        const dx = axis === 'y' ? 300 : 0;
+        const dy = axis === 'x' ? 300 : 0;
+        await page.setContent(`
+          <!doctype html>
+          <style>
+            html{overflow-${axis}:${overflow}}body{margin:0}
+            main{position:fixed;left:0;top:0;width:250px;height:250px;overflow:auto}
+          </style>
+          <div style="width:1500px;height:1500px"></div>
+          <main id="scroller"><div style="width:1200px;height:1200px"></div></main>
+        `);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        assert.deepEqual(await page.evaluate(buildSmartScrollScript(dx, dy)), { ok: true, target: 'window', moved: true });
+        assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [dx, dy]);
+        assert.deepEqual(await page.locator('#scroller').evaluate((el) => [el.scrollLeft, el.scrollTop]), [0, 0]);
+      }
+    }
+  });
+});
+
 test('scroll script builders sanitize fractional, non-finite, and invalid deltas', () => {
   for (const [build, args, expectedX, expectedY] of [
     [buildSmartScrollScript, [1.5, NaN], 1, 0],
