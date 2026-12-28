@@ -41,15 +41,15 @@ function createElement(tag, {
   return el;
 }
 
-function createDoc({ width = 1280, height = 800, modals = [], elementFromPoint, withSheets = false } = {}) {
+function createDoc({ width = 1280, height = 800, innerWidth = width, innerHeight = height, modals = [], elementFromPoint, withSheets = false } = {}) {
   const sheets = [];
   const doc = {
     nodeType: 9,
     documentElement: { clientWidth: width, clientHeight: height },
     adoptedStyleSheets: sheets,
     defaultView: {
-      innerWidth: width,
-      innerHeight: height,
+      innerWidth,
+      innerHeight,
       getComputedStyle(node, pseudo) {
         if (pseudo === '::backdrop') return node?._backdropStyle;
         return node?._style;
@@ -132,6 +132,9 @@ test('상위 네이티브 모달의 ::backdrop이 비활성화돼도 오버라�
     { pointerEvents: 'none' },
     { display: 'none' },
     { visibility: 'hidden' },
+    { width: '0px' },
+    { height: '0px' },
+    { top: 'auto', right: 'auto', bottom: 'auto', left: 'auto' },
   ]) {
     const dialogA = createElement('dialog', {
       attrs: { open: '' },
@@ -182,6 +185,8 @@ test('전체 화면 aria-modal 아래 비모달 dialog·popover의 뷰포트 밖
     rect: createRect(100, 1000, 500, 1400),
   });
   const doc = createDoc({
+    innerWidth: 1295,
+    innerHeight: 815,
     modals: [ariaModal, openDialog, popover, offscreenPopover],
     elementFromPoint: () => ariaModal,
   });
@@ -205,6 +210,8 @@ test('elementFromPoint가 없는 환경에서도 전체 화면 aria-modal 아래
     rect: createRect(100, 100, 500, 600),
   });
   const doc = createDoc({
+    innerWidth: 1295,
+    innerHeight: 815,
     modals: [ariaModal, openDialog],
   });
   const dialogOffscreenBtn = attachChild(openDialog, createElement('button', { rect: createRect(120, 1200, 220, 1240) }), doc);
@@ -261,4 +268,42 @@ test('상위에 열린 popover나 네이티브 모달 안의 뷰포트 밖 컨�
   });
   const nativeOffscreenBtn = attachChild(nativeDialog, createElement('button', { rect: createRect(120, 1200, 220, 1240) }), docWithNativeTop);
   assert.equal(loadCreateInteractionScope()({ rootsOf: () => [docWithNativeTop] })(nativeOffscreenBtn), '');
+});
+
+test('native dialog pointer-events override applies to and restores document and shadow root sheets', () => {
+  const dialogA = createElement('dialog', { nativeModal: true });
+  const dialogB = createElement('dialog', { nativeModal: true, style: { pointerEvents: 'none' } });
+  const initialDocumentSheet = {};
+  const initialShadowSheet = {};
+  const shadowRoot = {
+    adoptedStyleSheets: [initialShadowSheet],
+    querySelectorAll: () => [dialogB],
+  };
+  dialogB.getRootNode = () => shadowRoot;
+  const probeSheets = [];
+  const doc = createDoc({
+    modals: [dialogA],
+    withSheets: true,
+    elementFromPoint: (_x, _y, d) => {
+      if (d.adoptedStyleSheets.length > 1) {
+        probeSheets.push([d.adoptedStyleSheets[1], shadowRoot.adoptedStyleSheets[1]]);
+        return dialogB;
+      }
+      return dialogA;
+    },
+  });
+  doc.adoptedStyleSheets = [initialDocumentSheet];
+  dialogB.ownerDocument = doc;
+  const bottomButton = attachChild(dialogA, createElement('button'), doc);
+  const topButton = attachChild(dialogB, createElement('button'), doc);
+  const blockedBy = loadCreateInteractionScope()({ rootsOf: () => [doc, shadowRoot] });
+  assert.equal(blockedBy(bottomButton), 'modal');
+  assert.equal(blockedBy(topButton), '');
+  assert.ok(probeSheets.length > 0);
+  for (const [documentSheet, shadowSheet] of probeSheets) {
+    assert.ok(documentSheet);
+    assert.equal(documentSheet, shadowSheet);
+  }
+  assert.deepEqual(Array.from(doc.adoptedStyleSheets), [initialDocumentSheet]);
+  assert.deepEqual(Array.from(shadowRoot.adoptedStyleSheets), [initialShadowSheet]);
 });

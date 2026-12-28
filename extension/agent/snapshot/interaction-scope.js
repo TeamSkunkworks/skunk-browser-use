@@ -42,6 +42,14 @@ function createInteractionScope(options = {}) {
     }
   }
 
+  function viewportSize(doc, fallback = Infinity) {
+    const view = doc.defaultView;
+    return {
+      width: doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? fallback,
+      height: doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? fallback,
+    };
+  }
+
   function selectActiveNativeModals(doc, nativeModals) {
     if (nativeModals.length <= 1 || typeof doc?.elementFromPoint !== 'function') {
       return nativeModals;
@@ -55,8 +63,7 @@ function createInteractionScope(options = {}) {
       return null;
     };
     const view = doc.defaultView;
-    const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
-    const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+    const { width, height } = viewportSize(doc, 0);
     const hitPoints = [];
     for (const modal of nativeModals) {
       if (typeof modal.getBoundingClientRect !== 'function') continue;
@@ -81,7 +88,15 @@ function createInteractionScope(options = {}) {
     const needsBackdropOverride = Boolean(view) && typeof view.getComputedStyle === 'function' && nativeModals.some((modal) => {
       if (view.getComputedStyle(modal)?.pointerEvents === 'none') return true;
       const backdrop = view.getComputedStyle(modal, '::backdrop');
-      return backdrop?.pointerEvents === 'none' || backdrop?.display === 'none' || (backdrop?.visibility != null && backdrop.visibility !== 'visible');
+      if (!backdrop) return false;
+      const backdropWidth = Number.parseFloat(backdrop.width);
+      const backdropHeight = Number.parseFloat(backdrop.height);
+      return backdrop.pointerEvents === 'none' || backdrop.display === 'none' ||
+        (backdrop.visibility != null && backdrop.visibility !== 'visible') ||
+        (Number.isFinite(backdropWidth) && backdropWidth < width) ||
+        (Number.isFinite(backdropHeight) && backdropHeight < height) ||
+        [backdrop.top, backdrop.right, backdrop.bottom, backdrop.left].some((inset) =>
+          inset === 'auto' || Number.parseFloat(inset) > 0);
     });
     if (needsBackdropOverride) {
       const Ctor = view?.CSSStyleSheet || globalThis.CSSStyleSheet;
@@ -138,20 +153,16 @@ function createInteractionScope(options = {}) {
     return result;
   }
 
-  function isTopmostAtVisibleCenter(el, modals, modalChain = null) {
+  function isTopmostAtVisibleCenter(el, modals, modalChain = null, blockingModals = []) {
     const box = el.getBoundingClientRect();
     const doc = el.ownerDocument;
-    const view = doc.defaultView;
-    const width = view?.innerWidth ?? doc.documentElement?.clientWidth ?? Infinity;
-    const height = view?.innerHeight ?? doc.documentElement?.clientHeight ?? Infinity;
+    const { width, height } = viewportSize(doc);
     const outsideX = box.right <= 0 || box.left >= width;
     const outsideY = box.bottom <= 0 || box.top >= height;
     if (outsideX || outsideY) {
       if (modalChain) {
-        const insideNative = modalChain.some((node) => nativeModalNode(node));
-        const blocking = modals.filter((modal) => !modalChain.includes(modal) &&
-          typeof modal.getBoundingClientRect === 'function' &&
-          (insideNative ? nativeModalNode(modal) : (nativeModalNode(modal) || ariaModalNode(modal))));
+        const blocking = blockingModals.filter((modal) => !modalChain.includes(modal) &&
+          typeof modal.getBoundingClientRect === 'function');
         if (!blocking.length) return true;
         const container = modalChain.find((node) => modals.includes(node) && typeof node.getBoundingClientRect === 'function');
         const containerRect = container?.getBoundingClientRect();
@@ -210,7 +221,7 @@ function createInteractionScope(options = {}) {
       if (all.length) {
         const insideOverlay = all.some((modal) => chain.includes(modal));
         if (insideOverlay
-          ? all.length > 1 && !isTopmostAtVisibleCenter(node, all, chain)
+          ? all.length > 1 && !isTopmostAtVisibleCenter(node, all, chain, native.length ? native : aria)
           : aria.length
             ? !isTopmostAtVisibleCenter(node, aria)
             : !isTopmostAtVisibleCenter(node, overlays, chain)) return 'modal';
