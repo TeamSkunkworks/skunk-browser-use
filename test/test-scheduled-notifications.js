@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createScheduledNotifications, interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/schedule/scheduled-notifications.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 
 function fakeChrome(storedSetting) {
   const store = storedSetting === undefined ? {} : { scheduledNotificationsEnabled: storedSetting };
@@ -865,4 +866,56 @@ test('legacy pending entries without notificationId keep their notifications and
     'agy-scheduled:42:done',
   ]);
   assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {});
+});
+
+test('result notifications normalize paused_* limit outcomes to paused', async () => {
+  const chromeApi = fakeChrome();
+  const notifier = makeNotifier(chromeApi);
+  const limitOutcomes = Object.values(LIMIT_OUTCOME);
+
+  assert.equal(await notifier.notifyResult({ outcome: 'paused', title: '작업', tabId: 42, threadId: 't-paused' }), true);
+  const pausedTitle = chromeApi.created[0].options.title;
+
+  for (const outcome of limitOutcomes) {
+    assert.equal(await notifier.notifyResult({ outcome, title: '작업', tabId: 42, threadId: `t-${outcome}` }), true);
+  }
+
+  assert.equal(chromeApi.created.length, limitOutcomes.length + 1);
+  for (const { options } of chromeApi.created.slice(1)) {
+    assert.equal(options.title, pausedTitle);
+    assert.equal(options.message, '작업');
+  }
+});
+
+test('interactive notifications normalize paused_* limit outcomes to paused', async () => {
+  const chromeApi = interactiveChrome();
+  const notifier = makeNotifier(chromeApi);
+  const limitOutcomes = Object.values(LIMIT_OUTCOME);
+  const base = {
+    enabled: true,
+    panelVisible: false,
+    durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS,
+  };
+
+  assert.equal(await notifier.notifyInteractiveResult({
+    ...base, outcome: 'paused', tabId: 42, threadId: 't-paused',
+  }), true);
+  const pausedTitle = chromeApi.created[0].options.title;
+
+  for (const outcome of limitOutcomes) {
+    assert.deepEqual(interactiveNotificationDecision({ ...base, outcome }), {
+      outcome: 'paused', view: null, waiting: false,
+    });
+    assert.equal(interactiveNotificationDecision({
+      ...base, outcome, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS - 1,
+    }), null);
+    assert.equal(await notifier.notifyInteractiveResult({
+      ...base, outcome, tabId: 42, threadId: `t-${outcome}`,
+    }), true);
+  }
+
+  assert.equal(chromeApi.created.length, limitOutcomes.length + 1);
+  for (const { options } of chromeApi.created.slice(1)) {
+    assert.equal(options.title, pausedTitle);
+  }
 });
