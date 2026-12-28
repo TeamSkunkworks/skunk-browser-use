@@ -179,12 +179,11 @@ export async function extractTable(controller, tabId, { ref, cursor, maxRows, ma
   const pageLength = clampInt(maxLength, 200, 20000, 8000);
   return controller.withSession(tabId, async (target) => {
     const hasSecrets = Boolean(controller.storedSecretsByTab.get(tabId)?.size);
-    const allowed = sourceAllowed || (hasSecrets ? () => true : undefined);
     const buildTableScript = (storedSecretValues = []) => buildExtractTableScript(ref, { start: parsed.start, maxRows: pageRows, maxLength: pageLength, storedSecretValues });
     const prepared = await prepareScopedScript(
       controller,
       target,
-      { ref, frameId, sessionId, sourceAllowed: allowed },
+      { ref, frameId, sessionId, sourceAllowed },
       buildTableScript,
     );
     if (prepared.error) return prepared.error;
@@ -192,19 +191,19 @@ export async function extractTable(controller, tabId, { ref, cursor, maxRows, ma
     let tableUrl = '';
     const tableScript = hasSecrets ? async (scope, url) => {
       tableUrl = url || await controller.frameUrlForScope(scope);
-      return buildTableScript(controller.storedSecretValuesForTab(tabId, tableUrl));
+      return buildTableScript(scope.contextId ? controller.storedSecretValuesForTab(tabId, tableUrl) : []);
     } : expression;
-    const frameScript = hasSecrets ? async (scope, meta, url) => buildTableScript(controller.storedSecretValuesForTab(tabId, url || await controller.frameUrlForScope(scope) || meta.url)) : () => expression;
-    let raw = await controller.evaluateScoped(target, scopeOptions, tableScript, scoped, { sourceAllowed: allowed });
+    const frameScript = hasSecrets ? async (scope, meta, url) => buildTableScript(scope.contextId ? controller.storedSecretValuesForTab(tabId, url || await controller.frameUrlForScope(scope) || meta.url) : []) : () => expression;
+    let raw = await controller.evaluateScoped(target, scopeOptions, tableScript, scoped, { sourceAllowed });
     if (!ref && !raw?.ok && raw?.reason === 'no_table') {
       if (!raw?.hasActiveModal) {
-        const childRaw = await controller.findInChildFrames(target, hasSecrets ? frameScript : expression, { sourceAllowed: allowed });
+        const childRaw = await controller.findInChildFrames(target, hasSecrets ? frameScript : expression, { sourceAllowed });
         if (childRaw?.ok) raw = childRaw;
       } else {
         const childRaw = await controller.findInChildFrames(target, async (scope, meta, url) => {
           if (meta.sessionId || !meta.frameId) return null;
           return (await controller.isFrameInActiveModal(target, meta.frameId, meta.frameParents, scope.commandOptions)) ? frameScript(scope, meta, url) : null;
-        }, { sourceAllowed: allowed });
+        }, { sourceAllowed });
         if (childRaw?.ok) raw = childRaw;
       }
     }
@@ -429,17 +428,16 @@ export async function waitFor(controller, tabId, { ref, text, url, state, timeou
 export async function findSearch(controller, tabId, { sourceAllowed } = {}) {
   return controller.withSession(tabId, async (target) => {
     const hasSecrets = Boolean(controller.storedSecretsByTab.get(tabId)?.size);
-    const allowed = sourceAllowed || (hasSecrets ? () => true : undefined);
-    const script = hasSecrets ? async (scope, url) => buildFindSearchScript(controller.storedSecretValuesForTab(tabId, url || await controller.frameUrlForScope(scope))) : buildFindSearchScript();
+    const script = hasSecrets ? async (scope, url) => buildFindSearchScript(scope.contextId ? controller.storedSecretValuesForTab(tabId, url || await controller.frameUrlForScope(scope)) : []) : buildFindSearchScript();
     const frameScript = hasSecrets ? (scope, meta, url) => script(scope, url || meta.url) : script;
-    const scoped = await controller.scopeFor(target, { allowMainWorld: !allowed });
-    let result = await controller.evaluateScoped(target, {}, script, scoped, { sourceAllowed: allowed });
+    const scoped = await controller.scopeFor(target, { allowMainWorld: !sourceAllowed });
+    let result = await controller.evaluateScoped(target, {}, script, scoped, { sourceAllowed });
     if (result?.reason === 'mcp_host_not_allowed') return result;
     if (!result?.fields?.length) {
       const childResult = await controller.findInChildFrames(
         target,
         frameScript,
-        { sourceAllowed: allowed },
+        { sourceAllowed },
         (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
         (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
         (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
