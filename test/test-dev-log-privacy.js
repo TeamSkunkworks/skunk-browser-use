@@ -1758,6 +1758,41 @@ test('support log is separated from a legacy action body without a text field', 
   }
 });
 
+test('appending to an unterminated support log preserves JSONL and does not branch to .support.jsonl', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-unterminated-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const separated = supportSibling(logPath);
+  const existing = JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', kind: 'log' });
+  fs.writeFileSync(logPath, existing);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run-1', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const afterFirst = fileText(logPath);
+    assert.equal(afterFirst.endsWith('\n'), true);
+    assert.equal(afterFirst.split('\n').filter(Boolean).length, 2);
+    assert.deepEqual(lines(logPath).map((entry) => entry.kind), ['log', 'stdin.goal']);
+    assert.equal(fs.existsSync(separated), false);
+
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run-1', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const afterSecond = fileText(logPath);
+    assert.equal(afterSecond.endsWith('\n'), true);
+    assert.equal(afterSecond.split('\n').filter(Boolean).length, 3);
+    assert.deepEqual(lines(logPath).map((entry) => entry.kind), ['log', 'stdin.goal', 'stdin.goal']);
+    assert.equal(fs.existsSync(separated), false);
+    assert.deepEqual(warnings.filter((warning) => warning.includes('already contains raw-format entries')), []);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('support log is separated from a legacy batch action body', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-batch-'));
   const logPath = path.join(dir, 'dev.log.jsonl');

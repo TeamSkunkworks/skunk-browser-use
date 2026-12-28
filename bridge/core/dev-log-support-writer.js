@@ -190,19 +190,23 @@ async function appendSupportLine(destination, stats, serialized, bytes, contains
   const file = await fs.promises.open(destination, 'a', 0o644);
   let before;
   let clean;
+  let writtenBytes = bytes;
   try {
     before = await file.stat({ bigint: true });
     if (!before.isFile() || (before.size > 0n && (!stats || !sameSupportFileVersion(stats, before)))) {
       throw new Error('support log changed before append');
     }
-    clean = !containsRaw && before.ino !== 0n && checkedSupportFormat(before) === 'support';
-    await file.appendFile(serialized);
+    const format = checkedSupportFormat(before);
+    const needsNewline = format === 'unterminated';
+    writtenBytes = needsNewline ? bytes + 1 : bytes;
+    clean = !containsRaw && before.ino !== 0n && (format === 'support' || needsNewline);
+    await file.appendFile(needsNewline ? `\n${serialized}` : serialized);
   } finally {
     await file.close();
   }
   if (clean) {
     const after = await supportStats(destination).catch(() => null);
-    if (after?.dev === before.dev && after.ino === before.ino && after.size === before.size + BigInt(bytes)) {
+    if (after?.dev === before.dev && after.ino === before.ino && after.size === before.size + BigInt(writtenBytes)) {
       rememberSupportFormat(after, 'support');
     }
   }
@@ -252,7 +256,8 @@ async function drainSupportWrites() {
       }
       let { stats } = target;
       if (!stats) await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-      if (stats && stats.size + BigInt(bytes) > BigInt(maxBytes)) {
+      const extraBytes = stats && checkedSupportFormat(stats) === 'unterminated' ? 1 : 0;
+      if (stats && stats.size + BigInt(bytes + extraBytes) > BigInt(maxBytes)) {
         try {
           await rotateSupportLog(destination, stats);
           stats = null;
