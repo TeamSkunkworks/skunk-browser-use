@@ -5,10 +5,13 @@ import { AgentDownload } from '../extension/agent/loop/agent-download.js';
 const url = 'https://example.com/page';
 const document = { id: 'original', url };
 
-for (const [label, verify, extracted, current, expected] of [
+for (const [label, verify, extracted, current, expected, readDocument = current] of [
   ['missing extraction ID', true, null, document, false],
   ['missing current ID', true, document, null, false],
   ['different document', true, document, { id: 'replacement', url }, false],
+  ['document replaced before save', true, document, document, false, { id: 'replacement', url }],
+  ['document missing before save', true, document, document, false, null],
+  ['document lookup failed before save', true, document, document, false, new Error('lookup failed')],
   ['matching document', true, document, document, true],
   ['URL fallback', false, null, null, true],
 ]) {
@@ -17,7 +20,12 @@ for (const [label, verify, extracted, current, expected] of [
     const controller = {
       saveDownload: async (_tabId, options) => { saved.push(options.content); return { ok: true }; },
     };
-    if (verify) controller.readMainDocument = async () => current;
+    if (verify) {
+      controller.readMainDocument = async () => {
+        if (readDocument instanceof Error) throw readDocument;
+        return readDocument;
+      };
+    }
     const downloads = new AgentDownload({
       tabs: { targetTabId: 1, currentTabUrl: async () => url },
       getCdpController: () => controller,
