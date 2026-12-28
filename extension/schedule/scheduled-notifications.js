@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 const SCHEDULED_NOTIFICATIONS_SETTING = 'scheduledNotificationsEnabled';
 const INTERACTIVE_NOTIFICATIONS_SETTING = 'interactiveNotificationsEnabled';
@@ -38,10 +39,11 @@ export function interactiveNotificationDecision({
 } = {}) {
   if (enabled !== true || panelVisible !== false) return null;
   if (waiting === true) return { outcome: 'needs_confirm', view: 'chat', waiting: true };
-  if (!INTERACTIVE_RESULT_TITLE_KEYS.has(outcome)) return null;
-  if (outcome === 'needs_confirm') return { outcome, view: null, waiting: false };
+  const normalizedOutcome = normalizeLimitOutcome(outcome);
+  if (!INTERACTIVE_RESULT_TITLE_KEYS.has(normalizedOutcome)) return null;
+  if (normalizedOutcome === 'needs_confirm') return { outcome: normalizedOutcome, view: null, waiting: false };
   if (!Number.isFinite(durationMs) || durationMs < INTERACTIVE_NOTIFY_MIN_DURATION_MS) return null;
-  return { outcome, view: null, waiting: false };
+  return { outcome: normalizedOutcome, view: null, waiting: false };
 }
 
 const WATCH_ERROR_REASON_KEYS = new Map([
@@ -268,16 +270,17 @@ export function createScheduledNotifications({
 
   async function notifyResult(message) {
     try {
-      const changeOnly = message?.outcome === 'done' && message.notifyOnChangeOnly === true;
+      const outcome = normalizeLimitOutcome(message?.outcome);
+      const changeOnly = outcome === 'done' && message.notifyOnChangeOnly === true;
       if (changeOnly && message.comparisonStatus === 'unchanged') return false;
-      const titleKey = message?.watchCheck === true && message.outcome === 'error'
+      const titleKey = message?.watchCheck === true && outcome === 'error'
         ? 'notify.result.watchFailed'
         : changeOnly && message.comparisonStatus === 'changed'
         ? 'notify.result.changedOnly'
-        : RESULT_TITLE_KEYS.get(message?.outcome);
+        : RESULT_TITLE_KEYS.get(outcome);
       if (!titleKey || !(await isEnabled())) return false;
       const title = t(titleKey);
-      const reasonKey = message.outcome === 'error' && WATCH_ERROR_REASON_KEYS.get(message.watchReason);
+      const reasonKey = outcome === 'error' && WATCH_ERROR_REASON_KEYS.get(message.watchReason);
       const reason = reasonKey ? t(reasonKey) : '';
       const shortcutTitle = displayTitle(message.title);
       if (message.watchCheck === true) {
