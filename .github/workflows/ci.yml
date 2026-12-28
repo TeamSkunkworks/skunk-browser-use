@@ -38,6 +38,9 @@ jobs:
           code=false
           docs=false
           merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          diff_file="$(mktemp)"
+          trap 'rm -f "$diff_file"' EXIT
+          git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$diff_file"
           while IFS= read -r -d '' file; do
             case "$file" in
               bridge/*|extension/*|scripts/*|test/*|eslint.config.js|package.json|package-lock.json|.github/workflows/ci.yml)
@@ -47,7 +50,7 @@ jobs:
                 docs=true
                 ;;
             esac
-          done < <(git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA")
+          done < "$diff_file"
           {
             echo "code=$code"
             echo "docs=$docs"

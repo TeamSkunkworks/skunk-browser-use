@@ -203,6 +203,55 @@ test('trufflehog guard catches mutable tags, mismatched versions, and missing ve
   assert.equal(findTrufflehogVersionViolations(toLines(missing)).length, 1);
 });
 
+function getStepRun(content, jobName, stepName) {
+  const lines = content.split(/\r?\n/);
+  let inJob = false;
+  let inStep = false;
+  let inRun = false;
+  const runLines = [];
+  for (const line of lines) {
+    if (/^  [a-z0-9-]+:\s*$/.test(line)) {
+      if (inJob) break;
+      inJob = line.trim() === `${jobName}:`;
+      inStep = false;
+      inRun = false;
+      continue;
+    }
+    if (!inJob) continue;
+    const stepMatch = line.match(/^      - name:\s*(.+?)\s*$/);
+    if (stepMatch) {
+      if (inStep) break;
+      inStep = stepMatch[1] === stepName;
+      inRun = false;
+      continue;
+    }
+    if (!inStep) continue;
+    if (!inRun) {
+      if (/^        run:\s*\|\s*$/.test(line)) {
+        inRun = true;
+      }
+      continue;
+    }
+    if (line.length > 0 && !line.startsWith('          ')) break;
+    runLines.push(line.slice(10));
+  }
+  return runLines.join('\n');
+}
+
+test('CI changes job does not hide git diff failures behind process substitution', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'ci.yml'), 'utf8');
+  const runScript = getStepRun(content, 'changes', 'Detect changed paths');
+  assert.ok(runScript.length > 0, 'Detect changed paths step run script must exist');
+  assert.doesNotMatch(
+    runScript,
+    /<\s*<\(\s*git\b/,
+    'git diff must not run inside process substitution where set -eo pipefail ignores its exit code',
+  );
+  assert.match(runScript, /git -c core\.quotepath=false diff --name-only -z --no-renames "\$merge_base" "\$HEAD_SHA" > "\$diff_file"/);
+  assert.match(runScript, /trap 'rm -f "\$diff_file"' EXIT/);
+  assert.match(runScript, /while IFS= read -r -d '' file; do[\s\S]*done < "\$diff_file"/);
+});
+
 test('CI follow-up steps in security, test, and test-windows use success() instead of !cancelled()', () => {
   const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'ci.yml'), 'utf8');
   const expectedSteps = [
