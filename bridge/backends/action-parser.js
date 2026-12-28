@@ -106,7 +106,7 @@ function balancedJsonSpans(text) {
       else if (char === '"') inString = false;
       continue;
     }
-    if (char === '"') {
+    if (char === '"' && stack.length > 0) {
       inString = true;
       continue;
     }

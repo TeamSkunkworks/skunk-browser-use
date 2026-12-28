@@ -62,7 +62,7 @@ export async function withMcpActivationPolicy(controller, tabId, hosts, work) {
     await Promise.all(scopes.map(async ({ target: scopeTarget, contextId }) => {
       const response = await controller.sendCommand(scopeTarget, 'Runtime.evaluate', {
         expression: STOP_MCP_ACTIVATION_GUARD, contextId, returnByValue: true,
-      }, controller.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
+      }, Math.min(controller.commandTimeoutMs, 1000), { allowDuringDialog: true }).catch(logIgnored);
       if (response?.result?.value === true) blocked = true;
     }));
   }

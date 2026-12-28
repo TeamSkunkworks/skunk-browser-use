@@ -349,7 +349,7 @@ export class AgentActionGuard {
         status: t('step.status.confirm'),
       });
       this.onStatusChange({ status: 'error', text: reason });
-      this.stop(reason);
+      this.stop(reason, 'needs_confirm');
       return { status: 'needs_confirm', reason };
     }
     if (this.pauseRequested()) return { status: 'paused' };
@@ -459,7 +459,8 @@ export class AgentActionGuard {
       ? t('guard.blockedSubjectWithDest', { actionLabel: risky.actionLabel, host: destinationHost })
       : risky.actionLabel;
     const reason = t('guard.blockedReason', { host: rule.host, subject });
-    if (action?.action?.toLowerCase() !== 'observe_origin') {
+    const observationBlocked = action?.action?.toLowerCase() === 'observe_origin';
+    if (!observationBlocked) {
       this.blockedStreak += 1;
       this.recordSkippedAction(snapshot, action, reason);
     }
@@ -475,7 +476,7 @@ export class AgentActionGuard {
       badge: 'blocked',
       status: t(capped ? 'step.status.aborted' : 'history.markdown.stepBlocked'),
     });
-    if (capped) {
+    if (capped || observationBlocked) {
       this.onStatusChange({ status: 'error', text: stepReason });
       this.stop(stepReason, 'error');
       return { status: 'stop', reason: stepReason };

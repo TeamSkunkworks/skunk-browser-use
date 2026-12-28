@@ -44,14 +44,24 @@ export function cleanupStaleDirs() {
         const fullPath = path.join(tmpRoot, entry);
         if (activeSessionDirs.has(fullPath)) continue;
         const pidFile = path.join(fullPath, '.owner-pid');
-        if (fs.existsSync(pidFile)) {
-          try {
-            const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
-            if (isProcessAlive(pid)) {
-              continue;
-            }
-          } catch (err) {
+        try {
+          const pidText = fs.readFileSync(pidFile, 'utf8').trim();
+          if (!/^\d+$/.test(pidText)) continue;
+          const pid = Number(pidText);
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647) continue;
+          if (isProcessAlive(pid)) continue;
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
             console.warn(`Failed to read or parse PID from ${pidFile}:`, err);
+            continue;
+          }
+          try {
+            const stat = fs.statSync(fullPath);
+            const createdAt = stat.birthtimeMs || stat.mtimeMs;
+            if (Date.now() - createdAt < 60_000) continue;
+          } catch (statErr) {
+            if (statErr.code !== 'ENOENT') console.warn('Failed to stat stale dir:', statErr);
+            continue;
           }
         }
         cleanupDir(fullPath);

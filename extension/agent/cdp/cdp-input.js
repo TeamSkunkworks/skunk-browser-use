@@ -1020,13 +1020,17 @@ export async function hover(controller, tabId, { ref, frameId, sessionId }) {
           id ||= frameTree?.frame?.id;
           const frames = flattenFrameTree(frameTree);
           for (let i = 0; i < depth; i++) id = frames.find((frame) => frame.id === id)?.parentId;
-          const parentId = frames.find((frame) => frame.id === id)?.parentId;
-          if (!parentId) return { ok: false, reason: 'frame_coordinates_unavailable' };
-          if (ownerTarget.sessionId && id === frameTree.frame.id) {
+          let parentId = frames.find((frame) => frame.id === id)?.parentId;
+          if (ownerTarget.sessionId && frameTree?.frame?.id && id === frameTree.frame.id) {
             const parentSessionId = controller.frameSessionsFor(target).get(ownerTarget.sessionId)?.parentSessionId;
             ownerTarget = parentSessionId ? childTarget(target, parentSessionId) : target;
             frameTree = undefined;
+            if (!parentId) {
+              frameTree = (await controller.sendCommand(ownerTarget, 'Page.getFrameTree'))?.frameTree;
+              parentId = flattenFrameTree(frameTree).find((frame) => frame.id === id)?.parentId;
+            }
           }
+          if (!parentId) return { ok: false, reason: 'frame_coordinates_unavailable' };
           const owner = await controller.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId: id });
           if (!owner?.backendNodeId) return { ok: false, reason: 'frame_coordinates_unavailable' };
           const scope = await controller.scopeFor(ownerTarget, { frameId: parentId, allowMainWorld: false });

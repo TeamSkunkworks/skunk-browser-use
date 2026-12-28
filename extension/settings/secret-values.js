@@ -74,11 +74,19 @@ export function createSecretVault(input) {
       return values ? part.replace(values, (match) => replacement(references.get(match), match)) : part;
     }).join('');
   }
+  function containsValue(value) {
+    if (typeof value === 'string') return forms.some((form) => value.includes(form));
+    if (Array.isArray(value)) return value.some(containsValue);
+    if (value && typeof value === 'object') {
+      return Object.entries(value).some(([key, item]) => containsValue(key) || containsValue(item));
+    }
+    return false;
+  }
   function redact(value) {
     if (!forms.length) return value;
     if (typeof value === 'string') return maskText(value, maskedReference);
     if (Array.isArray(value)) return value.map(redact);
-    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redact(item)]));
     return value;
   }
   function redactChunk(text, continued, truncated) {
@@ -148,5 +156,5 @@ export function createSecretVault(input) {
       return entry.value;
     });
   }
-  return { entries, redact, redactChunk, resolve };
+  return { entries, containsValue, redact, redactChunk, resolve };
 }

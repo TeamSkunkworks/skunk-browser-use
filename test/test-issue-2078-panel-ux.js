@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { isUploadPathAllowed } from '../extension/agent/cdp/cdp-upload-utils.js';
+import { isUploadPathAllowed, normalizeUploadPath } from '../extension/agent/cdp/cdp-upload-utils.js';
 import { upload } from '../extension/agent/cdp/cdp-upload.js';
 import { parseSettingsFile, SETTINGS_FILE_FORMAT, SETTINGS_FILE_VERSION } from '../extension/settings/settings-transfer.js';
 import { renderDiagnosticRows } from '../extension/connection/connection-diagnostics.js';
@@ -128,7 +128,7 @@ test('upload aborts directory polling promptly when signal fires', async () => {
       }
       return { result: { value: { multiple: false, webkitdirectory: true, accept: '', disabled: false } } };
     },
-    async clearFileInput() {},
+    async clearFileInput() { assert.fail("directory abort must not clear original input"); },
   };
 
   setTimeout(() => ac.abort(), 30);
@@ -140,6 +140,52 @@ test('upload aborts directory polling promptly when signal fires', async () => {
   });
   const elapsed = Date.now() - start;
   assert.deepEqual(result, { ok: false, reason: 'aborted' });
+  assert.ok(elapsed < 1000, `expected quick abort, took ${elapsed}ms`);
+});
+
+test('upload aborts ordinary input and clears files when signal fires', async () => {
+  const ac = new AbortController();
+  const calls = [];
+  const cdp = {
+    uploadDirectoryWaitMs: 30000,
+    async withSession(_tabId, fn) {
+      return fn({ tabId: 1 });
+    },
+    async scopeStrict(target) {
+      return { ok: true, scoped: { target } };
+    },
+    async sendCommand(_target, method, params) {
+      calls.push({ method, params });
+      if (method === 'Runtime.evaluate') {
+        return { result: { objectId: 'input-1' } };
+      }
+      if (method === 'DOM.requestNode') {
+        return { nodeId: 10 };
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('const tracker')) {
+        return { result: { objectId: 'tracker-1' } };
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('this.canceled = true')) {
+        return {};
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.awaitPromise) {
+        return new Promise((resolve) => setTimeout(() => resolve({ result: { value: { changed: false } } }), 5000).unref());
+      }
+      return { result: { value: { multiple: false, webkitdirectory: false, accept: '', disabled: false } } };
+    },
+    async clearFileInput(target, params) { calls.push({ method: 'clearFileInput', target, params }); },
+  };
+
+  setTimeout(() => ac.abort(), 30);
+  const start = Date.now();
+  const result = await upload(cdp, 1, {
+    ref: '1',
+    path: '/tmp/file.txt',
+    signal: ac.signal,
+  });
+  const elapsed = Date.now() - start;
+  assert.deepEqual(result, { ok: false, reason: 'aborted' });
+  assert.deepEqual(calls.filter(({ method }) => method === 'clearFileInput'), [{ method: 'clearFileInput', target: { tabId: 1 }, params: { nodeId: 10, objectId: 'input-1' } }]);
   assert.ok(elapsed < 1000, `expected quick abort, took ${elapsed}ms`);
 });
 
@@ -215,4 +261,48 @@ test('UI templates and handlers cover unverified confirmation, threshold toggle,
 
   const riskyHostSettings = readFileSync(path.join(ROOT, 'extension/settings/risky-host-settings.js'), 'utf8');
   assert.match(riskyHostSettings, /appendSettingsListEmpty\(list, t\('riskyHost\.empty'\)\)/);
+});
+
+test('normalizeUploadPath removes nested quotes and surrounding whitespace idempotently', () => {
+  for (const [input, expected] of [
+    [`" ' C:/tmp/a.txt ' "`, 'C:/tmp/a.txt'],
+    [`' "/tmp/a b.txt" '`, '/tmp/a b.txt'],
+    ['   ', ''],
+    [`" '' "`, ''],
+    ['"unmatched', '"unmatched'],
+  ]) {
+    assert.equal(normalizeUploadPath(input), expected);
+    assert.equal(normalizeUploadPath(expected), expected);
+  }
+});
+
+test('upload sends the same normalized path used for validation', async () => {
+  const normalized = '/tmp/a b.txt';
+  const calls = [];
+  const cdp = {
+    async withSession(tabId, fn) {
+      return fn({ tabId });
+    },
+    async scopeStrict(target) {
+      return { ok: true, scoped: { target } };
+    },
+    async sendCommand(_target, method, params) {
+      if (method === 'Runtime.evaluate') return { result: { objectId: 'input-1' } };
+      if (method === 'DOM.requestNode') return { nodeId: 10 };
+      if (method === 'DOM.setFileInputFiles') calls.push(params.files);
+      if (method === 'Runtime.callFunctionOn') {
+        if (params.functionDeclaration.includes('const tracker')) return { result: { objectId: 'tracker-1' } };
+        if (params.awaitPromise) return { result: { value: { count: 1, allReadable: true, changed: true } } };
+        return { result: { value: { multiple: false, webkitdirectory: false, accept: '.txt', disabled: false } } };
+      }
+      return {};
+    },
+  };
+  const result = await upload(cdp, 1, {
+    ref: '1',
+    path: `" ' ${normalized} ' "`,
+    allowedContext: `Upload ${normalized}`,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, [[normalized]]);
 });

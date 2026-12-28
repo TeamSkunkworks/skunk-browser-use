@@ -4438,6 +4438,31 @@ run('token budget: 예약을 추가하거나 수정할 때 잘못된 예산은 �
   }),
 );
 
+run('단축키: 결과 스키마의 비밀 값과 참조를 저장하지 않는다', () =>
+  openSidepanel({ storage: { secretValues: [
+    { name: 'pw', value: 'schema-secret-123', domains: [] },
+    { name: 'collision', value: '{{secret:pw}}', domains: [] },
+    { name: 'type', value: 'string', domains: [] },
+  ] } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.fill('#schedCmd', 'schema');
+    await page.fill('#schedPrompt', '결과 확인');
+    for (const fields of [
+      { 'schema-secret-123': { type: 'number' } },
+      { '{{secret:pw}}': { type: 'number' } },
+      { safe: { type: 'string' } },
+    ]) {
+      await page.fill('#schedResultSchema', JSON.stringify({ fields }));
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '#schedFormError', '결과 스키마에 비밀 값 또는 비밀 참조가 들어 있습니다.');
+      assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts?.some((shortcut) => shortcut.command === '/schema') ?? false), false);
+    }
+    await page.fill('#schedResultSchema', JSON.stringify({ fields: { safe: { type: 'number' } } }));
+    await page.click('#btnCreateShortcut');
+    await waitForText(page, '.shortcut-cmd', '/schema');
+  }),
+);
+
 run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하지 않는다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');
@@ -5746,6 +5771,28 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
     assert.deepStrictEqual(await page.locator('#historyDetailView .step-tag').allTextContents(), [
       '재시도', '스텝 초과', 'custom-status', '재시도', '다운로드 요청 · 완료 미확인',
     ]);
+  }),
+);
+
+run('언어: 실행 중 대기열 상태와 버튼 및 이미지 개수 문구를 갱신한다', () =>
+  openSidepanel({ bridge: snapshotForever() }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForCount(page, '.step', 1);
+    await pasteImages(page, [{ width: 32, height: 32 }]);
+    await waitForCount(page, '.attachment-item', 1);
+    await submitGoal(page, '다음 요청');
+    await waitForText(page, '#submitQueueStatus', '대기 중인 요청 1개');
+    const row = page.locator('#submitQueueList li').first();
+    assert.equal(await row.locator('p').textContent(), '다음 요청 · 이미지 1개');
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#submitQueueStatus', '1 queued requests');
+    assert.equal(await row.locator('p').textContent(), '다음 요청 · 1 images');
+    assert.equal(await row.locator('[data-queue-action="queue.edit"]').getAttribute('aria-label'), 'Request 1: Edit');
+    assert.equal(await row.locator('[data-queue-action="queue.delete"]').textContent(), 'Delete');
+    await page.click('#btnCloseSettings');
+    await page.click('#btnStop');
   }),
 );
 
@@ -7199,6 +7246,31 @@ run('설정 백업: Esc·취소·적용·잘못된 파일 후에도 설정 서�
   }),
 );
 
+run('설정 백업: 내보내기 직전에 등록한 비밀 값도 마스킹한다', () =>
+  openSidepanel({}, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.fill('#schedCmd', 'private');
+    await page.fill('#schedPrompt', '조회 export-secret-123');
+    await page.evaluate(() => {
+      document.querySelector('#schedResultSchema').value = JSON.stringify({ fields: { 'export-secret-123': { type: 'string' } } });
+    });
+    await page.click('#btnCreateShortcut');
+    await waitForText(page, '.shortcut-cmd', '/private');
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ secretValues: [{ name: 'pw', value: 'export-secret-123', domains: [] }] });
+    });
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#btnExportSettings'),
+    ]);
+    const raw = fs.readFileSync(await download.path(), 'utf8');
+    assert.ok(!raw.includes('export-secret-123'));
+    const shortcut = JSON.parse(raw).shortcuts[0];
+    assert.strictEqual(shortcut.prompt, '조회 {{secret:pw}}');
+    assert.deepStrictEqual(shortcut.resultSchema.fields['{{secret:pw}}'].type, 'string');
+  }),
+);
+
 if (uiTests.length) {
   describe('sidepanel ui', { concurrency: UI_TEST_CONCURRENCY }, () => {
     for (const { name, scenario } of uiTests) test(name, scenario);
@@ -7210,4 +7282,3 @@ if (serialUiTests.length) {
     for (const { name, scenario } of serialUiTests) test(name, scenario);
   });
 }
-

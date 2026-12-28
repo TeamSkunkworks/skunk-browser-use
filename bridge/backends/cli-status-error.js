@@ -9,6 +9,7 @@ export function cliNotInstalledStatus({ error, errorKey }) {
 }
 
 export function classifyCliStatusError(err, { error, errorKey }) {
+  if (err?.code === 'cliCleanupFailed') throw err;
   if (err?.code === 'ENOENT') {
     return cliNotInstalledStatus({ error, errorKey });
   }

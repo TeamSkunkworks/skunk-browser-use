@@ -1771,3 +1771,13 @@ test('shared CLI_PROCESS_ENV allowlist filters agyProcessEnvironment and runAgen
   assert.equal(Object.hasOwn(claudeEnv, 'CODEX_API_KEY'), false);
   assert.equal(Object.hasOwn(claudeEnv, 'AGY_BRIDGE_TOKEN'), false);
 });
+
+test('CLI status probes preserve cleanup failures', async () => {
+  const failure = Object.assign(new Error('cleanup failed'), { code: 'cliCleanupFailed' });
+  for (const backend of [codexBackend, claudeBackend]) {
+    await assert.rejects(backend.checkStatus({
+      cli: fakeCli([]),
+      run: async () => { throw failure; },
+    }), (error) => error === failure);
+  }
+});

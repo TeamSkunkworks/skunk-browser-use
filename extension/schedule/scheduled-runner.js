@@ -9,7 +9,7 @@ const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
 export function containsSecretReference(value) {
   if (typeof value === 'string') return SECRET_PLACEHOLDER.test(value);
   if (Array.isArray(value)) return value.some(containsSecretReference);
-  if (value && typeof value === 'object') return Object.values(value).some(containsSecretReference);
+  if (value && typeof value === 'object') return Object.entries(value).some(([key, item]) => containsSecretReference(key) || containsSecretReference(item));
   return false;
 }
 
@@ -369,6 +369,7 @@ export function createScheduledRunner({
     onAccepted,
     onStarted,
     onExecutionStarted,
+    shouldNotifyScheduledResult,
     onFinished: reportFinished,
     onRefused,
   }, { reportOutcome = true, allowReplay = true } = {}) {
@@ -396,6 +397,7 @@ export function createScheduledRunner({
         onAccepted,
         onStarted,
         onExecutionStarted,
+        shouldNotifyScheduledResult,
         onRefused,
         onFinished: (info) => {
           finishedRun = info;
@@ -497,15 +499,24 @@ export function createScheduledRunner({
       const occurrenceTimestamp = shortcut.occurrenceTimestamp;
       if (!(await beginWatchRun?.(shortcutId, digest, watch, occurrenceTimestamp, shortcut.lastDigest))) return;
       let started = false;
+      let recordingFailed = false;
       let completed;
       try {
         completed = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
           onExecutionStarted: async () => {
-            if (!(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp))) {
-              throw new Error('watch_run_not_recorded');
+            try {
+              started = Boolean(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp));
+            } catch (error) {
+              console.warn('[ScheduledWatch] Could not record execution start:', error?.message || error);
+              started = false;
+            }
+            if (!started) {
+              recordingFailed = true;
+              throw Object.assign(new Error('watch_run_not_recorded'), { watchReason: 'not_recorded' });
             }
             started = true;
           },
+          shouldNotifyScheduledResult: () => !recordingFailed,
         }, { reportOutcome: false, allowReplay: false });
 
         if (completed === false) started = false;
@@ -515,7 +526,7 @@ export function createScheduledRunner({
       if (started && completed?.outcome) outcome = completed.outcome;
       if (!started) {
         outcome = 'error';
-        await notifyWatch('error', 'refused');
+        await notifyWatch('error', recordingFailed ? 'not_recorded' : 'refused');
       }
     } catch (error) {
       if (error?.outcome === 'stopped') {

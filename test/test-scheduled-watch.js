@@ -58,7 +58,7 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {}, onStarted, notifyWatchResult, reloadStoredShortcut } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {}, onStarted, notifyWatchResult, reloadStoredShortcut, markWatchRunExecutionStarted } = {}) {
   const pendingRuns = new Map();
   return createScheduledRunner({
     locks: null,
@@ -74,12 +74,12 @@ function watchRunner({ saved = [], submit = () => {}, digestText = 'header\npric
       pendingRuns.set(id, { occurrenceTimestamp, previousDigest, executionStarted: false });
       return true;
     },
-    markWatchRunExecutionStarted: async (id, _watch, occurrenceTimestamp) => {
+    markWatchRunExecutionStarted: markWatchRunExecutionStarted || (async (id, _watch, occurrenceTimestamp) => {
       const run = pendingRuns.get(id);
       if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
       run.executionStarted = true;
       return true;
-    },
+    }),
     finishWatchRun: async (id, watch, occurrenceTimestamp, didStart) => {
       const run = pendingRuns.get(id);
       if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
@@ -852,3 +852,26 @@ test('an undetermined condition watch stops when saving its digest is rejected',
   assert.equal(notifications[0].outcome, 'error');
   assert.deepEqual(finished, ['stopped']);
 });
+
+for (const [throws, completed] of [[false, false], [false, true], [true, false], [true, true]]) {
+  test(`watch start recording ${throws ? 'exception' : 'refusal'} suppresses the normal result notification when submit returns ${completed}`, async () => {
+    await withRuntime(async (sent) => {
+      const runner = watchRunner({
+        digestText: 'price: 20',
+        markWatchRunExecutionStarted: async () => {
+          if (throws) throw new Error('storage unavailable');
+          return false;
+        },
+        submit: async (_text, opts) => {
+          await assert.rejects(opts.onExecutionStarted(), /watch_run_not_recorded/);
+          assert.equal(opts.shouldNotifyScheduledResult(), false);
+          return completed;
+        },
+      });
+      await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+      await flush();
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].watchReason, 'not_recorded');
+    });
+  });
+}

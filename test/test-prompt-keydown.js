@@ -6,7 +6,7 @@ import { slashQuery } from '../extension/ui/slash-query.js';
 import { headerTabId } from '../extension/ui/header-tab.js';
 import { tabDomain } from '../extension/ui/tab-picker.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
-import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { parseAllowedHosts, resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 import { containsSecretReference } from '../extension/schedule/scheduled-runner.js';
 import { createBatchTabTracker, formatBatchRefusalReason, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from '../extension/schedule/shortcut-batch.js';
 
@@ -322,6 +322,7 @@ function submitFixture() {
     newConversationId: () => 'next-chat',
     t: (key) => key,
     positiveTokenBudget: () => undefined,
+    parseAllowedHosts,
     resolveConfirmRiskyActions,
     normalizeRiskyHostRules: () => [],
     normalizeExecScope: (scope) => scope ?? 'default',
@@ -437,6 +438,16 @@ test('Queue accepts distinct drafts during preparation and drains FIFO without c
   assert.equal(queries[2].conversationId, queries[0].conversationId);
   assert.equal(fixture.promptInput.value, 'unsent draft');
   assert.equal(fixture.submitQueue.length, 0);
+});
+
+test('Queue rejects invalid allowed hosts without clearing the composer', async () => {
+  const { fixture } = submitFixture();
+  fixture.runActive = true;
+  fixture.confirmRiskyActions = true;
+  fixture.allowedHostsInput = { value: 'https://example.com', disabled: true };
+  assert.equal(await fixture.handleUserSubmit(), false);
+  assert.equal(fixture.submitQueue.length, 0);
+  assert.equal(fixture.promptInput.value, 'first goal');
 });
 
 test('Queue renders and runs a text-only draft without optional fields', async () => {

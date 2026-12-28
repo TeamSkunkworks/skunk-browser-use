@@ -383,7 +383,7 @@ export class CdpController extends CdpSessionManager {
     const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
         if (admit) {
-          const admitted = await admit(cand, frameParents);
+          const admitted = await admit(cand, frameParents, rootId);
           if (admitted === false) return { skipped: true };
           if (admitted === null) return { ok: false, unread: labelOf(cand), transient: false };
         }
@@ -1708,8 +1708,8 @@ export class CdpController extends CdpSessionManager {
     return frameGeometry.childFrameHostId(this, target, cand, commandOptions);
   }
 
-  async childFrameHostVisible(target, cand, frameParents, commandOptions, cache) {
-    return frameGeometry.childFrameHostVisible(this, target, cand, frameParents, commandOptions, cache);
+  async childFrameHostVisible(target, cand, frameParents, commandOptions, cache, rootId) {
+    return frameGeometry.childFrameHostVisible(this, target, cand, frameParents, commandOptions, cache, rootId);
   }
 
   async textInChildFrames(target, text, commandOptions = undefined, sourceAllowed) {

@@ -2368,3 +2368,8 @@ test('background watch check does not notify or overwrite baseline and timestamp
   assert.equal(after.schedule.lastRunTimestamp, resetTimestamp);
   assert.equal(after.schedule.watchGeneration, reEnabled.schedule.watchGeneration);
 });
+
+test('containsSecretReference checks nested property names', () => {
+  assert.equal(containsSecretReference({ fields: [{ '{{secret:pw}}': { type: 'string' } }] }), true);
+  assert.equal(containsSecretReference({ fields: [{ '{{city|Seoul}}': { type: 'string' } }] }), false);
+});

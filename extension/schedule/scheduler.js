@@ -342,15 +342,19 @@ function upsertShortcut(list, shortcut, now) {
   if (promptError) throw new RangeError(promptError);
   validateSchedule(shortcut.schedule, existing?.schedule, now);
   if (shortcut.schedule && existing?.schedule) {
-    if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
+    if (Number.isFinite(existing.schedule.lastRunTimestamp) && (!Number.isFinite(shortcut.schedule.lastRunTimestamp) || shortcut.schedule.lastRunTimestamp < existing.schedule.lastRunTimestamp)) {
       shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
     }
   }
-  if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
+  if (shortcut.schedule) {
+    if (!Number.isFinite(shortcut.schedule.lastRunTimestamp)) delete shortcut.schedule.lastRunTimestamp;
+    migrateRunRecord(shortcut.schedule, now);
+  }
 
   const sched = shortcut.schedule;
   const previousSchedule = existing?.schedule;
   const scheduleChanged = sched && previousSchedule && (
+    (sched.enabled && !previousSchedule.enabled) ||
     sched.type !== previousSchedule.type ||
     sched.time !== previousSchedule.time ||
     sched.dayOfWeek !== previousSchedule.dayOfWeek ||
@@ -365,7 +369,7 @@ function upsertShortcut(list, shortcut, now) {
     if (mostRecent) {
       sched.lastRunTimestamp = Math.max(
         sched.lastRunTimestamp ?? -Infinity,
-        previousSchedule.lastRunTimestamp ?? -Infinity,
+        Number.isFinite(previousSchedule.lastRunTimestamp) ? previousSchedule.lastRunTimestamp : -Infinity,
         mostRecent.getTime(),
       );
     }

@@ -407,22 +407,44 @@ export async function inspectPoint(controller, tabId, { x, y }) {
         if (!activationBackendNodeId) return null;
         const inspected = await controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: activationObjectId,
-          functionDeclaration: `function() {
+          arguments: [{ objectId }],
+          functionDeclaration: `function(hit) {
               ${labelHelpers}
               const el = this;
               const tag = String(el.tagName || '').toLowerCase();
               if (tag === 'iframe' || tag === 'frame') return null;
               const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
               const computed = accessibleName(el, ariaLabel);
-              const linkHref = rawHrefOf(el);
+              let linkHref = rawHrefOf(el);
+              let resolvedHref = resolvedHrefOf(el);
+              let resolvedFormAction = resolvedFormActionOf(el);
+              const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
+              if ((linkHref != null && !resolvedHref) || resolvedFormAction === null) return null;
+              let opensNewTab = (linkHref != null && !isAllowedNavigationTarget(linkTargetOf(el)))
+                || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
+              const seen = new Set();
+              for (const origin of [hit, el]) {
+                for (let node = origin; node && !seen.has(node); node = parentNodeOf(node)) {
+                  seen.add(node);
+                  const rawHref = ['a', 'area'].includes(String(node.tagName || '').toLowerCase()) ? rawHrefOf(node) : null;
+                  if (rawHref != null) {
+                    const destination = resolvedHrefOf(node);
+                    if (!destination || (linkHref != null && resolvedHref !== destination)) return null;
+                    linkHref = rawHref;
+                    resolvedHref = destination;
+                    if (!isAllowedNavigationTarget(linkTargetOf(node))) opensNewTab = true;
+                  }
+                  const control = node.matches?.('label') && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
+                    ? node.control : node;
+                  if (control === undefined) return null;
+                  const action = resolvedFormActionOf(control);
+                  if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
+                  if (action) resolvedFormAction = action;
+                  if (isSubmitControl(control) && !isAllowedNavigationTarget(formTargetOf(control, control.form))) opensNewTab = true;
+                }
+              }
               const href = linkHref ?? '';
               const hasHref = linkHref != null;
-              const resolvedHref = resolvedHrefOf(el);
-              const resolvedFormAction = resolvedFormActionOf(el);
-              const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
-              if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
-              const opensNewTab = (hasHref && !isAllowedNavigationTarget(linkTargetOf(el)))
-                || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
               return {
                 tag,
                 type: String(el.getAttribute?.('type') || '').toLowerCase(),
@@ -588,15 +610,36 @@ export async function childFrameHostId(controller, target, cand, commandOptions)
   return cand.child?.frameId || '';
 }
 
-export async function childFrameHostVisible(controller, target, cand, frameParents, commandOptions, cache) {
+export async function childFrameHostVisible(controller, target, cand, frameParents, commandOptions, cache, rootId) {
+  if (!rootId) return null;
   const frameId = await controller.childFrameHostId(target, cand, commandOptions);
   if (!frameId) return null;
   const ownerTargets = controller.frameOwnerTargets(target, cand);
+  const parents = new Map(frameParents);
+  const remember = (node, parentId) => {
+    if (!node?.frame?.id) return;
+    const { id } = node.frame;
+    const parent = node.frame.parentId || parentId;
+    if (parent) parents.set(id, parent);
+    for (const child of node.childFrames || []) remember(child, id);
+  };
+  remember(cand.localTree);
+  const localSessionId = cand.localTree?.frame?.id && cand.child?.sessionId;
+  const remaining = ownerTargets.filter((owner) => owner.sessionId && owner.sessionId !== localSessionId).values();
+  const seen = new Set();
+  let current = frameId;
   let unknown = false;
-  for (const id of controller.frameHostChain(frameId, frameParents)) {
-    const shown = await controller.cachedFrameHostShown(ownerTargets, id, commandOptions, cache);
+  while (current && current !== rootId && !seen.has(current)) {
+    seen.add(current);
+    const shown = await controller.cachedFrameHostShown(ownerTargets, current, commandOptions, cache);
     if (shown === false) return false;
     if (shown !== true) unknown = true;
+    while (!parents.get(current)) {
+      const { value: owner, done } = remaining.next();
+      if (done) return null;
+      remember(await controller.childFrameTree(owner, commandOptions, FRAME_READ_TIMEOUT_MS));
+    }
+    current = parents.get(current);
   }
-  return unknown ? null : true;
+  return current === rootId && !unknown ? true : null;
 }

@@ -1,6 +1,7 @@
 import { effectiveTheme, normalizeThemePreference } from '../ui/ui-theme.js';
 import { chooseBridgeTokenFile } from '../connection/bridge-token-file.js';
 import { DuplicateShortcutError } from '../schedule/scheduler.js';
+import { containsSecretReference } from '../schedule/scheduled-runner.js';
 import { parseResultSchemaInput } from '../shared/result-schema.js';
 import { fillMetricsRows } from '../history/metrics-table.js';
 import { HISTORY_SETTING_KEYS, normalizeHistorySettings } from '../history/run-history.js';
@@ -18,6 +19,8 @@ import { codexModelGuidance, renderDiagnosticRows } from '../connection/connecti
 import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentSettingKey } from '../shared/agent-backend.js';
 
 export function createSettingsController({ state, dom, services, api }) {
+  const copyStatus = dom.settingsDrawer.ownerDocument?.getElementById('copyStatus');
+  const copyStatusHome = copyStatus?.parentElement;
   function renderConfirmRiskyActionsUI() {
     if (!state.confirmRiskyActions && dom.schedAllowRisky) dom.schedAllowRisky.checked = false;
     if (dom.drawerConfirmRiskyActionsToggle) {
@@ -268,7 +271,7 @@ export function createSettingsController({ state, dom, services, api }) {
   function applySendKey(value) {
     state.sendKey = value === 'mod-enter' ? value : 'enter';
     setRadioValue('sendKey', state.sendKey);
-    renderSendKeyHints();
+    api.renderSubmitControls();
   }
 
   const themeQuery = globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null;
@@ -293,7 +296,7 @@ export function createSettingsController({ state, dom, services, api }) {
     }
     renderConfirmRiskyActionsUI();
     api.renderPromptPlaceholder();
-    renderSendKeyHints();
+    api.renderSubmitControls();
     renderDefaultModelOption();
     renderEffortOptions();
     renderGrokAvailability();
@@ -364,6 +367,10 @@ export function createSettingsController({ state, dom, services, api }) {
   function openSettingsDrawer({ trigger = dom.btnOpenSettings, watchResult } = {}) {
     if (dom.settingsDrawer.classList.contains('hidden')) state.settingsOpener = trigger;
     dom.settingsDrawer.classList.remove('hidden');
+    if (copyStatus && copyStatusHome && copyStatus.parentElement !== dom.settingsDrawer) {
+      copyStatus.textContent = '';
+      dom.settingsDrawer.append(copyStatus);
+    }
     syncBackgroundInert(dom.settingsDrawer);
     api.renderConfirmationPendingBanner();
     state.settingsWatchResult = watchResult;
@@ -390,6 +397,10 @@ export function createSettingsController({ state, dom, services, api }) {
 
   function closeSettingsDrawer() {
     dom.settingsDrawer.classList.add('hidden');
+    if (copyStatus && copyStatusHome && copyStatus.parentElement === dom.settingsDrawer) {
+      copyStatus.textContent = '';
+      copyStatusHome.append(copyStatus);
+    }
     state.settingsWatchResult = undefined;
     state.shortcutsRenderSeq += 1;
     syncBackgroundInert(dom.settingsDrawer);
@@ -815,6 +826,10 @@ export function createSettingsController({ state, dom, services, api }) {
         return;
       }
       const resultSchema = parsedSchema.schema;
+      if (resultSchema && (containsSecretReference(resultSchema) || state.secretVault.containsValue(resultSchema))) {
+        showFormError(t('sched.err.secretSchema'));
+        return;
+      }
       const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
       const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
         : runsGoal && formCloseTabs;
@@ -955,9 +970,11 @@ export function createSettingsController({ state, dom, services, api }) {
     try {
       const stored = await chrome.storage.local.get(EXPORTED_SETTING_KEYS);
       const shortcuts = await services.scheduler.getShortcuts();
+      await api.refreshSecretVault();
       const data = buildSettingsExport(stored, shortcuts);
+      const redacted = state.secretVault.redact(data);
       api.downloadBlob(
-        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+        new Blob([JSON.stringify(redacted, null, 2)], { type: 'application/json' }),
         `agy-settings-${data.exportedAt.slice(0, 10)}.json`,
       );
       showSettingsTransferMessage(t('backup.exported', { settings: Object.keys(data.settings).length, shortcuts: data.shortcuts.length }));

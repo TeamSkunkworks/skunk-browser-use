@@ -473,16 +473,18 @@ export function createRunController({ state, dom, services, api }) {
       }
       options?.onSaved?.(savedThread);
       if (isScheduled) {
-        notifyScheduledRunFinished({
-          shortcutId: options.shortcutId,
-          title: options.shortcutTitle,
-          outcome,
-          threadId: savedThread?.id ?? null,
-          historyNotice: historySaveFailed ? 'save_failed' : savedThread ? undefined : 'not_saved',
-          comparisonStatus: savedThread?.comparison?.status ?? 'unavailable',
-          notifyOnChangeOnly: options.notifyOnChangeOnly === true,
-          tabId: services.boundTabId,
-        });
+        if (options.shouldNotifyScheduledResult?.() !== false) {
+          notifyScheduledRunFinished({
+            shortcutId: options.shortcutId,
+            title: options.shortcutTitle,
+            outcome,
+            threadId: savedThread?.id ?? null,
+            historyNotice: historySaveFailed ? 'save_failed' : savedThread ? undefined : 'not_saved',
+            comparisonStatus: savedThread?.comparison?.status ?? 'unavailable',
+            notifyOnChangeOnly: options.notifyOnChangeOnly === true,
+            tabId: services.boundTabId,
+          });
+        }
         const fallbackRecord = savedThread || options.saveOnComplete !== true
           ? null
           : buildTurnRecord({
@@ -833,6 +835,14 @@ export function createRunController({ state, dom, services, api }) {
       if (fromComposer) {
         if (state.activeSubmit?.draft?.revision === draft.revision && state.activeSubmit.draft.prompt === draft.prompt
           && state.activeSubmit.draft.images === draft.images) return false;
+        if (state.confirmRiskyActions && dom.allowedHostsInput) {
+          try {
+            parseAllowedHosts(draft.hosts);
+          } catch (err) {
+            api.setAttachmentHint(err.message);
+            return false;
+          }
+        }
         enqueueSubmit(draft);
         clearQueuedComposerDraft();
         return true;

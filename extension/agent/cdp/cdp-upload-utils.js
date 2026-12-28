@@ -4,11 +4,11 @@ export function isAbsolutePath(file) {
 }
 
 export function normalizeUploadPath(file) {
-  const value = String(file || '').trim();
-  const quote = value[0];
-  return value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
-    ? value.slice(1, -1)
-    : value;
+  let value = String(file || '').trim();
+  while (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.endsWith(value[0])) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
 }
 
 const UPLOAD_MIME_BY_EXTENSION = {
