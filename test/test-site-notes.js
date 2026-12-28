@@ -131,6 +131,32 @@ test('siteNoteForUrl matches exact host only without automatic subdomain matchin
   assert.strictEqual(siteNoteForUrl(notes, 'file:///tmp/index.html'), null);
 });
 
+test('normalizeSiteHost converts IDN domains to punycode, rejects forbidden characters, and matches URLs', () => {
+  assert.strictEqual(normalizeSiteHost('한글.kr'), 'xn--bj0bj06e.kr');
+  assert.strictEqual(normalizeSiteHost('  München.DE  '), 'xn--mnchen-3ya.de');
+  assert.strictEqual(normalizeSiteHost('xn--mnchen-3ya.de'), 'xn--mnchen-3ya.de');
+  assert.strictEqual(normalizeSiteHost('https://한글.kr'), '');
+  assert.strictEqual(normalizeSiteHost('한글.kr/path'), '');
+  assert.strictEqual(normalizeSiteHost('한글.kr:8080'), '');
+  assert.strictEqual(normalizeSiteHost('한글.kr?a=1'), '');
+  assert.strictEqual(normalizeSiteHost('한글.kr#hash'), '');
+  assert.strictEqual(normalizeSiteHost('user@한글.kr'), '');
+  assert.strictEqual(normalizeSiteHost('*.한글.kr'), '');
+  assert.strictEqual(normalizeSiteHost('한글 .kr'), '');
+  assert.strictEqual(normalizeSiteHost('한글.kr\\path'), '');
+
+  const idnNotes = normalizeSiteNotes([{ host: '한글.kr', note: '한글 도메인 메모', updatedAt: 1 }]);
+  assert.deepStrictEqual(idnNotes, [{ host: 'xn--bj0bj06e.kr', note: '한글 도메인 메모', updatedAt: 1 }]);
+  assert.deepStrictEqual(siteNoteForUrl(idnNotes, 'https://한글.kr/page'), {
+    host: 'xn--bj0bj06e.kr',
+    note: '한글 도메인 메모',
+  });
+  assert.deepStrictEqual(siteNoteForUrl(idnNotes, 'https://xn--bj0bj06e.kr/page'), {
+    host: 'xn--bj0bj06e.kr',
+    note: '한글 도메인 메모',
+  });
+});
+
 test('settings export/import round-trips normalized siteNotes without mixing secretValues', () => {
   const exportedAt = new Date('2026-11-19T00:00:00.000Z');
   const data = buildSettingsExport({
