@@ -56,7 +56,9 @@ export function cleanupStaleDirs() {
             continue;
           }
           try {
-            if (Date.now() - fs.statSync(fullPath).birthtimeMs < 60_000) continue;
+            const stat = fs.statSync(fullPath);
+            const createdAt = stat.birthtimeMs || stat.mtimeMs;
+            if (Date.now() - createdAt < 60_000) continue;
           } catch (statErr) {
             if (statErr.code !== 'ENOENT') console.warn('Failed to stat stale dir:', statErr);
             continue;
