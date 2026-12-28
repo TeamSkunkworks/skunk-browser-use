@@ -7,7 +7,7 @@ export const SITE_NOTE_LIMIT = 400;
 
 export function normalizeSiteHost(raw) {
   let host = String(raw ?? '').trim().toLowerCase();
-  if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*\\]/.test(host)) {
+  if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*\\%]/.test(host)) {
     try {
       host = new URL(`https://${host}`).hostname;
     } catch {

@@ -142,6 +142,9 @@ test('normalizeSiteHost converts IDN domains to punycode, rejects forbidden char
   assert.strictEqual(normalizeSiteHost('한글.kr#hash'), '');
   assert.strictEqual(normalizeSiteHost('user@한글.kr'), '');
   assert.strictEqual(normalizeSiteHost('*.한글.kr'), '');
+  assert.strictEqual(normalizeSiteHost('한글%2ekr'), '');
+  assert.strictEqual(normalizeSiteHost('한글%61.kr'), '');
+  assert.strictEqual(normalizeSiteHost('example%2ecom'), '');
   assert.strictEqual(normalizeSiteHost('한글 .kr'), '');
   assert.strictEqual(normalizeSiteHost('한글.kr\\path'), '');
 
