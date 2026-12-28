@@ -672,6 +672,84 @@ test('worker recovery removes interrupted watch tabs and clears check state', as
   assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
 });
 
+test('worker recovery preserves a panel watch tab that is still registering', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const markerBase = chromeMock.runtime.getURL('scheduled-watch-tab.html');
+  chromeMock.tabs.records.set(702, { id: 702, url: `${markerBase}?token=orphan`, status: 'complete' });
+
+  let queryCalls = 0;
+  let releaseRegister;
+  let registerStarted;
+  const registerGate = new Promise((resolve) => { releaseRegister = resolve; });
+  const registerStartedPromise = new Promise((resolve) => { registerStarted = resolve; });
+  const originalQuery = chromeMock.tabs.query.bind(chromeMock.tabs);
+  chromeMock.tabs.query = async (queryInfo) => {
+    queryCalls += 1;
+    if (queryCalls === 1 && queryInfo?.url === `${markerBase}*`) {
+      throw new Error('temporary query failure');
+    }
+    return originalQuery(queryInfo);
+  };
+  let gatedOnce = false;
+  chromeMock.runtime.getContexts = async ({ contextTypes }) => {
+    if (!gatedOnce && contextTypes.includes('SIDE_PANEL') && chromeMock.tabs.created.length > 0) {
+      gatedOnce = true;
+      registerStarted();
+      await registerGate;
+    }
+    return [{ contextType: 'SIDE_PANEL', tabId: 42 }].filter(({ contextType }) => contextTypes.includes(contextType));
+  };
+
+  await import(`${BACKGROUND_URL}?watch-recovery-pending-panel-tab`);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const createPromise = new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch(
+      { type: 'CREATE_SCHEDULED_WATCH_TAB', url: 'https://example.com/watch', ownerTabId: 42 },
+      { id: chromeMock.runtime.id },
+      resolve,
+    );
+  });
+  await registerStartedPromise;
+
+  await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  assert.deepEqual(chromeMock.tabs.removed, [702]);
+  assert.equal(chromeMock.tabs.records.has(900), true);
+
+  releaseRegister();
+  const response = await createPromise;
+  assert.deepStrictEqual(response, { ok: true, tabId: 900 });
+  assert.equal(chromeMock.tabs.records.get(900).url, 'https://example.com/watch');
+  assert.deepEqual(chromeMock.tabs.removed, [702]);
+});
+
+test('worker recovery preserves an already registered panel watch tab on the marker URL', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    [{ contextType: 'SIDE_PANEL', tabId: 42 }].filter(({ contextType }) => contextTypes.includes(contextType));
+  const markerBase = chromeMock.runtime.getURL('scheduled-watch-tab.html');
+  chromeMock.tabs.records.set(702, { id: 702, url: `${markerBase}?token=orphan`, status: 'complete' });
+  chromeMock.tabs.records.set(703, { id: 703, url: `${markerBase}?token=panel-active`, status: 'complete' });
+  chromeMock.storage.session.data.scheduledWatchTabs = [{ tabId: 703, ownerTabId: 42 }];
+
+  await import(`${BACKGROUND_URL}?watch-recovery-registered-panel-tab`);
+
+  await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+
+  assert.deepEqual(chromeMock.tabs.removed, [702]);
+  assert.equal(chromeMock.tabs.records.has(702), false);
+  assert.equal(chromeMock.tabs.records.has(703), true);
+});
+
+
 test('reconnecting side panels receive a due occurrence one at a time without a pending notification', async (t) => {
   const previous = globalThis.chrome;
   const chromeMock = installChromeMock();
