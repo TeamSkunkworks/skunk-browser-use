@@ -1042,6 +1042,22 @@ test('Grok checkStatus rethrows cliCleanupFailed from supportsCli', { timeout: 5
   );
 });
 
+test('Grok checkStatus rethrows AbortError from supportsCli', { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  const err = new DOMException('Status check cancelled.', 'AbortError');
+  await assert.rejects(
+    grokBackend.checkStatus({
+      cli: { path: '', env: {} },
+      signal: controller.signal,
+      run: async () => {
+        controller.abort(err);
+        throw err;
+      },
+    }),
+    (caught) => caught === err,
+  );
+});
+
 test('Grok fails an in-flight prompt when the process exits with open pipes and lets a new transport run', { timeout: 5000 }, async (t) => {
   const { cli: stuckCli, launches } = await fixture(t, {
     keepPipesOpenOnExit: true,
