@@ -162,6 +162,8 @@ test('a newly read token file reports offline consistently while the bridge is d
   setTokenFile('valid-file-token');
 
   assert.equal(await controller.connectBridgeOnce(false), false);
+  assert.equal(bridgeClient.token, 'valid-file-token');
+  assert.equal(dom.drawerTokenInput.value, 'valid-file-token');
   assert.equal(state.currentConnectionState, 'offline');
   assert.equal(dom.advancedConnection.open, false);
 
