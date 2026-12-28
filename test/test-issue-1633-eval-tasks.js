@@ -520,6 +520,24 @@ test('real comparison requires explicit opt-in and refuses CI before reading con
   assert.match(ci.stderr, /로컬에서만/);
 });
 
+test('real comparison rejects matching config and output paths including case differences on Windows', async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-compare-same-path-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'config.json');
+  const env = { ...process.env, CI: 'false' };
+
+  const identical = runCli(['compare', '--allow-real', configPath, configPath], env);
+  assert.equal(identical.status, 1);
+  assert.match(identical.stderr, /설정과 결과 파일 경로는 달라야 합니다/);
+
+  if (process.platform === 'win32') {
+    const differentCase = path.join(dir, 'Config.json');
+    const cased = runCli(['compare', '--allow-real', configPath, differentCase], env);
+    assert.equal(cased.status, 1);
+    assert.match(cased.stderr, /설정과 결과 파일 경로는 달라야 합니다/);
+  }
+});
+
 test('real comparison checks both support logs before starting either cohort', async (t) => {
   const output = await comparisonOutput(t);
   const dir = path.dirname(output);
