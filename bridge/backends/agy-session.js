@@ -158,15 +158,14 @@ export class AgySession extends AgentSession {
   }
 
   async start() {
-    if (this.#pathError) throw this.#pathError;
-    if (this.#closing) throw new AgentSessionError('agy session ended');
-    if (this.#exitedProc) {
+    if (this.#exitedProc && !this.#pathError && !this.#closing) {
       await this.close();
-      if (this.#closing) throw new AgentSessionError('agy session ended');
     }
     let dir = '';
     let generation;
     try {
+      if (this.#pathError) throw this.#pathError;
+      if (this.#closing) throw new AgentSessionError('agy session ended');
       generation = this.advanceLifecycle();
       const isStale = () => this.dead || Boolean(this.#closing) || this.lifecycleGeneration !== generation;
       this.dead = false;
@@ -193,7 +192,6 @@ export class AgySession extends AgentSession {
         env,
         windowsHide: true,
       });
-      this.spawnedAt = spawnedAt;
       const proc = this.proc;
       let stdinError;
       proc.stdin.on('error', (err) => {
@@ -228,6 +226,7 @@ export class AgySession extends AgentSession {
         while (this.waiters[0]?.result) this.waiters[0].finish();
         this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
+      this.spawnedAt = spawnedAt;
     } catch (err) {
       await this.rollbackFailedStart({ generation, dir, closing: this.#closing });
       throw err;

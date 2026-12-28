@@ -1,6 +1,6 @@
 import { isMainModule } from '../bridge/core/main-module.js';
 import { spawnSync } from 'node:child_process';
-import { basename } from 'node:path';
+import { basename, win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AgySession, retryPendingCleanup } from '../bridge/backends/agy-session.js';
@@ -93,11 +93,16 @@ function posixProcessTree(rootPid, run) {
   };
 }
 
+function powershellPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
 export function processTree(rootPid, { run = spawnSync, platform = process.platform } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 0) return null;
   try {
     if (platform !== 'win32') return posixProcessTree(rootPid, run);
-    const result = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', processTreeScript(rootPid)], {
+    const result = run(powershellPath(), ['-NoProfile', '-NonInteractive', '-Command', processTreeScript(rootPid)], {
       encoding: 'utf8',
       timeout: 30000,
     });
