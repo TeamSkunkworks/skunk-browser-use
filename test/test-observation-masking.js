@@ -363,6 +363,7 @@ test('quoted, JSON, URL and environment-variable credentials are masked', () => 
   assert.equal(mask('DB_PASSWORD=myplainpassword'), 'DB_PASSWORD=(filled, 15 chars)');
   assert.equal(mask('foo,expiry: 12/28'), 'foo,expiry: (filled, 5 chars)');
   assert.equal(mask(mask('password: "myplainpassword"')), 'password: "(filled, 15 chars)"');
+  assert.equal(mask('Go {{secret:other}}'), 'Go {{secret:other}}');
 });
 
 test('form destination helpers use inherited DOM methods when controls clobber them', () => {

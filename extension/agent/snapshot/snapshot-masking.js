@@ -71,8 +71,8 @@ const SENSITIVE_BODY_LABELS = [
 ].join('|');
 const QUOTED_SENSITIVE_VALUE = String.raw`"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'`;
 const SENSITIVE_BODY_VALUE = QUOTED_SENSITIVE_VALUE + '|' + '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d(?=$|[\\s,;|)\\]}"\'\\r\\n])|[^\\s,;|)\\]}"\'\\r\\n]+';
-const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(^|[\\s,;|(\\[{"'?&#_])(${SENSITIVE_BODY_LABELS})(["']?\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
-const SENSITIVE_BODY_SPACED_RE = new RegExp(`(^|[\\s,;|(\\[{"'?&#_])(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
+const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(?<!\\{)(^|[\\s,;|(\\[{"'?&#_])(${SENSITIVE_BODY_LABELS})(["']?\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
+const SENSITIVE_BODY_SPACED_RE = new RegExp(`(?<!\\{)(^|[\\s,;|(\\[{"'?&#_])(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
 
 export function redactSensitiveBodyText(text) {
   if (typeof text !== 'string' || !text) return '';
