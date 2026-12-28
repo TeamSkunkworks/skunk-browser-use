@@ -499,6 +499,7 @@ export function createGrokBackend(protocol) {
           ...(defaultModel ? { defaultModel } : {}),
         };
       } catch (error) {
+        if (error?.name === 'AbortError' || error?.code === 'cliCleanupFailed') throw error;
         const code = error?.code;
         const reason = (error?.name === 'TimeoutError' || code === 'timeout') ? 'timeout'
           : ['notLoggedIn', 'unsupported'].includes(code) ? code
