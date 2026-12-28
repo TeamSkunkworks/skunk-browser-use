@@ -298,10 +298,10 @@ export function createConnectionController({
       }
     }
 
-    let tokenMismatch = false;
     const previousInput = dom.drawerTokenInput.value;
     const fetched = await (callbacks.readBridgeTokenFile || readBridgeTokenFile)();
     if (revision !== bridgeClient.endpointRevision) return false;
+    const tokenDenied = Boolean(fetched?.denied);
     if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
       bridgeClient.setToken(fetched);
       bridgeSettings.bridgeToken = fetched;
@@ -313,15 +313,12 @@ export function createConnectionController({
         return await openSocket();
       } catch {
         if (revision !== bridgeClient.endpointRevision) return false;
-        tokenMismatch = true;
       }
-    } else if (fetched?.denied) {
-      tokenMismatch = true;
     }
 
     if (!silent) {
       setBridgeIndicator(false);
-      if (tokenMismatch) {
+      if (tokenDenied) {
         setAgyBadge(t('conn.token.title'), 'offline');
         setConnectionState('token');
       } else {
