@@ -229,3 +229,34 @@ test('normalizeUploadPath removes nested quotes and surrounding whitespace idemp
     assert.equal(normalizeUploadPath(expected), expected);
   }
 });
+
+test('upload sends the same normalized path used for validation', async () => {
+  const normalized = '/tmp/a b.txt';
+  const calls = [];
+  const cdp = {
+    async withSession(tabId, fn) {
+      return fn({ tabId });
+    },
+    async scopeStrict(target) {
+      return { ok: true, scoped: { target } };
+    },
+    async sendCommand(_target, method, params) {
+      if (method === 'Runtime.evaluate') return { result: { objectId: 'input-1' } };
+      if (method === 'DOM.requestNode') return { nodeId: 10 };
+      if (method === 'DOM.setFileInputFiles') calls.push(params.files);
+      if (method === 'Runtime.callFunctionOn') {
+        if (params.functionDeclaration.includes('const tracker')) return { result: { objectId: 'tracker-1' } };
+        if (params.awaitPromise) return { result: { value: { count: 1, allReadable: true, changed: true } } };
+        return { result: { value: { multiple: false, webkitdirectory: false, accept: '.txt', disabled: false } } };
+      }
+      return {};
+    },
+  };
+  const result = await upload(cdp, 1, {
+    ref: '1',
+    path: `" ' ${normalized} ' "`,
+    allowedContext: `Upload ${normalized}`,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, [[normalized]]);
+});
