@@ -992,19 +992,24 @@ export class CdpSessionManager {
     }
     this.attachedPopupTabs.add(popupTabId);
     if (session.mcpNavigation) {
-      const initialUrl = this.popupTabUrls?.get(popupTabId) || '';
-      if (initialUrl && initialUrl !== 'about:blank' && !mcpGoalHostAllowed(initialUrl, session.mcpNavigation.hosts)) {
+      const rejectDisallowed = async (urls) => {
+        if (!urls.some((url) => url && url !== 'about:blank' && !mcpGoalHostAllowed(url, session.mcpNavigation.hosts))) return false;
         session.mcpNavigation.blocked++;
-        if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') {
-          void ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
-        }
         this.forgetPopupTab(popupTabId);
+        if (typeof chrome.tabs?.remove === 'function') await ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
         if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
-        return;
-      }
+        return true;
+      };
+      if (await rejectDisallowed([this.popupTabUrls?.get(popupTabId)])) return;
       await this.enableMcpNavigation(session.mcpNavigation, target).catch(logIgnored);
-    }
-    if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      if (typeof chrome.tabs?.get === 'function') {
+        const tab = await ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null);
+        if (this.session !== session || !this.popupTabs.has(popupTabId)) return;
+        if (await rejectDisallowed([tab?.url, tab?.pendingUrl])) return;
+        const tabUrl = tab?.pendingUrl || tab?.url;
+        if (tabUrl) this.popupTabUrls.set(popupTabId, tabUrl);
+      }
+    } else if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
         const tabUrl = tab?.url || tab?.pendingUrl || '';
         if (tabUrl && this.popupTabs?.has(popupTabId) && !this.popupTabUrls?.has(popupTabId)) {

@@ -236,6 +236,88 @@ test('recent downloads track attached popups without accepting events from other
   assert.equal(controller.downloads[0].received, 10);
 });
 
+test('MCP rejects a popup that navigates outside its host scope while attaching', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const detached = [];
+  const removed = [];
+  const controller = new CdpController();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async ({ tabId }) => { detached.push(tabId); },
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+    },
+    tabs: {
+      get: async () => ({ url: 'https://outside.example/phish' }),
+      remove: async (tabId) => { removed.push(tabId); },
+    },
+  };
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  controller.session.mcpNavigation = { hosts: ['allowed.example'], owners: new Map(), blocked: 0 };
+  for (const [id, initialUrl] of [[2, ''], [3, 'about:blank']]) {
+    if (initialUrl) controller.popupTabUrls.set(id, initialUrl);
+    await controller.attachPopupTab(id, 1, controller.session);
+    assert.equal(controller.popupTabs.has(id), false);
+    assert.equal(controller.attachedPopupTabs.has(id), false);
+    assert.equal(controller.popupTabUrls.has(id), false);
+  }
+  assert.deepEqual(removed, [2, 3]);
+  assert.deepEqual(detached, [2, 3]);
+  assert.equal(controller.session.mcpNavigation.blocked, 2);
+  assert.equal(controller.session.mcpNavigation.owners.size, 0);
+});
+
+test('MCP activation clears unmatched popup notifications at the end of the action', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const removed = [];
+  let emit;
+  let created;
+  const controller = new CdpController();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      onEvent: { addListener: (listener) => { emit = listener; }, removeListener() {} },
+      sendCommand: (_target, method, _params, callback) => {
+        if (method === 'Page.getFrameTree') callback({ frameTree: { frame: { id: 'main' } } });
+        else if (method === 'Page.createIsolatedWorld') callback({ executionContextId: 1 });
+        else callback({});
+      },
+    },
+    tabs: {
+      get: async () => ({ url: 'https://allowed.example/popup' }),
+      remove: async (tabId) => { removed.push(tabId); },
+      onCreated: { addListener: (listener) => { created = listener; }, removeListener() {} },
+    },
+  };
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  controller.evaluate = async () => true;
+  const result = await controller.withMcpActivationPolicy(1, ['allowed.example'], () => {
+    created({ id: 10, openerTabId: 1, url: 'https://allowed.example/blocked' });
+    emit({ tabId: 1 }, 'Page.windowOpen', { url: 'https://allowed.example/blocked' });
+    return { ok: true };
+  });
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(controller.session.mcpNavigation.pendingBlockedPopups, 0);
+  let attached;
+  const attachPopupTab = controller.attachPopupTab.bind(controller);
+  controller.attachPopupTab = (...args) => { attached = attachPopupTab(...args); return attached; };
+  created({ id: 11, openerTabId: 1, url: 'https://allowed.example/popup' });
+  await attached;
+  assert.deepEqual(removed, [10]);
+  assert.equal(controller.attachedPopupTabs.has(11), true);
+});
+
 test('session network, WebSocket, download and popup dialog results redact secrets before truncation', async (t) => {
   let emit;
   const previousChrome = globalThis.chrome;
