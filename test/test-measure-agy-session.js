@@ -66,12 +66,13 @@ describe('measure-agy-session CLI options', { concurrency: 3 }, () => {
   }
 });
 
-test('processTree returns null when powershell fails or stdout is not JSON', () => {
+test('processTree returns null when powershell fails, stdout is not JSON, or the process tree is empty', () => {
   const options = { platform: 'win32' };
   assert.equal(processTree(1, { ...options, run: () => ({ error: new Error('spawn failed'), stdout: '', status: null }) }), null);
   assert.equal(processTree(1, { ...options, run: () => ({ status: 1, stdout: '' }) }), null);
   assert.equal(processTree(1, { ...options, run: () => ({ status: 0, stdout: '' }) }), null);
   assert.equal(processTree(1, { ...options, run: () => ({ status: 0, stdout: 'not-json' }) }), null);
+  assert.equal(processTree(1, { ...options, run: () => ({ status: 0, stdout: '{"count":0,"privateBytes":0,"byName":[]}' }) }), null);
   assert.equal(processTree(1, { ...options, run() { throw new Error('boom'); } }), null);
   let called = false;
   for (const invalidPid of [0, -1, 1.5, NaN, '1; evil', null, undefined]) {

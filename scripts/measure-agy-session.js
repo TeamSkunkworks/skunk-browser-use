@@ -108,6 +108,7 @@ export function processTree(rootPid, { run = spawnSync, platform = process.platf
     });
     if (result?.error || result?.status !== 0 || typeof result?.stdout !== 'string') return null;
     const tree = JSON.parse(result.stdout);
+    if (!tree || tree.count === 0) return null;
     const groups = Array.isArray(tree?.byName) ? tree.byName : tree?.byName ? [tree.byName] : null;
     if (!groups) return null;
     return {
