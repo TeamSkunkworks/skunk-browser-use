@@ -271,6 +271,21 @@ test('converts cumulative process usage to per-turn values only when requested',
   assert.ok(formatSummary(cumulative).includes('누적 usage를 턴 증가분으로 환산'));
 });
 
+test('cumulative usage fills missing thinking counters from reasoning events', async () => {
+  const lines = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    event(1, 'reasoning', 2, { tokens: 200 }),
+    action(1, 3, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1000, outputTokens: 100 } }),
+    event(2, 'stdin.observation', 4),
+    action(2, 5, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1500, outputTokens: 150, thinkingTokens: 350 } }),
+  ];
+  const result = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(result.groups.first.tokens.median, 200);
+  assert.equal(result.groups.reuse.tokens.median, 150);
+  assert.equal(result.groups.reuse.inputTokens.median, 500);
+});
+
 test('preserves explicit cumulative usage in support logs and only differences it in cumulative mode', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-cumulative-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -723,7 +738,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /브리지 done 수락률: 50\.0% \(1\/2\)/);
   assert.match(output, /브라우저 액션: executed\/covered 1건, executed\/recovered 1건, executed\/success 1건, reobserve\/action_failed 1건, skipped\/needs_confirm 1건, skipped\/stale_document 1건/);
-  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건, 연결 상실 0건/);
+  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미완료 0건, 미확인 2건, 연결 상실 0건/);
   assert.match(output, /^"run" \| 예 \| 미확인 \| N\/A \| N\/A \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\) \| N\/A \| [a-f0-9]{12}$/m);
