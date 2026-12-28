@@ -69,7 +69,7 @@ const SENSITIVE_BODY_LABELS = [
   '인증\\s*(?:번호|코드)', '보안\\s*(?:코드|문자)', '카드\\s*번호', '계좌\\s*번호',
   '주민등록번호', '여권\\s*번호', 'パスワード', '密码', '密碼',
 ].join('|');
-const SENSITIVE_BODY_VALUE = '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d|[^\\s,;|)\\]}"\'\\r\\n]+';
+const SENSITIVE_BODY_VALUE = '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d(?=$|[\\s,;|)\\]}"\'\\r\\n])|[^\\s,;|)\\]}"\'\\r\\n]+';
 const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(^|[\\s,;|(\\[{"'])(${SENSITIVE_BODY_LABELS})(\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
 const SENSITIVE_BODY_SPACED_RE = new RegExp(`(^|[\\s,;|(\\[{"'])(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
 
@@ -119,7 +119,7 @@ export function redactSensitiveBodyText(text) {
   );
 
   out = out.replace(
-    /(?<![\dA-Za-z_-])(\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,4})?|\d{13,19})(?![\dA-Za-z_-])/g,
+    /(?<![\dA-Za-z_-])(\d{4}[ -]\d{6}[ -]\d{5}|\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,4})?|\d{13,19})(?![\dA-Za-z_-])/g,
     (match) => (luhnValid(match.replace(/[ -]/g, '')) ? maskSensitiveText(match) : match),
   );
 
@@ -225,11 +225,11 @@ export function maskSelectValue(value) {
   if (hasSensitivePlainTextKeyword(raw) || hasLongDigitRun(raw)) {
     return maskSensitiveText(raw);
   }
-  return raw;
+  return redactSensitiveBodyText(raw);
 }
 
 export function maskSelectOptionLabel(label) {
-  const plainMasked = maskSensitivePlainText(label);
+  const plainMasked = maskSensitivePlainText(redactSensitiveBodyText(label));
   return hasLongDigitRun(plainMasked) ? maskSensitiveText(plainMasked) : plainMasked;
 }
 
@@ -250,7 +250,7 @@ function hasSensitivePlainTextKeyword(text) {
 export function maskSensitivePlainText(text) {
   if (typeof text !== 'string' || !text) return '';
   const pattern = new RegExp(
-    `(^|[\\s([{"'“‘])(${SENSITIVE_PLAIN_TEXT_KEYWORDS})([ \\t]*[:=：][ \\t]*|[ \\t]+)(\\(filled,[ \\t]*\\d+[ \\t]*chars\\)|\\d{3,}(?:[ \\t-]+\\d+)*|\\d{1,2}\\/\\d{2,4}|\\S+)`,
+    `(^|[\\s([{"'“‘])(${SENSITIVE_PLAIN_TEXT_KEYWORDS})([ \\t]*[:=：][ \\t]*|[ \\t]+)(\\(filled,[ \\t]*\\d+[ \\t]*chars\\)|(?:\\d{3,}(?:[ \\t-]+\\d+)*|\\d{1,2}\\/\\d{2,4})(?=$|[\\s,;|)\\]}])|\\S+)`,
     'gi',
   );
   return text.replace(pattern, (full, prefix, label, sep, value) => {
@@ -334,7 +334,7 @@ export function flatTextOf(node, excludeNestedButtons = false, parentShown = tru
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1) return '';
   if (embeddedValues && isEmbeddedValueControl(node)) {
-    for (let ancestor = node; ancestor; ancestor = ancestor.parentElement || ancestor.getRootNode?.().host) {
+    for (let ancestor = node; ancestor; ancestor = parentNodeOf(ancestor)) {
       if (hiddenElement(ancestor) || visibilityHidden(ancestor)) return '';
     }
     const type = String(node.type || '').toLowerCase();
@@ -420,7 +420,7 @@ function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
     for (let i = 0; i < ids.length; i += 1) {
       let node = null;
       try { node = scope.getElementById(ids[i]); } catch { node = null; }
-      const text = nodeLabel(node, embeddedValues);
+      const text = nodeLabel(node, embeddedValues, isValueControl(el) ? el : null);
       if (text) parts.push(text);
     }
     if (parts.length) return clipText(parts.join(' '), 80);

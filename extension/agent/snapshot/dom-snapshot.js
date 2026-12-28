@@ -358,7 +358,8 @@ export function labelHelpersSource(secretValues = []) {
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = collapseObservationLineBreaks(item?.role || item?.tag || 'element');
-  const name = clipText(flatObservationField(item?.ariaLabel || item?.placeholder || item?.text || item?.name || ''), 80);
+  const rawName = item?.ariaLabel || item?.placeholder || item?.text || item?.name || '';
+  const name = clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(rawName))), 80);
   const parts = [`${ref}${role} ${quoteObservationText(name)}`];
   if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(collapseObservationLineBreaks(item.context.text))}`);
   const rawValue = item?.value;
@@ -366,7 +367,7 @@ export function formatObservationLine(item) {
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
   const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
   if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
-    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(rawValue), 80);
+    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(String(rawValue)))), 80);
     if (shown) parts.push(`value=${quoteObservationText(shown)}`);
   }
   if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(item.href), 120))}`);
@@ -599,8 +600,9 @@ function createAncestorClipping(styleOf) {
     const paddingBottom = contentBox ? (parseFloat(style?.paddingBottom) || 0) * scaleY : 0;
     const left = (rect.left ?? rect.x ?? 0) + (el.clientLeft || 0) * scaleX + paddingLeft;
     const top = (rect.top ?? rect.y ?? 0) + (el.clientTop || 0) * scaleY + paddingTop;
-    const width = (el.clientWidth ?? rect.width) * scaleX - paddingLeft - paddingRight;
-    const height = (el.clientHeight ?? rect.height) * scaleY - paddingTop - paddingBottom;
+    const svg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+    const width = (svg && !el.clientWidth ? rect.width : (el.clientWidth ?? rect.width) * scaleX) - paddingLeft - paddingRight;
+    const height = (svg && !el.clientHeight ? rect.height : (el.clientHeight ?? rect.height) * scaleY) - paddingTop - paddingBottom;
     return {
       left: clipX ? left : -Infinity,
       right: clipX ? left + width : Infinity,
@@ -963,11 +965,15 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const raw = type === 'checkbox' || type === 'radio' ? '' : el.value || '';
         text = flags.isSecret ? raw : asText(raw);
       } else if (tag !== 'select') {
-        text = ownFlags.isSecret ? el.textContent || '' : asText(clipText(flatTextOf(el).trim(), 80));
+        text = ownFlags.isSecret ? el.textContent || '' : asText(flatTextOf(el).trim());
+        if (!isValueControl(el)) text = clipText(text, 80);
       }
 
       if (sensitive && text) {
         text = '(filled, ' + text.length + ' chars)';
+      } else if (tag === 'input' || tag === 'textarea' || isValueControl(el)) {
+        text = maskSensitivePlainText(redactSensitiveBodyText(text));
+        if (tag !== 'input' && tag !== 'textarea') text = clipText(text, 80);
       }
 
       let iconAlt = asText(iconAltTextOf(el, ancestorClipOf));
@@ -1014,6 +1020,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const nativeValue = (tag === 'input' || nativeMeter || (nativeProgress && el.hasAttribute('value'))) ? String(el.value) : '';
         value = asText(el.getAttribute('aria-valuetext') || nativeValue || el.getAttribute('aria-valuenow') || '');
         if (sensitive && value) value = '(filled, ' + value.length + ' chars)';
+        else value = maskSensitivePlainText(redactSensitiveBodyText(value));
       }
 
       return {

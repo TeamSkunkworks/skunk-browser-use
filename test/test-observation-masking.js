@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm';
 import { frameTextBlock, labelHelpersSource, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 import { findChrome, startChrome } from './observation-chrome.js';
+import { accessibleName, flatTextOf, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText } from '../extension/agent/snapshot/snapshot-masking.js';
+import { zeroAreaClip } from '../extension/agent/snapshot/snapshot-page-text.js';
 
 function observedElements(snapshot) {
   const observation = buildObservation({
@@ -315,4 +317,39 @@ test('quoted and backslashed names keep their escapes through the bridge observa
   });
   assert.match(elements, /\[1\] button "Say \\"hello\\" now"/);
   assert.match(elements, /\[2\] button "C:\\\\path \\"x\\""/);
+});
+
+
+test('numeric prefixes do not expose the rest of a labeled secret', () => {
+  for (const [prefix, value] of [['password: ', '12345678mySecret!'], ['api_key: ', '12345678-9abc-def0-1234-56789abcdef0'], ['access_token: ', '20260401_secretToken'], ['secret ', '98765432-mysecret']]) {
+    assert.equal(redactSensitiveBodyText(prefix + value), `${prefix}(filled, ${value.length} chars)`);
+  }
+  for (const value of ['123mySecret!', '123-abc456', '12345678ABCDEF', '12/1234xyz']) {
+    assert.equal(maskSensitivePlainText(`password: ${value}`), `password: (filled, ${value.length} chars)`);
+  }
+});
+
+test('selected values and labels mask standalone credentials and formatted payment numbers', () => {
+  for (const value of ['sk_live_1234567890abcdef', 'Bearer abcdefghijklmnopqrstuvwxyz123456', 'api_key: 12345678mySecret!']) {
+    assert.notEqual(maskSelectValue(value), value);
+    assert.notEqual(maskSelectOptionLabel(value), value);
+  }
+  assert.equal(redactSensitiveBodyText('3782 822463 10005'), '(filled, 17 chars)');
+});
+
+test('zero-area rounded inset is hidden without hiding a smaller inset', () => {
+  assert.equal(zeroAreaClip({ clipPath: 'inset(100% round 4px)' }), true);
+  assert.equal(zeroAreaClip({ clipPath: 'inset(10% round 4px)' }), false);
+});
+
+test('embedded value labels skip the field itself and check hidden slot ancestors', () => {
+  const attrs = { 'aria-labelledby': 'row' };
+  const input = { nodeType: 1, tagName: 'INPUT', childNodes: [], value: '482910', type: 'text', getAttribute: (name) => attrs[name] || null };
+  const row = { nodeType: 1, tagName: 'DIV', childNodes: [{ nodeType: 3, textContent: 'OTP ' }, input], getAttribute: () => null, cloneNode() {} };
+  input.parentElement = row;
+  input.getRootNode = () => ({ getElementById: () => row });
+  const hidden = { nodeType: 1, tagName: 'DIV', hasAttribute: (name) => name === 'hidden' };
+  assert.equal(accessibleName(input, '', true), 'OTP');
+  input.assignedSlot = { nodeType: 1, tagName: 'SLOT', parentElement: hidden };
+  assert.equal(flatTextOf(input, false, true, 'all', true), '');
 });
