@@ -102,14 +102,18 @@ function normalizePathForCheck(p, windows = isWindowsPath(String(p || '').trim()
 }
 
 const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
-const KOREAN_PARTICLE_AT_START = /^(?:으로는|에서는|에게는|한테는|부터는|까지는|하고|이나|이랑|에는|로는|만을|라도|으로|에서|에게|한테|부터|까지|처럼|보다|랑|나|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
+const KOREAN_PARTICLE_AT_START = /^(?:으로는|에서는|에게는|한테는|부터는|까지는|하고|이나|이랑|에는|로는|만을|라도|으로|에서|에게|한테|부터|까지|처럼|보다|랑|나|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s,;:!?)\]"'”’]|\.+(?:\s|$|[)\]"'”’,;:!?])|$)/u;
 const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
 
 function pathContinuesBefore(text, index) {
   const ch = text[index - 1];
   if (!ch) return false;
   if (ch === '/' || ch === '\\' || ch === '.') return true;
-  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/i.test(text.slice(0, index));
+  if (ch === ':') {
+    const prefix = text.slice(0, index);
+    return /(?:^|[^a-z0-9])[a-z]:$/i.test(prefix)
+      || (text.startsWith('//', index) && /[a-z][a-z0-9+.-]*:$/i.test(prefix));
+  }
   return PATH_WORD_CHAR.test(ch);
 }
 
