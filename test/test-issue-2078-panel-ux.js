@@ -162,9 +162,6 @@ test('upload aborts ordinary input and clears files when signal fires', async ()
       if (method === 'DOM.requestNode') {
         return { nodeId: 10 };
       }
-      if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('this.ownerDocument.createElement')) {
-        return { result: { objectId: 'stage-1' } };
-      }
       if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('const tracker')) {
         return { result: { objectId: 'tracker-1' } };
       }
@@ -172,7 +169,7 @@ test('upload aborts ordinary input and clears files when signal fires', async ()
         return {};
       }
       if (method === 'Runtime.callFunctionOn' && params?.awaitPromise) {
-        return new Promise((resolve) => setTimeout(() => resolve({ result: { value: { changed: false } } }), 5000));
+        return new Promise((resolve) => setTimeout(() => resolve({ result: { value: { changed: false } } }), 5000).unref());
       }
       return { result: { value: { multiple: false, webkitdirectory: false, accept: '', disabled: false } } };
     },
