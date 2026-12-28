@@ -27,6 +27,7 @@ import {
 } from '../bridge/core/dev-log.js';
 import { enqueueSupportWrite, flushSupportWrites } from '../bridge/core/dev-log-support-writer.js';
 import { foldPath, sameFile, sameSupportLogFile } from '../bridge/core/dev-log-files.js';
+import { rotateRawLogIfNeeded } from '../bridge/core/dev-log-raw-file.js';
 import { summarize } from '../scripts/summarize-dev-log.js';
 import { acquireWindowsPsLock, wsAuth } from './test-helpers.js';
 
@@ -878,7 +879,7 @@ test('raw bytes are skipped when owner restriction fails and a later success sti
   }
 });
 
-test('raw rotation is undone and the new entry is skipped when rotated restriction fails', async () => {
+test('raw rotation preserves both files when the source restriction fails', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-acl-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -897,57 +898,17 @@ test('raw rotation is undone and the new entry is skipped when rotated restricti
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, 'old-marker', undefined, env);
     await flushDevLog();
     assert.match(fileText(rawPath), /old-marker/);
+    fs.writeFileSync(`${rawPath}.1`, 'previous-rotation');
     setDevLogPermissionRestrictorForTests((file) => {
-      if (String(file).endsWith('.1')) throw new Error('icacls failed');
+      if (file === rawPath) throw new Error('ACL verification failed');
     });
     devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${'n'.repeat(240)}-NEWSECRET`, undefined, env);
     await flushDevLog();
     assert.equal(fileText(rawPath).includes('NEWSECRET'), false);
     assert.match(fileText(rawPath), /old-marker/);
-    assert.equal(fs.existsSync(`${rawPath}.1`), false);
+    assert.equal(fileText(`${rawPath}.1`), 'previous-rotation');
     assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
     assertOwnerOnly(rawPath);
-  } finally {
-    console.warn = original;
-    resetDevLog();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('raw rotation removes the rotated file when it cannot be moved back after restriction fails', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-stuck-'));
-  const logPath = path.join(dir, 'dev.jsonl');
-  const rawPath = path.join(dir, 'dev.raw.jsonl');
-  const env = {
-    AGY_BRIDGE_DEV: '1',
-    AGY_BRIDGE_DEV_LOG: logPath,
-    AGY_BRIDGE_DEV_RAW: '1',
-    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
-    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '80',
-  };
-  const warnings = [];
-  const original = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  resetDevLog();
-  try {
-    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, 'old-marker', undefined, env);
-    await flushDevLog();
-    setDevLogPermissionRestrictorForTests((file) => {
-      if (!String(file).endsWith('.1')) return;
-      fs.mkdirSync(rawPath);
-      throw new Error('icacls failed');
-    });
-    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${'n'.repeat(240)}-NEWSECRET`, undefined, env);
-    await flushDevLog();
-    assert.equal(fs.existsSync(`${rawPath}.1`), false);
-    assert.equal(fs.statSync(rawPath).isDirectory(), true);
-    for (const name of fs.readdirSync(dir)) {
-      const full = path.join(dir, name);
-      if (!fs.statSync(full).isFile()) continue;
-      assert.equal(fs.readFileSync(full, 'utf8').includes('NEWSECRET'), false);
-      assert.equal(fs.readFileSync(full, 'utf8').includes('old-marker'), false);
-    }
-    assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
   } finally {
     console.warn = original;
     resetDevLog();
@@ -2647,4 +2608,41 @@ test('Windows extended UNC paths are treated as the same file regardless of UNC 
     assert.equal(sameSupportLogFile(extended, uncPath), true);
     assert.equal(sameSupportLogFile(`${extended}.1`, uncPath), true);
   }
+});
+
+
+test('canonical raw log paths resolve nested directory symlink targets before file creation', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-chain-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const real = path.join(root, 'real');
+  const first = path.join(root, 'first');
+  const second = path.join(root, 'second');
+  fs.mkdirSync(path.join(real, 'sub'), { recursive: true });
+  fs.symlinkSync(real, first, 'junction');
+  fs.symlinkSync(path.join(first, 'sub'), second, 'junction');
+  const support = path.join(real, 'sub', 'dev.jsonl');
+  const raw = path.join(second, 'dev.jsonl');
+  assert.equal(fs.existsSync(support), false);
+  assert.equal(sameFile(support, raw), true);
+  assert.equal(sameSupportLogFile(support, raw), true);
+});
+
+
+test('Windows rotation leaves a replaced source and previous rotation alone', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'raw.jsonl');
+  const rotated = `${file}.1`;
+  const saved = path.join(dir, 'original.jsonl');
+  fs.writeFileSync(file, 'first-record');
+  fs.writeFileSync(rotated, 'previous-rotation');
+  const result = await rotateRawLogIfNeeded(file, 100, 50, [], () => assert.fail('must not rotate'), async () => {
+    fs.renameSync(file, saved);
+    fs.writeFileSync(file, 'new-record');
+    return true;
+  });
+  assert.equal(result, false);
+  assert.equal(fileText(file), 'new-record');
+  assert.equal(fileText(saved), 'first-record');
+  assert.equal(fileText(rotated), 'previous-rotation');
 });

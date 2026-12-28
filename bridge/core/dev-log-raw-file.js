@@ -47,9 +47,7 @@ export function rotateRawLogIfNeeded(resolvedPath, incomingBytes, maxBytes, supp
   let identity;
   try {
     stats = fs.lstatSync(resolvedPath);
-    if (process.platform !== 'win32') {
-      identity = fileIdentityFromStats(fs.lstatSync(resolvedPath, { bigint: true }));
-    }
+    identity = fileIdentityFromStats(fs.lstatSync(resolvedPath, { bigint: true }));
   } catch {
     return true;
   }
@@ -64,33 +62,17 @@ export function rotateRawLogIfNeeded(resolvedPath, incomingBytes, maxBytes, supp
     warnRestrictionFailure(rotated, new Error('raw dev log rotation collides with support log'));
     return false;
   }
-  fs.renameSync(resolvedPath, rotated);
-  bumpPreambleGeneration(resolvedPath);
-  const owned = ensure(rotated);
-  if (owned && typeof owned.then === 'function') {
-    return owned.then((ok) => {
-      if (ok) return true;
-      restoreUnrestrictedRotation(resolvedPath, rotated);
-      return false;
-    });
-  }
-  if (owned) return true;
-  restoreUnrestrictedRotation(resolvedPath, rotated);
-  return false;
-}
-
-function restoreUnrestrictedRotation(resolvedPath, rotated) {
-  try {
-    if (!fs.existsSync(resolvedPath)) {
-      fs.renameSync(rotated, resolvedPath);
-      return;
-    }
-  } catch {
-  }
-  try {
-    if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
-  } catch {
-  }
+  const rotate = (owned) => {
+    if (!owned || !identity) return false;
+    const current = fs.lstatSync(resolvedPath, { bigint: true, throwIfNoEntry: false });
+    if (!current?.isFile() || fileIdentityFromStats(current) !== identity) return false;
+    if (supportPaths.some((support) => sameFile(rotated, support) || sameFile(rotated, `${support}.1`))) return false;
+    fs.renameSync(resolvedPath, rotated);
+    bumpPreambleGeneration(resolvedPath);
+    return true;
+  };
+  const owned = ensure(resolvedPath);
+  return owned && typeof owned.then === 'function' ? owned.then(rotate) : rotate(owned);
 }
 
 function sameSupportLogHandle(fd, file, supportPath) {

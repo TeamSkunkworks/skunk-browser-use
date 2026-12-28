@@ -48,7 +48,13 @@ function followLinks(file) {
     } catch {
       return current;
     }
-    if (!stat.isSymbolicLink()) return current;
+    if (!stat.isSymbolicLink()) {
+      try {
+        return fs.realpathSync.native(current);
+      } catch {
+        return current;
+      }
+    }
     let target;
     try {
       target = fs.readlinkSync(current);

@@ -400,3 +400,34 @@ test('list_dir abort does not start stats beyond the in-flight window', async ()
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('read_file rejects control-only UTF-8 and binary data past the initial read', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'binary-scan-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = path.join(dir, 'controls');
+  const second = path.join(dir, 'mixed');
+  fs.writeFileSync(first, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 18, 19, 20, 21]));
+  fs.writeFileSync(second, Buffer.concat([Buffer.alloc(256 * 1024, 65), Buffer.alloc(256 * 1024)]));
+  for (const [file, cursor] of [[first, 0], [second, 256 * 1024]]) {
+    await assert.rejects(runLocalAction({ action: 'read_file', path: file, cursor }, { scope: 'full' }), /looks binary/);
+  }
+});
+
+test('Windows alias writes to missing token files are rejected before creating anything', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-alias-'));
+  const token = path.join(dir, 'secret.token');
+  const previous = process.env.AGY_BRIDGE_TOKEN_FILE;
+  process.env.AGY_BRIDGE_TOKEN_FILE = token;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const file of [token, `${token}.lock`]) {
+    for (const alias of [`${file}::$DATA`, `\\\\localhost\\${file[0]}$${file.slice(2)}`]) {
+      await assert.rejects(runLocalAction({ action: 'write_file', path: alias, content: 'test' }, { scope: 'full' }), /protected bridge file/);
+      assert.equal(fs.existsSync(file), false);
+    }
+  }
+});

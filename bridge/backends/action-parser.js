@@ -63,9 +63,10 @@ function hoistArgsFields(action) {
   let moved = false;
   for (const key of HOISTABLE_ARG_FIELDS) {
     if (!Object.hasOwn(nested, key)) continue;
-    const present = (action.action === 'press_key' || action.action === 'desktop_key') && key === 'key'
+    const preservesText = key === 'text' && ['type', 'form_input'].includes(action.action) && typeof action.text === 'string';
+    const present = preservesText || ((action.action === 'press_key' || action.action === 'desktop_key') && key === 'key'
       ? hasKeyArg(action[key])
-      : !actionFieldIsEmpty(action[key]);
+      : !actionFieldIsEmpty(action[key]));
     if (present || nested[key] == null) continue;
     action[key] = nested[key];
     delete nested[key];
@@ -164,7 +165,8 @@ function normalizePlan(parsed) {
       ? `Plan response must use action "plan", but received "${actionName}"`
       : 'Plan response must use action "plan"');
   }
-  const goalSummary = String(parsed.goalSummary || parsed.goal || '').trim();
+  const rawGoalSummary = parsed.goalSummary || parsed.goal;
+  const goalSummary = typeof rawGoalSummary === 'string' ? rawGoalSummary.trim() : '';
   if (!goalSummary) throw new Error('Plan needs a non-empty "goalSummary"');
   const hostSource = Array.isArray(parsed.expectedHosts)
     ? parsed.expectedHosts
@@ -321,7 +323,7 @@ const desktopPointArgs = { x: desktopCoordinateArg, y: desktopCoordinateArg };
 
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
-  upload: { path: stringArg, text: stringArg, files: { ok: isStringArray, need: 'a string array' } },
+  upload: { path: stringArg, text: stringArg, files: { ok: (value) => Array.isArray(value) && value.every(isNonEmptyString), need: 'a non-empty filename string array' } },
   find: { query: stringArg },
   javascript: { code: stringArg },
   call_tool: { tool: stringArg, args: { ok: (value) => typeof value === 'object' && !Array.isArray(value), need: 'an object' } },
@@ -329,7 +331,7 @@ const TYPED_ARG_RULES = {
     amount: { ok: isNonNegativeIntegerArg, integer: true, need: 'a non-negative integer' },
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
-  wait: { state: oneOfArg(['visible', 'hidden']), url: stringArg },
+  wait: { state: oneOfArg(['visible', 'hidden']), url: stringArg, text: stringArg },
   history: { go: oneOfArg(['back', 'forward', 'reload']) },
   extract_table: {
     format: {
@@ -390,6 +392,9 @@ function requireActionArgs(action, actionName) {
     }
     if (!isNonNegativeIntegerArg(normalized)) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
+    }
+    if (['ref', 'toRef'].includes(field) && Number(normalized) === 0) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be a positive integer`);
     }
     if (normalized !== value) action[field] = normalized;
   }

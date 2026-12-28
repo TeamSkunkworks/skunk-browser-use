@@ -125,8 +125,18 @@ function pathKey(value) {
   return process.platform === 'win32' ? value.toLowerCase() : value;
 }
 
+function comparablePath(file) {
+  let value = path.resolve(file);
+  if (process.platform !== 'win32') return value;
+  if (/^\\\\[?.]\\unc\\/i.test(value)) value = `\\\\${value.slice(8)}`;
+  else if (/^\\\\[?.]\\[a-z]:\\/i.test(value)) value = value.slice(4);
+  value = value.replace(/^\\\\(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)\\([a-z])\$(?=\\|$)/i, '$1:');
+  value = value.replace(/::\$DATA$/i, '');
+  return pathKey(value);
+}
+
 function samePath(a, b) {
-  return pathKey(path.resolve(a)) === pathKey(path.resolve(b));
+  return comparablePath(a) === comparablePath(b);
 }
 
 function statId(stats) {
@@ -377,14 +387,21 @@ async function scanFileEncoding(handle, headBytes, fileSize, signal) {
   if (headBytes.includes(0)) throw new Error(BINARY_ERROR);
   const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
   let utf8Valid = true;
+  let validTextLength = 0;
+  let validNonTextCount = 0;
+  const accountValidText = (text) => {
+    validTextLength += text.length;
+    validNonTextCount += (text.match(NON_TEXT_CHARS)?.length ?? 0) - (text.match(REPLACEMENT_CHARS)?.length ?? 0);
+  };
   await forEachFileChunk(
     handle,
     headBytes,
     scanEnd,
     signal,
     (bytes) => {
+      if (bytes.includes(0)) throw new Error(BINARY_ERROR);
       try {
-        utf8Decoder.decode(bytes, { stream: true });
+        accountValidText(utf8Decoder.decode(bytes, { stream: true }));
       } catch {
         utf8Valid = false;
       }
@@ -394,12 +411,15 @@ async function scanFileEncoding(handle, headBytes, fileSize, signal) {
   throwIfAborted(signal);
   if (utf8Valid && scanEnd === fileSize) {
     try {
-      utf8Decoder.decode();
+      accountValidText(utf8Decoder.decode());
     } catch {
       utf8Valid = false;
     }
   }
-  if (utf8Valid) return { encoding: 'utf-8', bomLength: 0, alignUtf8: scanEnd === fileSize };
+  if (utf8Valid) {
+    if (!isCleanText(validNonTextCount, validTextLength)) throw new Error(BINARY_ERROR);
+    return { encoding: 'utf-8', bomLength: 0, alignUtf8: scanEnd === fileSize };
+  }
   const headCp949 = new TextDecoder('euc-kr').decode(headBytes);
   const headUtf8 = new TextDecoder('utf-8').decode(headBytes);
   const headUtf8NonTextCount = headUtf8.match(NON_TEXT_CHARS)?.length ?? 0;
@@ -432,6 +452,7 @@ async function scanFileEncoding(handle, headBytes, fileSize, signal) {
     utf8LatinCount += utf8Text.match(UTF8_LATIN_CHARS)?.length ?? 0;
   };
   await forEachFileChunk(handle, headBytes, scanEnd, signal, (bytes) => {
+    if (bytes.includes(0)) throw new Error(BINARY_ERROR);
     account(
       cp949Decoder.decode(bytes, { stream: true }),
       utf8LossyDecoder.decode(bytes, { stream: true }),
@@ -441,6 +462,7 @@ async function scanFileEncoding(handle, headBytes, fileSize, signal) {
   if (scanEnd === fileSize) account(cp949Decoder.decode(), utf8LossyDecoder.decode());
   const cp949Clean = isCleanText(cp949NonTextCount, cp949TextLength);
   const utf8Clean = isCleanText(utf8NonTextCount, utf8TextLength);
+  if (!cp949Clean && !utf8Clean && !(singleUtf8Replacement && utf8ReplacementCount === 1)) throw new Error(BINARY_ERROR);
   const cp949LooksPlausible = cp949Clean && (cp949EvidenceCount > 0 || cp949ReplacementCount === 0);
   const utf8LooksWorse = !utf8Clean || cp949ReplacementCount < utf8ReplacementCount;
   const notLatinText = utf8LatinCount === 0 || cp949EvidenceCount > utf8LatinCount;

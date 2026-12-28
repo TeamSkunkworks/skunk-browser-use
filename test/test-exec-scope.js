@@ -686,9 +686,9 @@ async function testLocalActionExecutor() {
 
     const lateNulFile = path.join(dir, 'late-nul.txt');
     fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
-    assert.strictEqual(
-      await runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
-      `${'a'.repeat(100)}\n[truncated: 301001 bytes total, next cursor 100]`,
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
+      /looks binary/,
     );
 
     const binaryFrontFile = path.join(dir, 'binary-front.dat');

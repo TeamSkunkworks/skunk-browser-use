@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
+import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction, extractAndValidatePlan, formatLastActionResult } from '../bridge/backends/agy-client.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
@@ -340,4 +340,13 @@ test('call_tool rejects invalid argument objects and done requires readable text
   }
   assert.throws(() => extractAndValidateAction({ action: 'done', message: 123 }), /non-empty "message"/);
   assert.equal(extractAndValidateAction({ action: 'done', message: ' ', answer: 'answer' }).message, 'answer');
+});
+
+
+test('action parsing preserves explicit empty text and rejects invalid refs and wait or upload values', () => {
+  assert.equal(extractAndValidateAction({ action: 'type', ref: 1, text: '', args: { text: 'overwrite' } }).text, '');
+  assert.throws(() => extractAndValidateAction({ action: 'click', ref: 0 }), /positive integer/);
+  assert.throws(() => extractAndValidateAction({ action: 'upload', ref: 1, files: [''] }), /filename string array/);
+  assert.throws(() => extractAndValidateAction({ action: 'wait', text: {} }), /"text" to be a string/);
+  assert.throws(() => extractAndValidatePlan({ action: 'plan', goalSummary: {} }), /non-empty "goalSummary"/);
 });
