@@ -1346,3 +1346,88 @@ test('MCP activation submit guard blocks external forms when input name="method"
   assert.equal(blockedGetAttributeClobber.defaultPrevented, true);
   assert.equal(blockedGetAttributeClobber.stopped, true);
 });
+
+test('MCP activation click guard blocks Alt+click on links and sets state.blocked', () => {
+  const listeners = new Map();
+  const windowTarget = {
+    navigation: {
+      addEventListener() {},
+    },
+    addEventListener(type, handler, options) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push({ handler, capture: Boolean(options?.capture) });
+    },
+  };
+  class FakeElement {
+    constructor(attrs = {}) {
+      this._attrs = attrs;
+    }
+    getAttribute(name) {
+      return Object.hasOwn(this._attrs, name) ? this._attrs[name] : null;
+    }
+    getAttributeNS() {
+      return null;
+    }
+    hasAttribute(name) {
+      return Object.hasOwn(this._attrs, name);
+    }
+    matches(selector) {
+      return selector.includes('a[href]') && this.hasAttribute('href');
+    }
+  }
+  class FakeHTMLFormElement extends FakeElement {}
+  const context = {
+    window: windowTarget,
+    self: { origin: 'https://example.com' },
+    location: { origin: 'https://example.com', href: 'https://example.com/page' },
+    document: { baseURI: 'https://example.com/page', querySelector: () => null },
+    URL,
+    AbortController,
+    WeakSet,
+    Element: FakeElement,
+    HTMLFormElement: FakeHTMLFormElement,
+    globalThis: null,
+  };
+  context.globalThis = context;
+
+  assert.equal(runInNewContext(buildMcpActivationGuard(['example.com']), context), true);
+
+  const dispatchClick = (link, overrides = {}) => {
+    const event = {
+      type: 'click',
+      button: 0,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      stopped: false,
+      composedPath: () => [link],
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+      ...overrides,
+    };
+    const entries = listeners.get('click') || [];
+    for (const entry of entries.filter((item) => item.capture)) {
+      entry.handler(event);
+      if (event.stopped) return event;
+    }
+    for (const entry of entries.filter((item) => !item.capture)) {
+      entry.handler(event);
+      if (event.stopped) return event;
+    }
+    return event;
+  };
+
+  const allowedLink = new FakeElement({ href: 'https://example.com/file.pdf' });
+
+  const normalClick = dispatchClick(allowedLink);
+  assert.equal(normalClick.defaultPrevented, false);
+  assert.equal(normalClick.stopped, false);
+  assert.equal(context.agyMcpActivation.blocked, false);
+
+  const altClick = dispatchClick(allowedLink, { altKey: true });
+  assert.equal(altClick.defaultPrevented, true);
+  assert.equal(altClick.stopped, true);
+  assert.equal(context.agyMcpActivation.blocked, true);
+});

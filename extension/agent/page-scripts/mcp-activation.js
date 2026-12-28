@@ -49,7 +49,7 @@ function installActivationGuard(hosts) {
     const href = link.getAttribute('href') ?? link.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
     const target = link.getAttribute('target') ?? baseTarget();
     if (href === null || !allowed(href) || !allowedTarget(target)
-      || event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey || link.hasAttribute('download')) block(event);
+      || event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.hasAttribute('download')) block(event);
   };
   const submit = (event) => {
     const form = event.target;
