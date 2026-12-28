@@ -771,6 +771,19 @@ test('Inspector.targetCrashed on child OOPIF session rejects only that child ses
   pendingBySession.get('')?.shift()?.({ result: { value: 'after-ok' } });
   assert.equal(await subsequentMain, 'after-ok');
 
+  for (const listener of eventListeners) {
+    listener({ tabId }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'main' });
+    listener({ tabId, sessionId: 'child-other' }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'other' });
+    listener({ tabId, sessionId: 'child-oopif' }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'crashed' });
+    assert.equal(controller.pendingDialog.message, 'crashed');
+    listener({ tabId, sessionId: 'child-oopif' }, 'Inspector.targetCrashed', { status: 'crashed' });
+    assert.equal(controller.pendingDialog.message, 'other');
+    listener({ tabId, sessionId: 'child-other' }, 'Page.javascriptDialogClosed', {});
+    assert.equal(controller.pendingDialog.message, 'main');
+    listener({ tabId }, 'Page.javascriptDialogClosed', {});
+    assert.equal(controller.pendingDialog, null);
+  }
+
   await controller.endSession();
 });
 
