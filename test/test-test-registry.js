@@ -36,6 +36,12 @@ test('repository test files are registered in the manifest', () => {
   assert.deepEqual(checkTestRegistry(ROOT), []);
 });
 
+test('check-test-registry CLI uses isMainModule instead of import.meta.main', () => {
+  const source = fs.readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(source, /\bimport\.meta\.main\b/);
+  assert.match(source, /if\s*\(isMainModule\(import\.meta\.url\)\)/);
+});
+
 test('CI checks may include files from another suite or their own files', (t) => {
   const unit = 'test/test-unit.js';
   const browser = 'test/test-browser.js';
