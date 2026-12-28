@@ -29,6 +29,7 @@
     "test/test-hidden-settle.js",
     "test/test-risky-actions.js",
     "test/test-risky-host-rules.js",
+    "test/test-nested-frame-hover.js",
     "test/test-risky-host-settings.js",
     "test/test-issue-2078-panel-ux.js",
     "test/test-history-summary.js",
