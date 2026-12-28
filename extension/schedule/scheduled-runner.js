@@ -244,6 +244,7 @@ export function createScheduledDispatcher({
       : `${item.id}\u0000${item.occurrenceTimestamp}`;
     if (pendingIds.has(pendingId)) return false;
     for (const port of Array.from(connectedPanels)) {
+      if (!connectedPanels.has(port)) continue;
       const accepted = await dispatchToPort(port, item);
       if (accepted) return true;
       if (accepted === null) return false;
