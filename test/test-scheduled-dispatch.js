@@ -585,6 +585,69 @@ test('explicit refusal falls back, but acceptance stays reserved until recording
   assert.equal(await first, true);
 });
 
+test('dispatch skips a panel that disconnects while waiting for an earlier panel refusal', async () => {
+  const events = [];
+  let p1Reply;
+  let p2Posts = 0;
+  const p1 = panel((_message, reply) => { p1Reply = reply; });
+  const p2 = {
+    onMessage: event(),
+    onDisconnect: event(),
+    postMessage: () => {
+      p2Posts += 1;
+      throw new Error('Attempting to use a disconnected port object');
+    },
+  };
+  const p3 = panel((_message, reply) => reply({ accepted: true }));
+  const portName = (port) => (port === p1 ? 'p1' : port === p2 ? 'p2' : 'p3');
+
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (_item, port) => {
+      events.push(['dispatching', portName(port)]);
+      return true;
+    },
+    onRefused: (_item, port) => {
+      events.push(['refused', portName(port)]);
+    },
+    onAccepted: (_item, port) => {
+      events.push(['accepted', portName(port)]);
+    },
+    onUncertain: (_item, port) => {
+      events.push(['uncertain', portName(port)]);
+    },
+  });
+  dispatcher.addPanel(p1);
+  dispatcher.addPanel(p2);
+
+  const item = { id: 'skip-disconnected', prompt: 'run' };
+  const resultOnlyDisconnected = dispatcher.dispatch(item);
+  await flush();
+  p2.onDisconnect.emit();
+  p1Reply({ accepted: false });
+  assert.equal(await resultOnlyDisconnected, false);
+  assert.equal(p2Posts, 0);
+  assert.deepEqual(events, [
+    ['dispatching', 'p1'],
+    ['refused', 'p1'],
+  ]);
+
+  events.length = 0;
+  dispatcher.addPanel(p2);
+  dispatcher.addPanel(p3);
+  const resultWithFallback = dispatcher.dispatch(item);
+  await flush();
+  p2.onDisconnect.emit();
+  p1Reply({ accepted: false });
+  assert.equal(await resultWithFallback, true);
+  assert.equal(p2Posts, 0);
+  assert.deepEqual(events, [
+    ['dispatching', 'p1'],
+    ['refused', 'p1'],
+    ['dispatching', 'p3'],
+    ['accepted', 'p3'],
+  ]);
+});
+
 test('recording failure retains the pending reservation to prevent duplicate runs', async () => {
   const warnings = [];
   const originalWarn = console.warn;
