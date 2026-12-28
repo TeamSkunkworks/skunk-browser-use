@@ -816,8 +816,8 @@ export function createSettingsController({ state, dom, services, api }) {
         return;
       }
       const resultSchema = parsedSchema.schema;
-      if (resultSchema && (containsSecretReference(resultSchema) || containsSecretReference(state.secretVault.redact(resultSchema)))) {
-        showFormError(t('agent.secretSchemaFieldName'));
+      if (resultSchema && (containsSecretReference(resultSchema) || state.secretVault.containsValue(resultSchema))) {
+        showFormError(t('sched.err.secretSchema'));
         return;
       }
       const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;

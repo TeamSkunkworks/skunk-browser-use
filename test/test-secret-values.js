@@ -2461,3 +2461,15 @@ test('redact masks registered values in nested object keys', () => {
   assert.deepEqual(vault.redact(input), { fields: [{ '{{secret:pw}}': { type: 'string' }, safe: 1 }] });
   assert.ok(Object.hasOwn(input.fields[0], SECRET));
 });
+
+test('secret value detection recognizes object keys and values even when their masked reference collides', () => {
+  const vault = createSecretVault([
+    ...PW_ON_LOGIN,
+    { name: 'collision', value: '{{secret:pw}}' },
+  ]);
+  assert.equal(vault.redact(SECRET), '…');
+  assert.equal(vault.containsValue({ fields: { [SECRET]: { type: 'string' } } }), true);
+  assert.equal(vault.containsValue({ fields: [{ safe: SECRET }] }), true);
+  assert.equal(vault.containsValue({ fields: [{ safe: 'string' }] }), false);
+  assert.equal(vault.containsValue('{{secret:pw}}'), true);
+});
