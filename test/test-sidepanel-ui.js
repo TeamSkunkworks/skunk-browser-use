@@ -7204,6 +7204,9 @@ run('설정 백업: 내보내기 직전에 등록한 비밀 값도 마스킹한�
     await page.click('#btnOpenSettings');
     await page.fill('#schedCmd', 'private');
     await page.fill('#schedPrompt', '조회 export-secret-123');
+    await page.evaluate(() => {
+      document.querySelector('#schedResultSchema').value = JSON.stringify({ fields: { 'export-secret-123': { type: 'string' } } });
+    });
     await page.click('#btnCreateShortcut');
     await waitForText(page, '.shortcut-cmd', '/private');
     await page.evaluate(async () => {
@@ -7215,7 +7218,9 @@ run('설정 백업: 내보내기 직전에 등록한 비밀 값도 마스킹한�
     ]);
     const raw = fs.readFileSync(await download.path(), 'utf8');
     assert.ok(!raw.includes('export-secret-123'));
-    assert.strictEqual(JSON.parse(raw).shortcuts[0].prompt, '조회 {{secret:pw}}');
+    const shortcut = JSON.parse(raw).shortcuts[0];
+    assert.strictEqual(shortcut.prompt, '조회 {{secret:pw}}');
+    assert.deepStrictEqual(shortcut.resultSchema.fields['{{secret:pw}}'].type, 'string');
   }),
 );
 
@@ -7230,3 +7235,4 @@ if (serialUiTests.length) {
     for (const { name, scenario } of serialUiTests) test(name, scenario);
   });
 }
+
