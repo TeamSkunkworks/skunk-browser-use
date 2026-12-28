@@ -300,7 +300,7 @@ export const messages = {
     'notify.watchError.number_lte': '감시 대상에서 숫자를 읽지 못해 기준 이하인지 확인할 수 없습니다',
     'notify.watchError.number_gte': '감시 대상에서 숫자를 읽지 못해 기준 이상인지 확인할 수 없습니다',
     'notify.watchError.refused': '목표 실행을 시작하지 못해 다음 확인 때 재시도',
-    'notify.watchError.notRecorded': '감시 설정이 변경되었거나 실행 시작을 기록하지 못했습니다.',
+    'notify.watchError.notRecorded': '감시 설정이 변경되었거나 실행 시작을 기록하지 못했습니다',
     'notify.interrupted.title': '예약 실행 결과를 확인해 주세요',
     'notify.interrupted.body': '{title} · 실행 여부가 불분명해 자동으로 다시 실행하지 않았습니다',
 
@@ -831,7 +831,7 @@ export const messages = {
     'notify.watchError.number_lte': 'Could not read a number from the watched target to check the upper limit',
     'notify.watchError.number_gte': 'Could not read a number from the watched target to check the lower limit',
     'notify.watchError.refused': 'Could not start the goal run; will retry on the next check',
-    'notify.watchError.notRecorded': 'Watch settings changed or the start of the run could not be recorded.',
+    'notify.watchError.notRecorded': 'Watch settings changed or the start of the run could not be recorded',
     'notify.interrupted.title': 'Check the scheduled run result',
     'notify.interrupted.body': '{title} · Execution status is uncertain, so it was not retried automatically',
 

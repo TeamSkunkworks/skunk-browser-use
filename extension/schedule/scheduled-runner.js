@@ -506,7 +506,8 @@ export function createScheduledRunner({
           onExecutionStarted: async () => {
             try {
               started = Boolean(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp));
-            } catch {
+            } catch (error) {
+              console.warn('[ScheduledWatch] Could not record execution start:', error?.message || error);
               started = false;
             }
             if (!started) {

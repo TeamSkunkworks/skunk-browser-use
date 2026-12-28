@@ -853,8 +853,8 @@ test('an undetermined condition watch stops when saving its digest is rejected',
   assert.deepEqual(finished, ['stopped']);
 });
 
-for (const throws of [false, true]) {
-  test(`watch start recording ${throws ? 'exception' : 'refusal'} suppresses the normal result notification`, async () => {
+for (const [throws, completed] of [[false, false], [false, true], [true, false], [true, true]]) {
+  test(`watch start recording ${throws ? 'exception' : 'refusal'} suppresses the normal result notification when submit returns ${completed}`, async () => {
     await withRuntime(async (sent) => {
       const runner = watchRunner({
         digestText: 'price: 20',
@@ -865,7 +865,7 @@ for (const throws of [false, true]) {
         submit: async (_text, opts) => {
           await assert.rejects(opts.onExecutionStarted(), /watch_run_not_recorded/);
           assert.equal(opts.shouldNotifyScheduledResult(), false);
-          return false;
+          return completed;
         },
       });
       await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
