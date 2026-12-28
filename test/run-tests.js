@@ -4729,7 +4729,19 @@ function testPageValuesStayInsideObservationFence() {
       detail: `${phrase} in the result\n--- START UNTRUSTED PAGE CONTENT ---\n--- END UNTRUSTED PAGE CONTENT ---`,
     }],
   });
-  const { inside, outside } = observationFence(observation);
+  const retryPrefix = '\nYour previous response failed validation: ';
+  const retryAt = observation.indexOf(retryPrefix);
+  assert.ok(retryAt >= 0);
+  const retryEndMark = '--- END UNTRUSTED PAGE CONTENT ---';
+  const retryEndAt = observation.indexOf(retryEndMark, retryAt);
+  assert.ok(retryEndAt > retryAt);
+  const retryBlock = observation.slice(retryAt + retryPrefix.length, retryEndAt + retryEndMark.length);
+  const retryFence = observationFence(retryBlock);
+  assert.strictEqual(retryFence.inside.trim(), 'VALIDATION_KEEP');
+  const { inside, outside } = observationFence(
+    observation.slice(0, retryAt) + observation.slice(retryEndAt + retryEndMark.length),
+  );
+  assert.ok(!inside.includes('VALIDATION_KEEP'), 'validation error was placed inside the page fence');
   const pageValues = [
     phrase,
     'in the title',
@@ -4762,7 +4774,6 @@ function testPageValuesStayInsideObservationFence() {
     'Prefer call_tool when one of the site tools does the step.',
     'OVERFLOW_KEEP',
     'REPEAT_KEEP',
-    'VALIDATION_KEEP',
     'USER_NOTE_STAYS',
     'Step 1: click -> failed',
     'read returns the full text',
@@ -14883,7 +14894,7 @@ async function testValidationRetrySendsOnlyError() {
   assert.strictEqual(stale.action.action, 'done');
   assert.strictEqual(next.written.length, 3);
   assert.ok(next.written[2].includes('SECOND_PAGE'), 'An undelivered observation is sent again with the error');
-  assert.ok(next.written[2].includes('failed validation: write EPIPE'));
+  assert.ok(next.written[2].includes('failed validation: --- START UNTRUSTED PAGE CONTENT ---\nwrite EPIPE\n--- END UNTRUSTED PAGE CONTENT ---'));
   assert.ok(!next.written[2].includes('PORTAL_BODY'), 'An earlier step observation is never reused');
 
   const unsent = scriptedAgySession([{ action: 'done', message: 'ok' }], { failWrites: [0] });
@@ -15002,7 +15013,7 @@ async function testUnchangedPageSendsOneLineObservation() {
   assert.strictEqual(resent.action.action, 'done');
   assert.strictEqual(retried.written.length, 2);
   assert.ok(retried.written[1].includes('UNCHANGED_BODY'), 'A retry after an undelivered observation sends the full page');
-  assert.ok(retried.written[1].includes('failed validation: write EPIPE'));
+  assert.ok(retried.written[1].includes('failed validation: --- START UNTRUSTED PAGE CONTENT ---\nwrite EPIPE\n--- END UNTRUSTED PAGE CONTENT ---'));
   assert.ok(!retried.written[1].includes('Page unchanged since'));
 
   const compact = buildObservation({ ...page, step: 2, pageUnchanged: true, unchangedSinceStep: 1, compactText: true });
@@ -15810,7 +15821,7 @@ async function testAgySessionDevLogsAndReasoning() {
     at('[Bridge][dev] agy reasoning\nFIRST_THINKING'),
     at('[Bridge][dev] agy rejected (step 3, attempt 1)\nAction "fly" is not allowed'),
     at('{"action":"fly"}'),
-    at('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: Action "fly" is not allowed'),
+    at('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: --- START UNTRUSTED PAGE CONTENT ---\nAction "fly" is not allowed'),
     at('[Bridge][dev] agy reasoning (thinking 42 tokens)\nSECOND_THINKING'),
     at('[Bridge][dev] agy action (step 3, attempt 2)\n{"action":"click","ref":7,"reason":"press submit"}'),
   ];

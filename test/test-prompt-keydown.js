@@ -882,7 +882,7 @@ test('stop after the run card appears prevents the first model query while setti
   fixture.stopCurrentExecution();
   settings.resolve({});
 
-  assert.equal(await pending, true);
+  assert.equal(await pending, false);
   assert.deepEqual(queries, []);
   assert.deepEqual(errors, ['stopped']);
 });
