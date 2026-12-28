@@ -249,6 +249,10 @@ export class RunStoppedError extends Error {
   }
 }
 
+export function isRunTermination(err) {
+  return err instanceof RunTimeLimitError || err instanceof RunStoppedError;
+}
+
 export function urlsEqualIgnoreHash(a, b) {
   if (!a || !b) return false;
   try {

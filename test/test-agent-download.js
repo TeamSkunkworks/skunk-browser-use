@@ -50,11 +50,15 @@ test('savePdf propagates run termination during printing, reading and post-read 
   for (const ErrorType of [RunStoppedError, RunTimeLimitError]) {
     for (const stage of ['Page.printToPDF', 'IO.read', 'assertTargetActive', 'Target.getTargetInfo']) {
       const error = new ErrorType();
-      const command = async (_target, method) => {
+      const closedHandles = [];
+      const command = async (_target, method, params) => {
         if (method === stage) throw error;
         if (method === 'Page.printToPDF') return { stream: 'pdf' };
         if (method === 'IO.read') return { data: '%PDF', eof: true };
-        if (method === 'IO.close') return {};
+        if (method === 'IO.close') {
+          closedHandles.push(params?.handle);
+          return {};
+        }
         throw new Error(method);
       };
       const controller = {
@@ -65,6 +69,7 @@ test('savePdf propagates run termination during printing, reading and post-read 
         },
       };
       await assert.rejects(savePdf(controller, 42), (caught) => caught === error);
+      assert.deepEqual(closedHandles, stage === 'Page.printToPDF' ? [] : ['pdf']);
     }
   }
 });

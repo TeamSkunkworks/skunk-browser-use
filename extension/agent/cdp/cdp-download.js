@@ -1,4 +1,4 @@
-import { RunStoppedError, RunTimeLimitError } from '../loop/agent-loop-utils.js';
+import { isRunTermination } from '../loop/agent-loop-utils.js';
 import { ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { clampInt, countPdfPages, DOWNLOAD_MIME_TYPES, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, utf8ByteLength } from '../page-tools.js';
 
@@ -120,7 +120,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       }
       if (!targetUrl) {
         const info = await controller.sendCommand(target, 'Target.getTargetInfo', {}, undefined, { signal }).catch((err) => {
-          if (err instanceof RunTimeLimitError || err instanceof RunStoppedError || err?.isDialogOpened) throw err;
+          if (isRunTermination(err) || err?.isDialogOpened) throw err;
           return null;
         });
         targetUrl = info?.targetInfo?.url || '';
@@ -142,7 +142,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
         byteLength,
       });
     } catch (err) {
-      if (err instanceof RunTimeLimitError || err instanceof RunStoppedError || err?.isDialogOpened) throw err;
+      if (isRunTermination(err) || err?.isDialogOpened) throw err;
       return failedPdf(err?.message || 'pdf_failed');
     }
   });
