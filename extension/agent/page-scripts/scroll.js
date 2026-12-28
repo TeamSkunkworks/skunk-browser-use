@@ -60,11 +60,22 @@ export function buildSmartScrollScript(deltaX, deltaY) {
       if (movable(node)) return scroll(node, 'container');
       node = parentNodeOf(node);
     }
-    const page = document.scrollingElement || document.documentElement;
-    const pageCanScroll = !modalOpen && (
-      (dy > 0 ? window.scrollY + page.clientHeight < page.scrollHeight - 1 : dy < 0 && window.scrollY > 0) ||
-      (dx !== 0 && canMoveHorizontally(window.scrollX, page.scrollWidth - page.clientWidth, window.getComputedStyle(document.documentElement).direction))
-    );
+    let pageCanScroll = false;
+    if (!modalOpen && (dx !== 0 || dy !== 0)) {
+      const rootStyle = window.getComputedStyle(document.documentElement);
+      const viewportStyle = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && document.body
+        ? window.getComputedStyle(document.body)
+        : rootStyle;
+      const pageAxisScrollable = (axis) => {
+        const overflow = axis === 'y' ? viewportStyle.overflowY : viewportStyle.overflowX;
+        return overflow !== 'hidden' && overflow !== 'clip';
+      };
+      const page = document.scrollingElement || document.documentElement;
+      pageCanScroll = (
+        (dy !== 0 && pageAxisScrollable('y') && (dy > 0 ? window.scrollY + page.clientHeight < page.scrollHeight - 1 : window.scrollY > 0)) ||
+        (dx !== 0 && pageAxisScrollable('x') && canMoveHorizontally(window.scrollX, page.scrollWidth - page.clientWidth, rootStyle.direction))
+      );
+    }
     if (!pageCanScroll) {
       let best = null;
       let bestArea = 0;
