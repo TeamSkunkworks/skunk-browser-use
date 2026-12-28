@@ -6,7 +6,7 @@ const USAGE_FIELDS = [
 ];
 const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'uncachedInputTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
 
-const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0;
+export const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;

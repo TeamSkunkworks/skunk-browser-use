@@ -703,8 +703,9 @@ async function shellInvocation(command) {
           '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
           '$global:LASTEXITCODE = $null',
           `& '${scriptPath.replace(/'/g, "''")}'`,
+          '$ok = $?',
           'if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
-          'if (-not $?) { exit 1 }',
+          'if (-not $ok) { exit 1 }',
           'exit 0',
         ].join('\n'),
       ],
@@ -994,6 +995,10 @@ async function runShell(action, signal) {
             finish(reject, cleanupFailure());
             return;
           }
+          if (signal?.aborted) {
+            finish(reject, new Error('Operation aborted by user'));
+            return;
+          }
           finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
         }, failCleanup);
       }, timeoutMs);
@@ -1030,7 +1035,7 @@ const HANDLERS = {
 
 export async function runLocalAction(action, { scope, signal, driveTypeOf, posixMountsOf } = {}) {
   const name = String(action?.action || '').toLowerCase().trim();
-  if (!localActionsFor(scope).includes(name)) {
+  if (!localActionsFor(scope).includes(name) || !Object.hasOwn(HANDLERS, name)) {
     throw new Error(`Action "${name}" is not allowed in the "${scope}" scope`);
   }
   const lookup = normalizeExecScope(scope) === 'local-read'

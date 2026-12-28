@@ -22,8 +22,13 @@ export function getSharedTokenFile() {
   return path.normalize(configured);
 }
 
+function windowsSystemCommand(name) {
+  const root = process.env.SystemRoot || process.env.WINDIR;
+  return root ? path.win32.join(root, 'System32', `${name}.exe`) : name;
+}
+
 function runIcacls(args) {
-  const result = spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true });
+  const result = spawnSync(windowsSystemCommand('icacls'), args, { encoding: 'utf8', windowsHide: true });
   if (result.error || result.status !== 0) {
     throw new Error((result.stderr || result.stdout || result.error?.message || 'icacls failed').trim());
   }
@@ -74,7 +79,7 @@ function isAllowedTokenPrincipal(principal, username, whoamiName) {
 
 function currentWindowsUser() {
   const username = os.userInfo().username;
-  const result = spawnSync('whoami', [], { encoding: 'utf8', windowsHide: true });
+  const result = spawnSync(windowsSystemCommand('whoami'), [], { encoding: 'utf8', windowsHide: true });
   const whoamiName = result.status === 0 ? (result.stdout || '').trim() : '';
   return { username, whoamiName };
 }
@@ -150,7 +155,7 @@ function removeFileQuietly(file) {
   }
 }
 
-export function readSharedToken(file, { retry = true, retryMissing = false, maxWaitMs = null } = {}) {
+export function readSharedToken(file, { retry = true, retryMissing = false, retryShort = true, maxWaitMs = null } = {}) {
   const useDeadline = retry && typeof maxWaitMs === 'number' && maxWaitMs > 0;
   const maxAttempts = retry ? TOKEN_RETRY_ATTEMPTS : 1;
   const deadline = useDeadline ? Date.now() + maxWaitMs : 0;
@@ -162,6 +167,7 @@ export function readSharedToken(file, { retry = true, retryMissing = false, maxW
       if (saved.length >= TOKEN_MIN_LENGTH && !/^agy-[0-9a-f]{12,47}$/.test(saved)) {
         return { state: 'valid', token: saved };
       }
+      if (!retryShort) return { state: 'short' };
       pendingError = null;
       wasMissing = false;
     } catch (err) {
@@ -224,8 +230,8 @@ function removeStaleTokenTemps(file) {
   }
 }
 
-function readTokenForUpdate(file, retry) {
-  const current = readSharedToken(file, { retry });
+function readTokenForUpdate(file, options) {
+  const current = readSharedToken(file, options);
   if (current.state === 'error') throw new Error(`Could not read shared token file ${file}.`);
   return current;
 }
@@ -256,13 +262,13 @@ function publishTokenFile(file, restrict, state) {
       throw persistError(err);
     }
 
-    const latest = readTokenForUpdate(file, false);
+    const latest = readTokenForUpdate(file, { retryShort: false });
     if (latest.state === 'valid') return useExistingToken(file, latest.token, restrict);
 
     try {
       fs.renameSync(temp, file);
     } catch (err) {
-      const settled = readTokenForUpdate(file, false);
+      const settled = readTokenForUpdate(file, { retryShort: false });
       if (settled.state === 'valid') return useExistingToken(file, settled.token, restrict);
       throw persistError(err);
     }
@@ -288,7 +294,7 @@ function formatLockOwner(lockPath) {
 
 export function loadSharedToken(file, options = {}) {
   const restrict = options.restrict || restrictTokenFile;
-  const existing = readTokenForUpdate(file, true);
+  const existing = readTokenForUpdate(file);
   if (existing.state === 'valid') return useExistingToken(file, existing.token, restrict);
 
   const lockPath = `${file}.lock`;
@@ -307,7 +313,7 @@ export function loadSharedToken(file, options = {}) {
         throw new Error(`Could not lock shared token file ${file}.${detail}`, { cause: err });
       }
     }
-    const raced = readTokenForUpdate(file, false);
+    const raced = readTokenForUpdate(file, { retryShort: false, maxWaitMs: Math.max(1, deadline - Date.now()) });
     if (raced.state === 'valid') return useExistingToken(file, raced.token, restrict);
     if (Date.now() >= deadline) {
       const ownerInfo = formatLockOwner(lockPath);
@@ -317,7 +323,7 @@ export function loadSharedToken(file, options = {}) {
   }
 
   try {
-    const current = readTokenForUpdate(file, false);
+    const current = readTokenForUpdate(file, { retryShort: false });
     if (current.state === 'valid') return useExistingToken(file, current.token, restrict);
     return publishTokenFile(file, restrict, current.state);
   } finally {

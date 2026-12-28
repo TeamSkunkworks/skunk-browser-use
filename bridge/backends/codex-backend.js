@@ -55,8 +55,10 @@ function advanceTomlState(line, state) {
       if (activeQuote === '"""' && line[index] === '\\') {
         index += 1;
       } else if (line.startsWith(activeQuote, index)) {
+        const quote = activeQuote[0];
         activeQuote = '';
         index += 2;
+        while (line[index + 1] === quote) index += 1;
       }
       continue;
     }
@@ -265,7 +267,11 @@ async function readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineA
       },
     });
     if (code === 0 && catalog) return catalog;
-  } catch {}
+  } catch (err) {
+    if (err?.code === 'cliCleanupFailed') throw err;
+    signal?.throwIfAborted();
+  }
+  signal?.throwIfAborted();
   return fallback('unavailable');
 }
 
@@ -343,6 +349,8 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       errorKey: 'bridge.status.codex.unknownStatus',
     };
   } catch (err) {
+    if (err?.code === 'cliCleanupFailed') throw err;
+    signal?.throwIfAborted();
     return classifyCliStatusError(err, {
       error: 'Codex CLI could not be launched.',
       errorKey: 'bridge.status.codex.launchFailed',

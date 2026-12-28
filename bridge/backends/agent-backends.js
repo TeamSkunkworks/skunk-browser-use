@@ -119,7 +119,7 @@ async function refreshExternalStatus(backend, cached, force) {
       }
       return { ...base, ...checked };
     } catch (err) {
-      if (err?.code === 'cliCleanupFailed' || statusShuttingDown) statusCleanupError = err;
+      if (err?.code === 'cliCleanupFailed' || (statusShuttingDown && err !== scope.signal.reason)) statusCleanupError = err;
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
     }
   })().then((value) => {

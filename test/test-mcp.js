@@ -761,8 +761,8 @@ test('restrictTokenFile removes a Windows ACL grant for a same-name user in anot
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
   t.mock.method(os, 'userInfo', () => ({ username: 'fixture' }));
   t.mock.method(childProcess, 'spawnSync', (command, args) => {
-    if (command === 'whoami') return { status: 0, stdout: 'DOMAIN\\fixture\r\n' };
-    assert.equal(command, 'icacls');
+    if (/^whoami(?:\.exe)?$/i.test(path.win32.basename(command))) return { status: 0, stdout: 'DOMAIN\\fixture\r\n' };
+    assert.match(path.win32.basename(command), /^icacls(?:\.exe)?$/i);
     assert.equal(args[0], file);
     if (args[1] === '/remove') extras = extras.filter((principal) => principal !== args[2]);
     const stdout = ['domain\\FIXTURE', 'NT AUTHORITY\\SYSTEM', ...extras]
@@ -844,6 +844,20 @@ test('loadSharedToken returns an already secured Windows token unchanged', { ski
     assert.equal(loadSharedToken(file), token);
     assert.deepEqual(fs.readFileSync(file), before);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restrictTokenFile uses the Windows system directory when PATH is empty', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-system32-'));
+  const file = path.join(dir, 'secret.token');
+  const originalPath = process.env.PATH;
+  try {
+    fs.writeFileSync(file, 'test-token');
+    process.env.PATH = '';
+    assert.equal(restrictTokenFile(file), true);
+  } finally {
+    process.env.PATH = originalPath;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

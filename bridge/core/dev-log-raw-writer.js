@@ -65,7 +65,7 @@ function bumpPreambleGeneration(filePath) {
 function preambleBodyPreserved(filePath, hash) {
   const record = seenPreambles.get(preambleStateKey(filePath))?.get(hash);
   if (!record || record.generation !== preambleGeneration(filePath)) return false;
-  return record.identity === fileIdentity(filePath);
+  return record.identity !== null && record.identity === fileIdentity(filePath);
 }
 
 function rememberPreambleBody(filePath, hash) {

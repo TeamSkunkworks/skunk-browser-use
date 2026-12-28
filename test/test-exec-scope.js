@@ -1526,6 +1526,8 @@ async function testBridgeRejectsWiderQueryScope() {
   setSessionFactory((msg) => {
     startedScopes.push(msg.scope);
     return {
+      runId: msg.runId,
+      scope: msg.scope,
       turns: 0,
       async start() {},
       async ask() {
@@ -1571,6 +1573,7 @@ async function testBridgeRejectsWiderQueryScope() {
 
     const narrowed = await query({ id: 'q-br-narrow', runId: 'browser-run', scope: 'read-only', step: 2 });
     assert.strictEqual(narrowed.success, true);
+    assert.deepStrictEqual(startedScopes, ['read-only', 'browser', 'read-only']);
   } finally {
     resetSessionFactory();
     ws.close();

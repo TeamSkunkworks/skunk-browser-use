@@ -388,10 +388,32 @@ test('meta rejects tool events, auth failures and incomplete successful exits', 
     [[museRecord('run.terminal.completed', { text: 'ok' }, { kind: 'other' })], {}, /did not report a session ID/],
     [[museRecord('run.terminal.completed', { text: '  ' })], {}, /empty response/],
     [[museRecord('run.output.delta', { text: 'partial' })], {}, /empty response/],
+    [[museRecord('run.terminal.completed', { text: 'answer' }), museRecord('run.terminal.failed', { reason: '' })], {}, /Muse Code turn failed/],
+    [[museRecord('run.terminal.failed', { reason: '   ' })], {}, /Muse Code turn failed/],
   ]) {
     const { cli } = makeMuseCli(() => fakeProcess(lines, options));
     const transport = await metaBackend.createTransport({ cli, cwd: os.tmpdir() });
     t.after(() => transport.close());
     await assert.rejects(transport.request('hello'), error);
+  }
+});
+
+
+test('meta marks malformed usage counts incomplete without coercing them', async (t) => {
+  for (const model of [
+    { input_tokens: null, output_tokens: null },
+    { input_tokens: null, output_tokens: 150 },
+    { input_tokens: -10, output_tokens: 100 },
+    { input_tokens: true, output_tokens: true },
+  ]) {
+    const { cli } = makeMuseCli(() => fakeProcess([
+      museRecord('run.usage', { models: [model] }),
+      museRecord('run.terminal.completed', { text: 'answer' }),
+    ]));
+    const transport = await metaBackend.createTransport({ cli });
+    t.after(() => transport.close());
+    const { usage } = await transport.request('hello');
+    assert.equal(usage.totalTokens, undefined);
+    assert.equal(usage.incomplete, true);
   }
 });

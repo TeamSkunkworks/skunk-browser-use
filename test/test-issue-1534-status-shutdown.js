@@ -1053,6 +1053,15 @@ test('GET /status returns HTTP 400 for an invalid backend query parameter', asyn
     const unauthorized = await requestStatus('/status?backend=invalid');
     assert.equal(unauthorized.status, 403);
 
+    const publicStatus = await requestStatus('/status?backend=codex', {
+      Origin: 'chrome-extension://nefibgmnajbbgfafiohbgiekcdfocaci',
+    });
+    assert.equal(publicStatus.status, 200);
+    const agent = JSON.parse(publicStatus.body).agent;
+    for (const key of ['cliPath', 'configuredPath', 'statusParams', 'error', 'errorParams']) {
+      assert.equal(Object.hasOwn(agent, key), false);
+    }
+
     void shutdownBridge();
   `, { timeout: 5000 });
   assert.ifError(child.error);
