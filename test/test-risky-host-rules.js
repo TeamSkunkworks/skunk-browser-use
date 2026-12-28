@@ -62,7 +62,8 @@ function mockPointHit(controller, hit, node = {}, frameId = '', contextId = 7) {
     }
     if (method === 'Runtime.callFunctionOn') {
       const element = objects.get(params.objectId);
-      const value = runInNewContext(`(${params.functionDeclaration}).call(element)`, {
+      const value = runInNewContext(`(${params.functionDeclaration}).call(element, ...args)`, {
+        args: (params.arguments || []).map((arg) => objects.get(arg.objectId)),
         document: element.ownerDocument || {},
         element,
         URL,
@@ -1279,4 +1280,38 @@ test('failing read-only actions between host-rule blocks do not reset the blocke
   assert.match(res.reason, /3회 연속 시도되어 작업을 종료합니다/);
   assert.equal(loop.isStopped, true);
   assert.equal(loop.stopOutcome, 'error');
+});
+
+test('coordinate inspection checks both label and associated control ancestor destinations', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  const document = { defaultView: { location: { origin: 'https://shop.example.com' } } };
+  const anchor = (href) => ({
+    tagName: 'A', nodeType: 1, baseURI: SHOP_URL, ownerDocument: document,
+    getAttribute: (name) => ({ href, target: '_blank' })[name] ?? null,
+    matches: (selector) => selector.includes('a[href]') || selector === 'a, area',
+  });
+  const submit = {
+    tagName: 'BUTTON', type: 'submit', nodeType: 1, baseURI: SHOP_URL,
+    ownerDocument: document, parentElement: anchor('https://outside.test/path'),
+    form: { getAttribute: () => null },
+    getAttribute: () => null, hasAttribute: () => false,
+  };
+  const label = {
+    tagName: 'LABEL', nodeType: 1, ownerDocument: document,
+    namespaceURI: 'http://www.w3.org/1999/xhtml',
+    matches: (selector) => selector === 'label',
+    control: submit, getAttribute: () => null,
+  };
+  mockPointHit(controller, label);
+  const point = { x: 10, y: 20 };
+  const hit = await controller.inspectPoint(1, point);
+  assert.equal(hit.resolvedHref, 'https://outside.test/path');
+  assert.equal(hit.opensNewTab, true);
+  label.parentElement = anchor('https://elsewhere.test/path');
+  assert.equal(await controller.inspectPoint(1, point), null);
+  label.parentElement = null;
+  label.control = undefined;
+  assert.equal(await controller.inspectPoint(1, point), null);
 });
