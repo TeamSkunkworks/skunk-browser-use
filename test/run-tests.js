@@ -1387,6 +1387,9 @@ async function testSensitiveDataMasking() {
           if (dropState.missingTempInput) return { result: { subtype: 'null', value: null } };
           return { result: { objectId: 'temp-input-1' } };
         }
+        if (decl.includes('uploadFilesReadable')) {
+          return { result: { value: { count: dropState.countMismatch ? 0 : attachedFiles.length, allReadable: dropState.allReadable !== false } } };
+        }
         if (decl.includes('DataTransfer')) {
           if (dropState.dispatchFail) throw new Error('Execution context was destroyed');
           class FakeDataTransfer {
