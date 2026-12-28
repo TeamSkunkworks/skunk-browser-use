@@ -328,7 +328,11 @@ export async function createDriver(chromium, config, backend, token) {
 
 export async function compareLocally(configPath, output) {
   if (process.env.CI && !['false', '0'].includes(process.env.CI)) throw new Error('실제 CLI 비교는 로컬에서만 실행하세요.');
-  if (path.resolve(configPath) === path.resolve(output)) throw new Error('설정과 결과 파일 경로는 달라야 합니다.');
+  const normalizePath = (filePath) => {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  if (normalizePath(configPath) === normalizePath(output)) throw new Error('설정과 결과 파일 경로는 달라야 합니다.');
   const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
   const settings = Object.fromEntries(AGENT_KEYS.map((key) => {
     const value = config[key];
