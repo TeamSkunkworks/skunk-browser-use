@@ -382,6 +382,9 @@ test('settings drawer moves and restores the copy live region when it owns the r
   assert.equal(status.parentElement, drawer);
   assert.equal(status.textContent, '');
   status.textContent = 'copied';
+  controller.openSettingsDrawer();
+  assert.equal(status.textContent, 'copied');
+  assert.equal(status.parentElement, drawer);
   controller.closeSettingsDrawer();
   assert.equal(status.parentElement, home);
   assert.equal(status.textContent, '');
