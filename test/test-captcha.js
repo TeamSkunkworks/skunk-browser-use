@@ -1533,6 +1533,7 @@ test('host human-label checkbox skips hidden unchecked elements without overwrit
   const hiddenCases = [
     { display: 'none', visibility: 'visible', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => true },
     { display: 'block', visibility: 'hidden', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => true },
+    { display: 'block', visibility: 'collapse', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => true },
     { display: 'block', visibility: 'visible', opacity: '0', rect: { width: 20, height: 20 }, checkVisibility: () => true },
     { display: 'block', visibility: 'visible', opacity: '1', rect: { width: 0, height: 0 }, checkVisibility: () => true },
     { display: 'block', visibility: 'visible', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => false },
@@ -1566,7 +1567,7 @@ test('host human-label checkbox skips hidden unchecked elements without overwrit
       assert.equal(withToken[0].checkboxChecked, null);
     }
 
-    globalThis.getComputedStyle = () => ({ display: 'none', visibility: 'hidden', opacity: '0' });
+    globalThis.getComputedStyle = () => { assert.fail('checked elements should not require visibility'); };
     const hiddenChecked = {
       ...fakeElement({ attrs: { role: 'checkbox', 'aria-checked': 'true', 'aria-label': "I'm not a robot" } }),
       getBoundingClientRect: () => ({ width: 0, height: 0 }),
