@@ -6,7 +6,14 @@ export const SITE_NOTES_MAX_ENTRIES = 30;
 export const SITE_NOTE_LIMIT = 400;
 
 export function normalizeSiteHost(raw) {
-  const host = String(raw ?? '').trim().toLowerCase();
+  let host = String(raw ?? '').trim().toLowerCase();
+  if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*\\%]/.test(host)) {
+    try {
+      host = new URL(`https://${host}`).hostname;
+    } catch {
+      return '';
+    }
+  }
   return isValidSecretDomain(host) ? host : '';
 }
 
