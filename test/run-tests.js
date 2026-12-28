@@ -6904,6 +6904,10 @@ async function testPageReading() {
   );
   assert.strictEqual(htmlExtract.ok, true);
   assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
+  const secretExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript(undefined, { storedSecretValues: ['Ann  Lee'] })}`)(
+    tableDocument([htmlTable]), {}, () => ({ display: 'table-row' }),
+  );
+  assert.equal(secretExtract.table.rows[0][0], '(filled, 8 chars)');
 
   const shadowHost = { tagName: 'DIV', parentElement: tableBody };
   const modal = {
@@ -7659,6 +7663,11 @@ async function testPageReading() {
     getBoundingClientRect: search.getBoundingClientRect,
     ...props,
   });
+  const unsafeLink = searchNode('A', { href: 'https://user:pass@example.com/search?q=1#access_token=TOKEN', 'data-agy-ref': '99' }, { innerText: 'Search Bearer abcdefghijklmnopqrstuvwxyz123456' });
+  const safeSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`)({ querySelectorAll: () => [unsafeLink] }, { ...searchWindow, location: { href: 'https://user:pass@example.com/?q=test#access_token=TOKEN' } });
+  assert.equal(safeSearch.template, 'https://example.com/?q={query}');
+  assert.equal(safeSearch.links[0].href, 'https://example.com/search');
+  assert.equal(safeSearch.links[0].text, 'Search Bearer (filled, 32 chars)');
   const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
   const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
   const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });
@@ -8058,6 +8067,8 @@ async function testPageReading() {
   };
   const areaRead = new Function('document', `return ${buildReadTextScript(4)}`)(controlDoc(area));
   assert.strictEqual(areaRead.text, 'line');
+  area.value = 'IBAN GB82WEST12345698765432';
+  assert.equal(new Function('document', `return ${buildReadTextScript(4)}`)(controlDoc(area)).text, 'IBAN (filled, 22 chars)');
   const select = {
     tagName: 'SELECT',
     value: 'kr',
@@ -8306,6 +8317,9 @@ async function testPageReading() {
   };
   const buttonRead = new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button));
   assert.strictEqual(buttonRead.text, 'Save', 'non-control reads stay on visible text');
+  button.innerText = '';
+  button.textContent = 'hidden-token';
+  assert.equal(new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button)).text, '');
   const pwdInput = {
     tagName: 'INPUT',
     value: 'secret1234',

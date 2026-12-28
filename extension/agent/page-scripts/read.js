@@ -3,7 +3,8 @@ import { domRoots } from '../snapshot/dom-traversal.js';
 import { maskingHelpersSource } from '../snapshot/snapshot-masking.js';
 import { interactionScopeSource } from '../snapshot/interaction-scope.js';
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
-import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
+import { clampInt, clipText, publicPageUrl, textHelpersSource } from '../page-tools.js';
+import { storedSecretScrubber } from '../cdp/cdp-upload-utils.js';
 import { elementShownSource, findRefSource, refOfSource, sanitizeRef } from './shared.js';
 export function buildFindScript(query, storedSecretValues = []) {
   const needle = JSON.stringify(clipText(String(query || ''), 200));
@@ -435,12 +436,12 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
             ? shadowAwareText()
-            : (el.innerText || el.textContent || '')));
+            : (typeof el.innerText === 'string' ? el.innerText : (el.textContent || ''))));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };
       }
       const body = redactSensitiveBodyText(text);
-      return { ok: true, text: fieldValue ? body : maskSensitivePlainText(body), source: 'ref ${cleanRef}', fieldValue: fieldValue };
+      return { ok: true, text: maskSensitivePlainText(body), source: 'ref ${cleanRef}', fieldValue: fieldValue };
     })()`;
   }
   return `(() => {
@@ -494,7 +495,8 @@ export function buildExtractTableScript(ref, options = {}) {
     const TABLE_CACHE_MAX_PLACEMENTS = 200000;
     ${pageModalHelpersSource({ includeTraversalHelpers: false })}
     ${textHelpersSource()}
-    ${maskingHelpersSource([])}
+    ${maskingHelpersSource(options.storedSecretValues || [])}
+    const scrubCell = (${storedSecretScrubber.toString()})(storedSecretValues);
     ${locateRef}
     const styleOf = styleFor(tableDoc);
     const activeModals = activeModalsIn(tableDoc, styleOf);
@@ -529,7 +531,7 @@ export function buildExtractTableScript(ref, options = {}) {
       record.type !== 'attributes' || record.attributeName !== 'data-agy-ref'
     ));
     try {
-      if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && tableDoc.documentElement) {
+      if (!storedSecretValues?.length && typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && tableDoc.documentElement) {
         const cacheStoreKey = Symbol.for('agy.extractTableCache');
         cacheStore = window[cacheStoreKey] || (window[cacheStoreKey] = { byTable: new WeakMap() });
         cacheHeaderSnaps = [];
@@ -587,7 +589,7 @@ export function buildExtractTableScript(ref, options = {}) {
     let columnsBounded = false;
     const cellText = (node) => {
       if (tableSensitive || insideFilteredControl(node)) return { text: '', clipped: false };
-      const source = cellSource(node);
+      const source = scrubCell(cellSource(node), { fieldValue: true });
       const normalized = stripPrivateUse(source).replace(/\\s+/g, ' ').trim();
       const text = maskSensitivePlainText(redactSensitiveBodyText(normalized));
       if (text.length <= MAX_CELL_CHARS) return { text, clipped: false };
@@ -1004,14 +1006,20 @@ export function buildExtractTableScript(ref, options = {}) {
   })()`;
 }
 
-export function buildFindSearchScript() {
+export function buildFindSearchScript(storedSecretValues = []) {
   return `(() => {
     ${ignoreErrorSource()}
-    ${labelHelpersSource()}
+    ${labelHelpersSource(storedSecretValues)}
+    ${publicPageUrl.toString()}
+    const scrubLiteral = (${storedSecretScrubber.toString()})(storedSecretValues);
+    const scrub = (value) => scrubLiteral(value, { fieldValue: true });
     ${controlDisabled.toString()}
     ${domRoots}
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
+    }
+    function safeText(value) {
+      return clean(maskSensitivePlainText(redactSensitiveBodyText(scrub(String(value || '')))));
     }
     ${elementShownSource(2)}
     ${refOfSource()}
@@ -1026,7 +1034,7 @@ export function buildFindSearchScript() {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clipText(clean(accessibleName(el, aria, true) || fallback || placeholder || name || el.id || ''), 80);
+      return clipText(safeText(accessibleName(el, aria, true) || fallback || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
@@ -1102,8 +1110,11 @@ export function buildFindSearchScript() {
       return true;
     }
     function searchUrlTemplate(url, key) {
+      url.hash = '';
+      url.username = '';
+      url.password = '';
       url.search = new URLSearchParams([[key, '']]).toString() + '{query}';
-      return url.toString();
+      return scrub(url.toString());
     }
     function searchFormTemplate(form, field) {
       if (!form || !form.getAttribute) return null;
@@ -1141,7 +1152,7 @@ export function buildFindSearchScript() {
     for (const el of nodes) {
       const tag = String(el.tagName || '').toUpperCase();
       if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {
-        const name = (el.getAttribute && el.getAttribute('name')) || 'q';
+        const name = safeText((el.getAttribute && el.getAttribute('name')) || 'q');
         fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
         if (!template && (tag === 'INPUT' || tag === 'TEXTAREA')) {
           const ownerForm = 'form' in el ? el.form : (el.closest ? el.closest('form') : null);
@@ -1153,10 +1164,10 @@ export function buildFindSearchScript() {
         }
         continue;
       }
-      const text = clipText(clean((el.innerText || el.textContent || labelOf(el))), 60);
+      const text = clipText(safeText((typeof el.innerText === 'string' ? el.innerText : el.textContent) || labelOf(el)), 60);
       const href = (el.getAttribute && el.getAttribute('href')) || '';
       if (tag === 'A' && href && links.length < 5 && /search|검색|찾기/i.test(text + ' ' + href) && searchCandidateShown(el)) {
-        links.push({ ref: refOf(el), text, href: clipText(href.replace(/^([^?#]*)[?][^#]*/, '$1'), 180) });
+        links.push({ ref: refOf(el), text, href: clipText(scrub(publicPageUrl(href)), 180) });
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');
