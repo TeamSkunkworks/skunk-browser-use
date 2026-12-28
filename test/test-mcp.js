@@ -5,8 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
-import childProcess, { spawn, spawnSync } from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -753,30 +752,38 @@ test('restrictTokenFile refuses POSIX symlinks and files owned by another user',
   assert.equal(fs.statSync(file).mode & 0o777, 0o644);
 });
 
-test('restrictTokenFile removes a Windows ACL grant for a same-name user in another domain', (t) => {
-  const file = 'C:\\fixtures\\secret.token';
-  const extra = 'OTHER\\fixture';
-  let extras = [extra];
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-  t.mock.method(os, 'userInfo', () => ({ username: 'fixture' }));
-  t.mock.method(childProcess, 'spawnSync', (command, args) => {
-    if (/^whoami(?:\.exe)?$/i.test(path.win32.basename(command))) return { status: 0, stdout: 'DOMAIN\\fixture\r\n' };
-    assert.match(path.win32.basename(command), /^icacls(?:\.exe)?$/i);
-    assert.equal(args[0], file);
-    if (args[1] === '/remove') extras = extras.filter((principal) => principal !== args[2]);
-    const stdout = ['domain\\FIXTURE', 'NT AUTHORITY\\SYSTEM', ...extras]
-      .map((principal) => `${file} ${principal}:(F)`).join('\r\n');
-    return { status: 0, stdout };
+test('restrictTokenFile removes an unmapped SID from a Windows token with a Unicode path', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-unicode-한글-'));
+  const file = path.join(dir, '토큰');
+  const orphan = 'S-1-5-21-1111111111-2222222222-3333333333-9999';
+  const root = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const run = (script) => spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    encoding: 'utf8', windowsHide: true, env: { ...process.env, AGY_TEST_ACL_FILE: file, AGY_TEST_ORPHAN: orphan },
   });
-  syncBuiltinESMExports();
   try {
+    fs.writeFileSync(file, 'agy-token fixture');
+    const grant = run(`
+      $ErrorActionPreference = 'Stop'
+      $file = $env:AGY_TEST_ACL_FILE
+      $acl = [System.IO.File]::GetAccessControl($file)
+      $sid = [System.Security.Principal.SecurityIdentifier]::new($env:AGY_TEST_ORPHAN)
+      $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'Read', 'Allow')
+      $acl.AddAccessRule($rule)
+      [System.IO.File]::SetAccessControl($file, $acl)
+    `);
+    assert.equal(grant.status, 0, grant.stderr);
+    const readAcl = () => run(`
+      $ErrorActionPreference = 'Stop'
+      $acl = [System.IO.File]::GetAccessControl($env:AGY_TEST_ACL_FILE)
+      [Console]::WriteLine($acl.GetSecurityDescriptorSddlForm('Access'))
+    `).stdout;
+    assert.match(readAcl(), new RegExp(orphan));
     assert.equal(restrictTokenFile(file), true);
-    assert.deepEqual(extras, []);
+    assert.equal(readAcl().includes(orphan), false);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'agy-token fixture');
   } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-    Object.defineProperty(process, 'platform', platform);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

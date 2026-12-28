@@ -22,95 +22,41 @@ export function getSharedTokenFile() {
   return path.normalize(configured);
 }
 
-function windowsSystemCommand(name) {
-  const root = process.env.SystemRoot || process.env.WINDIR;
-  return root ? path.win32.join(root, 'System32', `${name}.exe`) : name;
+const WINDOWS_TOKEN_ACL = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$file = $env:AGY_TOKEN_ACL_FILE
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$access = [System.Security.AccessControl.AccessControlSections]::Access
+$expected = New-Object System.Security.AccessControl.FileSecurity
+$rules = if ($sid.Value -eq 'S-1-5-18') { 'D:P(A;;FA;;;SY)' } else { "D:P(A;;FA;;;$($sid.Value))(A;;FA;;;SY)" }
+$expected.SetSecurityDescriptorSddlForm($rules, $access)
+$dacl = $expected.GetSecurityDescriptorSddlForm($access)
+$expectedRules = $dacl -replace '^D:[^(]*', ''
+$actual = [System.IO.File]::GetAccessControl($file)
+if (-not $actual.AreAccessRulesProtected -or ($actual.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', '') -ne $expectedRules) {
+  $actual.SetSecurityDescriptorSddlForm($dacl, $access)
+  [System.IO.File]::SetAccessControl($file, $actual)
+  $actual = [System.IO.File]::GetAccessControl($file)
 }
-
-function runIcacls(args) {
-  const result = spawnSync(windowsSystemCommand('icacls'), args, { encoding: 'utf8', windowsHide: true });
-  if (result.error || result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || result.error?.message || 'icacls failed').trim());
-  }
-  return result.stdout || '';
+if (-not $actual.AreAccessRulesProtected -or ($actual.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', '') -ne $expectedRules) {
+  throw 'token file ACL is not restricted to the current user and SYSTEM'
 }
-
-function parseIcaclsEntries(stdout, file) {
-  const entries = [];
-  const fileKey = file.toLowerCase();
-  const quotedKey = `"${file}"`.toLowerCase();
-  for (const line of stdout.split(/\r?\n/)) {
-    let text = line.trim();
-    if (!text) continue;
-    const lower = text.toLowerCase();
-    if (lower.startsWith(quotedKey)) text = text.slice(quotedKey.length).trim();
-    else if (lower.startsWith(fileKey)) text = text.slice(file.length).trim();
-    const match = text.match(/^(.*):((?:\([^)]+\))+)$/);
-    if (!match) continue;
-    entries.push({
-      principal: match[1].trim(),
-      inherited: match[2].includes('(I)'),
-    });
-  }
-  return entries;
-}
-
-function principalTail(principal) {
-  const parts = principal.split('\\');
-  return parts[parts.length - 1];
-}
-
-function principalsMatch(left, right) {
-  return left.localeCompare(right, undefined, { sensitivity: 'accent' }) === 0;
-}
-
-function isSystemPrincipal(principal) {
-  return principalsMatch(principalTail(principal), 'SYSTEM') || principalsMatch(principal, 'S-1-5-18');
-}
-
-function isCurrentUserPrincipal(principal, username, whoamiName) {
-  if (whoamiName) return principalsMatch(principal, whoamiName);
-  return principalsMatch(principalTail(principal), username);
-}
-
-function isAllowedTokenPrincipal(principal, username, whoamiName) {
-  return isSystemPrincipal(principal) || isCurrentUserPrincipal(principal, username, whoamiName);
-}
-
-function currentWindowsUser() {
-  const username = os.userInfo().username;
-  const result = spawnSync(windowsSystemCommand('whoami'), [], { encoding: 'utf8', windowsHide: true });
-  const whoamiName = result.status === 0 ? (result.stdout || '').trim() : '';
-  return { username, whoamiName };
-}
-
-function windowsTokenAclIsRestricted(file, username, whoamiName) {
-  const entries = parseIcaclsEntries(runIcacls([file]), file);
-  if (entries.length === 0) return false;
-  if (entries.some((entry) => entry.inherited)) return false;
-  if (entries.some((entry) => !isAllowedTokenPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isCurrentUserPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isSystemPrincipal(entry.principal))) return false;
-  return true;
-}
+`;
 
 function restrictWindowsTokenFile(file) {
-  const { username, whoamiName } = currentWindowsUser();
-  const grantUser = whoamiName || username;
-  if (windowsTokenAclIsRestricted(file, username, whoamiName)) {
-    return true;
-  }
-  runIcacls([file, '/inheritance:r', '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
-  const extras = [...new Set(
-    parseIcaclsEntries(runIcacls([file]), file)
-      .map((entry) => entry.principal)
-      .filter((principal) => !isAllowedTokenPrincipal(principal, username, whoamiName)),
-  )];
-  if (extras.length > 0) {
-    runIcacls([file, ...extras.flatMap((principal) => ['/remove', principal])]);
-  }
-  if (!windowsTokenAclIsRestricted(file, username, whoamiName)) {
-    throw new Error('token file ACL still grants another principal');
+  const root = process.env.SystemRoot || process.env.WINDIR;
+  const powershell = root ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+  const command = Buffer.from(WINDOWS_TOKEN_ACL, 'utf16le').toString('base64');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 10_000,
+    env: { ...process.env, AGY_TOKEN_ACL_FILE: file },
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || result.error?.message || 'Windows token ACL check failed').trim());
   }
   return true;
 }
