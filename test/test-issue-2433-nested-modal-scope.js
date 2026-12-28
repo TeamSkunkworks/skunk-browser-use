@@ -28,7 +28,7 @@ function createElement(tag, {
     _backdropStyle: { display: 'block', visibility: 'visible', pointerEvents: 'auto', ...backdropStyle },
     getBoundingClientRect: () => rect,
     checkVisibility: () => true,
-    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+    hasAttribute: (name) => Object.hasOwn(attrs, name),
     getAttribute: (name) => attrs[name] ?? null,
     getRootNode: () => doc,
     matches(selector) {
