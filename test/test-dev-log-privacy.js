@@ -25,6 +25,7 @@ import {
   setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/core/dev-log.js';
+import { enqueueSupportWrite, flushSupportWrites } from '../bridge/core/dev-log-support-writer.js';
 import { foldPath, sameFile, sameSupportLogFile } from '../bridge/core/dev-log-files.js';
 import { summarize } from '../scripts/summarize-dev-log.js';
 import { acquireWindowsPsLock, wsAuth } from './test-helpers.js';
@@ -1791,6 +1792,34 @@ test('appending to an unterminated support log preserves JSONL and does not bran
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('support log rotates when the added newline exceeds the byte limit', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-unterminated-rotation-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const existing = JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', kind: 'log' });
+  const entry = { ts: '2026-01-01T00:00:01.000Z', kind: 'log' };
+  const serialized = JSON.stringify(entry) + '\n';
+  const maxBytes = Buffer.byteLength(existing) + Buffer.byteLength(serialized);
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  fs.writeFileSync(logPath, existing);
+  enqueueSupportWrite(logPath, entry, maxBytes);
+  await flushSupportWrites();
+
+  assert.equal(fileText(logPath + '.1'), existing);
+  assert.equal(fileText(logPath), serialized);
+
+  const terminated = path.join(dir, 'terminated.jsonl');
+  fs.writeFileSync(terminated, existing + '\n');
+  enqueueSupportWrite(terminated, entry, maxBytes + 1);
+  await flushSupportWrites();
+
+  assert.equal(fs.existsSync(terminated + '.1'), false);
+  assert.equal(fileText(terminated), existing + '\n' + serialized);
 });
 
 test('support log is separated from a legacy batch action body', async () => {
