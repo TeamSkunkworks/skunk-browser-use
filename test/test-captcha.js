@@ -1527,3 +1527,74 @@ test('generic data-sitekey script fallback ignores unrelated containers, require
   assert.deepEqual(multiScriptWidgets, []);
   assert.equal(scriptQueries, 1);
 });
+
+test('host human-label checkbox skips hidden unchecked elements without overwriting token widgets', () => {
+  const originalGetComputedStyle = globalThis.getComputedStyle;
+  const hiddenCases = [
+    { display: 'none', visibility: 'visible', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => true },
+    { display: 'block', visibility: 'hidden', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => true },
+    { display: 'block', visibility: 'visible', opacity: '0', rect: { width: 20, height: 20 }, checkVisibility: () => true },
+    { display: 'block', visibility: 'visible', opacity: '1', rect: { width: 0, height: 0 }, checkVisibility: () => true },
+    { display: 'block', visibility: 'visible', opacity: '1', rect: { width: 20, height: 20 }, checkVisibility: () => false },
+  ];
+  try {
+    for (const styleCase of hiddenCases) {
+      globalThis.getComputedStyle = () => styleCase;
+      const hiddenCheckbox = {
+        ...fakeElement({ attrs: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': "I'm not a robot" } }),
+        getBoundingClientRect: () => styleCase.rect,
+        checkVisibility: styleCase.checkVisibility,
+      };
+      const standalone = withPageDocument({
+        url: 'https://shop.example/join',
+        pathname: '/join',
+        document: fakeDocument({ 'role="checkbox"': [hiddenCheckbox] }),
+      }, () => detectCaptchaWidgets());
+      assert.deepEqual(standalone, []);
+
+      const token = fakeElement({ attrs: { name: 'g-recaptcha-response' }, value: '' });
+      const withToken = withPageDocument({
+        url: 'https://shop.example/join',
+        pathname: '/join',
+        document: fakeDocument({
+          response: [token],
+          'role="checkbox"': [hiddenCheckbox],
+        }),
+      }, () => detectCaptchaWidgets());
+      assert.equal(withToken.length, 1);
+      assert.equal(withToken[0].kind, 'recaptcha');
+      assert.equal(withToken[0].checkboxChecked, null);
+    }
+
+    globalThis.getComputedStyle = () => ({ display: 'none', visibility: 'hidden', opacity: '0' });
+    const hiddenChecked = {
+      ...fakeElement({ attrs: { role: 'checkbox', 'aria-checked': 'true', 'aria-label': "I'm not a robot" } }),
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+      checkVisibility: () => false,
+    };
+    const checkedResult = withPageDocument({
+      url: 'https://shop.example/join',
+      pathname: '/join',
+      document: fakeDocument({ 'role="checkbox"': [hiddenChecked] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(checkedResult.length, 1);
+    assert.equal(checkedResult[0].checkboxChecked, true);
+
+    globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+    const visibleUnchecked = {
+      ...fakeElement({ attrs: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': "I'm not a robot" } }),
+      getBoundingClientRect: () => ({ width: 20, height: 20 }),
+      checkVisibility: () => true,
+    };
+    const visibleResult = withPageDocument({
+      url: 'https://shop.example/join',
+      pathname: '/join',
+      document: fakeDocument({ 'role="checkbox"': [visibleUnchecked] }),
+    }, () => detectCaptchaWidgets());
+    assert.equal(visibleResult.length, 1);
+    assert.equal(visibleResult[0].checkboxChecked, false);
+  } finally {
+    if (originalGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = originalGetComputedStyle;
+  }
+});
