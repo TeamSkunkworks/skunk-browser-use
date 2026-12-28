@@ -135,7 +135,11 @@ const LATIN_LETTER = /\p{Script=Latin}/u;
 const CYRILLIC_OR_GREEK_LETTER = /[\p{Script=Cyrillic}\p{Script=Greek}]/u;
 
 export function mixesLatinWithCyrillicOrGreek(text) {
-  for (const [run] of String(text ?? '').matchAll(LETTER_RUN)) {
+  let cleaned = '';
+  for (const char of String(text ?? '')) {
+    for (const piece of skeletonPieces(char)) cleaned += piece;
+  }
+  for (const [run] of cleaned.matchAll(LETTER_RUN)) {
     if (LATIN_LETTER.test(run) && CYRILLIC_OR_GREEK_LETTER.test(run)) return true;
   }
   return false;
