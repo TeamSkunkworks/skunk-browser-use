@@ -18234,6 +18234,20 @@ async function testCleanupDirFailureAndRetry() {
 
 async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   console.log('\n[TEST] Upload path restriction and untrusted observation boundary...');
+  for (const [path, suffix] of [['/tmp/a.txt', '\uB85C'], ['C:/tmp/a.txt', '\uB85C'], ['/tmp/\uD68C', '\uC758']]) {
+    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.bak` }), false);
+    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.` }), true);
+    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix} upload` }), true);
+  }
+  for (const scheme of ['https', 'http', 'ftp', 'smb', 'custom+scheme']) {
+    const allowedContext = `${scheme}://example.com/share/doc.pdf`;
+    for (const windowsRuntime of [true, false]) {
+      for (const path of ['\\\\example.com\\share\\doc.pdf', '//example.com/share/doc.pdf']) {
+        assert.equal(isUploadPathAllowed(path, { allowedContext, windowsRuntime }), false);
+        assert.equal(isUploadPathAllowed(path, { allowedContext: `Upload ${path}`, windowsRuntime }), true);
+      }
+    }
+  }
   const goal = 'Upload /home/user/document.pdf to the page';
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: goal }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/.ssh/id_rsa', { allowedContext: goal }), false);
