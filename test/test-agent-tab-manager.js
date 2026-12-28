@@ -21,7 +21,7 @@ for (const blockedLast of [false, true]) {
     });
     manager.reset(1);
     const follow = manager.maybeFollowOpenedTab({ url: 'https://example.com/' });
-    if (blockedLast) await assert.rejects(follow);
+    if (blockedLast) await assert.rejects(follow, { message: 'mcp_host_not_allowed' });
     else await follow;
     assert.deepEqual([...manager.openedTabIds], [2]);
     assert.deepEqual(events.map((event) => event.url), [allowed.url]);
