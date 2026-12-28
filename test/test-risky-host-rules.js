@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { observeTurn } from '../extension/agent/loop/agent-turn-observation.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { labelHelpersSource } from '../extension/agent/snapshot/dom-snapshot.js';
 import { createRiskyState } from '../extension/agent/risky-actions.js';
@@ -701,10 +702,42 @@ test('a scheduled run stops at a risky click under an allow rule, with or withou
 });
 
 test('a block rule on the destination of observe_origin refuses the origin change', async () => {
-  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const statuses = [];
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }], onStatusChange: (entry) => statuses.push(entry) });
   const res = await enforce(loop, '', { action: 'observe_origin', url: 'https://pay.example.com/checkout' });
-  assert.equal(res.status, 'blocked');
+  assert.equal(res.status, 'stop');
+  assert.equal(loop.stopOutcome, 'error');
+  assert.equal(loop.isStopped, true);
+  assert.equal(loop.actionGuard.blockedStreak, 0);
+  assert.deepEqual(statuses, [{ status: 'error', text: res.reason }]);
 });
+
+for (const [mode, options, outcome, status] of [
+  ['block rule', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] }, 'error', 'error'],
+  ['user stops', { confirmRiskyActions: true, onConfirmRisky: async () => 'stop' }, 'stopped', 'stopped'],
+  ['scheduled confirmation', { isScheduled: true, riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }] }, 'needs_confirm', 'error'],
+]) {
+  test(`observeTurn preserves the stop outcome for ${mode}`, async (t) => {
+    const previous = globalThis.chrome;
+    t.after(() => { globalThis.chrome = previous; });
+    const url = 'https://pay.example.com/checkout';
+    globalThis.chrome = { tabs: { get: async () => ({ id: 1, windowId: 1, url }) } };
+    const statuses = [];
+    const loop = loopWith({ ...options, onStatusChange: (entry) => statuses.push(entry) });
+    loop.tabs.reset(1);
+    loop.lastObservedOrigin = 'https://shop.example.com';
+    loop.observationDocument = async () => ({ id: 'payment-document', url });
+    loop.observePage = async () => assert.fail('blocked observation must not read the page');
+    const response = await observeTurn(loop, {}, {
+      abortController: new AbortController(),
+      checkReadContinuation() {},
+    });
+    assert.equal(loop.isStopped, true);
+    assert.equal(loop.stopOutcome, outcome);
+    assert.deepEqual(response.result, { success: false, outcome, reason: loop.stopReason });
+    assert.deepEqual(statuses, [{ status, text: loop.stopReason }]);
+  });
+}
 
 test('a block rule on the destination refuses cross-origin links and forms with the global confirm setting off', async () => {
   const cases = [
