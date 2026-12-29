@@ -83,6 +83,10 @@ function* linkMatches(text) {
           continue;
         }
       }
+      if (text[cursor] === '\\' && (text[cursor + 1] === '(' || text[cursor + 1] === ')' || text[cursor + 1] === '\\')) {
+        cursor++;
+        continue;
+      }
       if (text[cursor] === '(') depth++;
       else if (text[cursor] === ')' && --depth === 0) break;
     }
@@ -129,7 +133,7 @@ function destination(raw) {
     const end = trimmed.indexOf('>');
     return end === -1 ? trimmed.slice(1) : trimmed.slice(1, end);
   }
-  return trimmed.split(/\s+/)[0];
+  return trimmed.split(/\s+/)[0].replace(/\\([()\\])/g, '$1');
 }
 
 function isInside(root, target) {
