@@ -127,7 +127,7 @@ export function redactSensitiveBodyText(text) {
   out = out.replace(SENSITIVE_BODY_SEPARATED_RE, (full, prefix, label, sep, value, offset, whole) => {
     if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
       const inner = value.slice(1, -1);
-      return inner && !isAlreadyMasked(inner) ? `${prefix}${label}${sep}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
+      return inner && !isAlreadyMasked(inner) && !/^\{\{secret:[^{}]+\}\}$/.test(inner) ? `${prefix}${label}${sep}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
     }
     if (isAlreadyMasked(value) || /^\{\{secret:[^{}]+\}\}$/.test(value)) return full;
     if (isCardOrFormattedId(value)) return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
@@ -143,6 +143,7 @@ export function redactSensitiveBodyText(text) {
   out = out.replace(SENSITIVE_BODY_SPACED_RE, (full, prefix, label, space, value) => {
     if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
       const inner = value.slice(1, -1);
+      if (/^\{\{secret:[^{}]+\}\}$/.test(inner)) return full;
       return (isSecretLikeToken(inner) || (/^(?:secret|token)$/i.test(label) && inner && !isAlreadyMasked(inner))) ? `${prefix}${label}${space}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
     }
     if (isAlreadyMasked(value) || /^\{\{secret:[^{}]+\}\}$/.test(value)) return full;
@@ -261,7 +262,7 @@ function hasSensitivePlainTextKeyword(text) {
 export function maskSensitivePlainText(text) {
   if (typeof text !== 'string' || !text) return '';
   const pattern = new RegExp(
-    `(^|[\\s([{"'“‘,;|?&#_])(${SENSITIVE_PLAIN_TEXT_KEYWORDS})(["']?[ \\t]*[:=：][ \\t]*|[ \\t]+)(${QUOTED_SENSITIVE_VALUE}|\\(filled,[ \\t]*\\d+[ \\t]*chars\\)|(?:\\d{3,}(?:[ \\t-]+\\d+)*|\\d{1,2}\\/\\d{2,4})(?=$|[\\s,;|)\\]}])|\\S+)`,
+    `(^|[\\s([{"'“‘,;|?&#_])(${SENSITIVE_PLAIN_TEXT_KEYWORDS})(["']?[ \\t]*[:=：][ \\t]*|[ \\t]+)(${QUOTED_SENSITIVE_VALUE}|\\{\\{secret:[^{}]+\\}\\}|\\(filled,[ \\t]*\\d+[ \\t]*chars\\)|(?:\\d{3,}(?:[ \\t-]+\\d+)*|\\d{1,2}\\/\\d{2,4})(?=$|[\\s,;|)\\]}])|\\S+)`,
     'gi',
   );
   return text.replace(pattern, (full, prefix, label, sep, value) => {
@@ -270,7 +271,7 @@ export function maskSensitivePlainText(text) {
     if (!flags.isPassword && !flags.isPayment && !flags.isIdentity) return full;
     if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
       const inner = value.slice(1, -1);
-      if (/^\(filled,\s*\d+\s*chars\)$/i.test(inner) || !inner) return full;
+      if (/^\(filled,\s*\d+\s*chars\)$/i.test(inner) || /^\{\{secret:[^{}]+\}\}$/.test(inner) || !inner) return full;
       return `${prefix}${label}${sep}${value[0]}${maskSensitiveText(inner)}${value[0]}`;
     }
     const isGroupedDigits = /^\d+(?:[ \t-]+\d+)+$/.test(value) || /^\d{1,2}\/\d{2,4}$/.test(value);

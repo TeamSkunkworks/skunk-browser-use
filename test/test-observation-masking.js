@@ -427,5 +427,7 @@ test('explicit credential labels and link URLs mask secrets while preserving ref
   assert.equal(redactSensitiveBodyText('token: abcdef123456789'), 'token: (filled, 15 chars)');
   assert.equal(redactSensitiveBodyText('secret "mysecret"'), 'secret "(filled, 8 chars)"');
   assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: {{secret:other}}')), 'password: {{secret:other}}');
+  assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: {{secret:ABC123}}, next')), 'password: {{secret:ABC123}}, next');
+  assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: "{{secret:ABC123}}"')), 'password: "{{secret:ABC123}}"');
   assert.match(formatObservationLine({ role: 'link', text: 'Search', showHref: true, href: 'https://example.com/?api_key=mycustomapikey123' }), /api_key=\(filled, 17 chars\)/);
 });
