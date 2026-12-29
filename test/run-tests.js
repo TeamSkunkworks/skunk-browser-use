@@ -1818,8 +1818,9 @@ async function testScheduleEditsWaitForNextOccurrence() {
     id: 'sc_enable', command: '/enable', prompt: '확인',
     schedule: { enabled: true, type: 'daily', time: '09:00' },
   }, new Date(2026, 9, 8, 10));
-  assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 8, 10))).map((item) => item.id), ['sc_enable']);
-  console.log('OK Schedule edits wait for the next occurrence; re-enabling preserves catch-up.');
+  assert.deepStrictEqual(await scheduler.checkDueSchedules(new Date(2026, 9, 8, 10)), []);
+  assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 9, 9))).map((item) => item.id), ['sc_enable']);
+  console.log('OK Schedule edits wait for the next occurrence; re-enabling waits for the next occurrence.');
 }
 
 async function testDuplicateCommandSaveIsRejected() {
