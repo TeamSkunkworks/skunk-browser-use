@@ -9,7 +9,7 @@ import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from '../shared/agent-backen
 import { isExpiredOnceSchedule, isSupportedScheduleType } from '../schedule/scheduler.js';
 import { parseShortcutTemplate } from '../schedule/shortcut-template.js';
 
-export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
+export const SETTINGS_FILE_FORMAT = 'skunk-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
 
 const SHORTCUT_OPTIONAL_FIELDS = Object.freeze(['maxTokens', 'closeTabsOnSuccess', 'notifyOnChangeOnly', 'saveOnComplete', 'replayPath', 'resultSchema']);

@@ -2,7 +2,7 @@ import { mcpGoalHostAllowed } from '../../mcp/mcp-policy.js';
 import { ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { publicPageUrl } from '../page-tools.js';
 
-const AGENT_TAB_GROUP_TITLE = 'agy-browser-use';
+const AGENT_TAB_GROUP_TITLE = 'skunk-browser-use';
 const NO_OWNED_TAB_REASON = '예약 실행이 소유한 대체 탭이 없어 작업을 중단했습니다.';
 
 export class AgentTabManager {
