@@ -64,7 +64,7 @@ function hoistArgsFields(action) {
   for (const key of HOISTABLE_ARG_FIELDS) {
     if (!Object.hasOwn(nested, key)) continue;
     const preservesText = key === 'text' && ['type', 'form_input'].includes(action.action) && typeof action.text === 'string';
-    const present = preservesText || ((action.action === 'press_key' || action.action === 'desktop_key') && key === 'key'
+    const present = preservesText || (action.action === 'press_key' && key === 'key'
       ? hasKeyArg(action[key])
       : !actionFieldIsEmpty(action[key]));
     if (present || nested[key] == null) continue;
@@ -268,7 +268,9 @@ function requireLocalFields(action, actionName) {
 
 const isPresent = (value) => !actionFieldIsEmpty(value);
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !== '';
-const isDoneMessage = (value) => isNonEmptyString(value) || (value !== null && typeof value === 'object');
+const isDoneMessage = (value) => isNonEmptyString(value) || (
+  value !== null && typeof value === 'object' && (Array.isArray(value) ? value.length > 0 : Object.keys(value).length > 0)
+);
 const isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
 const hasTarget = (action) => isPresent(action.ref) || (isPresent(action.x) && isPresent(action.y));
 const hasDestination = (action) => isPresent(action.toRef) || (isPresent(action.toX) && isPresent(action.toY));
@@ -479,7 +481,7 @@ function normalizeAction(parsed, scope = 'browser') {
   if (actionName === 'batch') return normalizeBatch(parsed, scope);
 
   if (actionName === 'done') {
-    if (actionFieldIsEmpty(parsed.message)) {
+    if (actionFieldIsEmpty(parsed.message) || (parsed.message && typeof parsed.message === 'object' && !isDoneMessage(parsed.message))) {
       parsed.message = [parsed.answer, parsed.text, parsed.result, parsed.summary].find(isDoneMessage);
     }
     parsed.followups = normalizeFollowups(parsed.followups);

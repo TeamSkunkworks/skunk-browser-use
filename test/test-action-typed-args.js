@@ -328,6 +328,7 @@ test('retry prompts explain the specific format rejected by the parser', () => {
 
 test('desktop input rejects whitespace keys and drops empty optional fields', () => {
   assert.throws(() => extractAndValidateAction({ action: 'desktop_key', key: ' ' }, 'computer'), /needs a "key"/);
+  assert.equal(extractAndValidateAction({ action: 'desktop_key', key: ' ', args: { key: 'Enter' } }, 'computer').key, 'Enter');
   assert.equal(extractAndValidateAction({ action: 'desktop_key', key: 'A', modifiers: ' ' }, 'computer').modifiers, undefined);
   const click = extractAndValidateAction({ action: 'desktop_click', x: 1, y: 2, button: '', count: ' ' }, 'computer');
   assert.equal(click.button, undefined);
@@ -338,8 +339,12 @@ test('call_tool rejects invalid argument objects and done requires readable text
   for (const args of ['{bad', [], 123]) {
     assert.throws(() => extractAndValidateAction({ action: 'call_tool', tool: 'lookup', args }), /"args" to be an object/);
   }
-  assert.throws(() => extractAndValidateAction({ action: 'done', message: 123 }), /non-empty "message"/);
+  for (const message of [123, {}, []]) {
+    assert.throws(() => extractAndValidateAction({ action: 'done', message }), /non-empty "message"/);
+  }
   assert.equal(extractAndValidateAction({ action: 'done', message: ' ', answer: 'answer' }).message, 'answer');
+  assert.equal(extractAndValidateAction({ action: 'done', message: {}, answer: 'answer' }).message, 'answer');
+  assert.equal(extractAndValidateAction({ action: 'done', message: [], answer: 'answer' }).message, 'answer');
 });
 
 
