@@ -8,6 +8,10 @@ const WORKFLOW_DIR = path.join(ROOT, '.github', 'workflows');
 const USES_LINE = /^\s*(?:-\s+)?uses:\s*["']?([^"'\s]+)/;
 const SHA_PINNED_ACTION = /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/;
 const REMOTE_DOWNLOAD = /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|DownloadFile|DownloadString)\b/i;
+const RUN_REMOTE_DOWNLOAD = /\b(?:urllib\.request|requests\.get|http\.client)\b|\bfetch\s*\(/i;
+const PINNED_SHA256_DOWNLOAD_ALLOWLIST = new Set([
+  '.github/workflows/omp-pr-review.yml::Install pinned OMP binary (verified)',
+]);
 
 function workflowFiles() {
   return fs.readdirSync(WORKFLOW_DIR)
@@ -22,8 +26,109 @@ function linesOf(file) {
   }));
 }
 
+function extractRunBlocks(lines) {
+  const blocks = [];
+  let stepName = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const { location, text } = lines[i];
+    const filePath = location.replace(/:\d+$/, '');
+    if (/^  [a-z0-9-]+:\s*$/.test(text)) {
+      stepName = '';
+      continue;
+    }
+    const nameMatch = text.match(/^\s*-\s+name:\s*['"]?(.+?)['"]?\s*$/);
+    if (nameMatch) {
+      stepName = nameMatch[1];
+      continue;
+    }
+    if (/^\s*-\s+(?:id|uses):/.test(text)) {
+      stepName = '';
+      continue;
+    }
+    const trimmed = text.trim();
+    const isListItem = trimmed.startsWith('- ');
+    const afterList = isListItem ? trimmed.slice(2).trimStart() : trimmed;
+    if (!afterList.startsWith('run:')) continue;
+
+    if (isListItem) stepName = '';
+    const runValue = afterList.slice(4).replace(/#.*$/, '').trim();
+    if (/^[|>][-+]?$/.test(runValue)) {
+      const runIndent = text.length - text.trimStart().length;
+      const blockLines = [];
+      let j = i + 1;
+      for (; j < lines.length; j += 1) {
+        const candidate = lines[j].text;
+        if (candidate.trim().length === 0) {
+          blockLines.push(lines[j]);
+          continue;
+        }
+        const indent = candidate.length - candidate.trimStart().length;
+        if (indent <= runIndent) break;
+        blockLines.push(lines[j]);
+      }
+      blocks.push({ filePath, stepName, lines: blockLines });
+      i = j - 1;
+      continue;
+    }
+    if (runValue.length > 0) {
+      blocks.push({ filePath, stepName, lines: [lines[i]] });
+    }
+  }
+  return blocks;
+}
+
+function collectPinnedSha256EnvVars(lines) {
+  const vars = new Set();
+  for (const { text } of lines) {
+    const trimmed = text.trim();
+    const colon = trimmed.indexOf(':');
+    if (colon <= 0) continue;
+    const key = trimmed.slice(0, colon).trim();
+    const value = trimmed.slice(colon + 1).replace(/#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
+    if (/^[A-Z][A-Z0-9_]*SHA256[A-Z0-9_]*$/.test(key) && /^[0-9a-f]{64}$/i.test(value)) {
+      vars.add(key);
+    }
+  }
+  return vars;
+}
+
+function hasPinnedSha256Verification(blockText, pinnedSha256EnvVars) {
+  const computesSha256 = /\bhashlib\.sha256\b|\bsha256sum\b|\bshasum\s+-a\s+256\b/.test(blockText);
+  const comparesDigest = /\bhmac\.compare_digest\b|\bhexdigest\s*\(\)|\bsha256sum\s+-c\b/.test(blockText);
+  if (!computesSha256 || !comparesDigest) return false;
+  if (/\b[0-9a-f]{64}\b/i.test(blockText)) return true;
+  return [...pinnedSha256EnvVars].some(
+    (name) => blockText.includes(`$${name}`) || blockText.includes(`\${${name}}`),
+  );
+}
+
 function findRemoteDownloads(lines) {
-  return lines.flatMap(({ location, text }) => (REMOTE_DOWNLOAD.test(text) ? [`${location}: ${text.trim()}`] : []));
+  const violations = [];
+  const seen = new Set();
+  for (const { location, text } of lines) {
+    if (REMOTE_DOWNLOAD.test(text)) {
+      seen.add(location);
+      violations.push(`${location}: ${text.trim()}`);
+    }
+  }
+
+  const pinnedSha256EnvVars = collectPinnedSha256EnvVars(lines);
+
+  for (const block of extractRunBlocks(lines)) {
+    const blockText = block.lines.map((entry) => entry.text).join('\n');
+    const allowKey = `${block.filePath}::${block.stepName}`;
+    const allowed = PINNED_SHA256_DOWNLOAD_ALLOWLIST.has(allowKey)
+      && hasPinnedSha256Verification(blockText, pinnedSha256EnvVars);
+    if (allowed) continue;
+    for (const { location, text } of block.lines) {
+      if (!seen.has(location) && RUN_REMOTE_DOWNLOAD.test(text)) {
+        seen.add(location);
+        violations.push(`${location}: ${text.trim()}`);
+      }
+    }
+  }
+
+  return violations;
 }
 
 const ALLOWED_RUNNERS = new Set([
@@ -50,9 +155,9 @@ test('workflow actions are pinned to full commit SHAs', () => {
   assert.deepStrictEqual(violations, [], 'actions must be pinned to a full commit SHA; mutable tags are not allowed');
 });
 
-test('workflows do not download remote files with curl, wget or PowerShell', () => {
+test('workflows do not perform unverified remote downloads', () => {
   const violations = workflowFiles().flatMap((file) => findRemoteDownloads(linesOf(file)));
-  assert.deepStrictEqual(violations, [], 'remote downloads are not allowed in workflows; use pinned tooling instead');
+  assert.deepStrictEqual(violations, [], 'remote downloads are not allowed in workflows unless allowlisted with a pinned SHA-256 check');
 });
 
 test('workflows only use allowed runners', () => {
@@ -92,6 +197,107 @@ test('remote download guard reports curl and PowerShell downloaders', () => {
     'run: irm https://example.com/x -OutFile x',
   ].map((text, index) => ({ location: `sample.yml:${index + 1}`, text }));
   assert.equal(findRemoteDownloads(lines).length, 3);
+});
+
+test('remote download guard flags urllib, requests, http.client, and fetch in run blocks', () => {
+  const toLines = (filePath, text) => text.split('\n').map((line, index) => ({
+    location: `${filePath}:${index + 1}`,
+    text: line,
+  }));
+  const unverified = `jobs:
+  build:
+    steps:
+      - name: Checkout
+        with:
+          fetch-depth: 0
+      - name: Fetch via urllib
+        run: |
+          python3 -c "import urllib.request; urllib.request.urlopen('https://example.com')"
+      - name: Fetch via requests
+        run: python3 -c "import requests; requests.get('https://example.com')"
+      - name: Fetch via http.client
+        run: python3 -c "import http.client; http.client.HTTPSConnection('example.com')"
+      - name: Fetch via node
+        run: node -e "fetch('https://example.com')"`;
+  assert.equal(findRemoteDownloads(toLines('sample.yml', unverified)).length, 4);
+});
+
+test('remote download guard allows allowlisted step only when paired with pinned SHA-256 verification', () => {
+  const digest = 'a'.repeat(64);
+  const toLines = (text) => text.split('\n').map((line, index) => ({
+    location: `.github/workflows/omp-pr-review.yml:${index + 1}`,
+    text: line,
+  }));
+  const verified = `env:
+  OMP_RELEASE_SHA256: '${digest}'
+jobs:
+  review:
+    steps:
+      - name: Install pinned OMP binary (verified)
+        run: |
+          python3 - "$OMP_RELEASE_SHA256" <<'PYEOF'
+          import hashlib, hmac, urllib.request
+          digest = hashlib.sha256(urllib.request.urlopen("https://example.com").read()).hexdigest()
+          hmac.compare_digest(digest, "$OMP_RELEASE_SHA256")
+          PYEOF`;
+  const missingShaEnv = `jobs:
+  review:
+    steps:
+      - name: Install pinned OMP binary (verified)
+        run: |
+          python3 - "$OMP_RELEASE_SHA256" <<'PYEOF'
+          import hashlib, hmac, urllib.request
+          digest = hashlib.sha256(urllib.request.urlopen("https://example.com").read()).hexdigest()
+          hmac.compare_digest(digest, "$OMP_RELEASE_SHA256")
+          PYEOF`;
+  const missingHashCheck = `env:
+  OMP_RELEASE_SHA256: '${digest}'
+jobs:
+  review:
+    steps:
+      - name: Install pinned OMP binary (verified)
+        run: |
+          python3 - <<'PYEOF'
+          import urllib.request
+          urllib.request.urlopen("https://example.com").read()
+          PYEOF`;
+
+  assert.deepStrictEqual(findRemoteDownloads(toLines(verified)), []);
+  assert.ok(findRemoteDownloads(toLines(missingShaEnv)).length > 0);
+  assert.ok(findRemoteDownloads(toLines(missingHashCheck)).length > 0);
+});
+
+test('omp-pr-review workflow verifies pinned binary SHA-256 without mutable raw install.sh', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'omp-pr-review.yml'), 'utf8');
+  const runScript = getStepRun(content, 'review', 'Install pinned OMP binary (verified)');
+  assert.ok(runScript.length > 0, 'Install pinned OMP binary (verified) step run script must exist');
+
+  assert.doesNotMatch(
+    runScript,
+    /raw\.githubusercontent\.com\/[^/\s]+\/[^/\s]+\/v\$\{?OMP_VERSION\}?/,
+    'must not fetch from a mutable v${OMP_VERSION} raw GitHub URL',
+  );
+  assert.doesNotMatch(
+    runScript,
+    /\bsh\s+["']?\$install_file["']?/,
+    'must not execute an unverified downloaded shell installer',
+  );
+
+  const shaEnvMatch = content.match(/^\s*OMP_RELEASE_SHA256:\s*['"]([0-9a-f]{64})['"]\s*$/m);
+  assert.ok(shaEnvMatch, 'workflow must pin a hardcoded 64-hex OMP_RELEASE_SHA256 in env');
+
+  const shaCheckIndex = runScript.indexOf('hashlib.sha256()');
+  const compareIndex = runScript.indexOf('hmac.compare_digest');
+  const chmodIndex = runScript.indexOf('chmod +x');
+  const versionIndex = runScript.indexOf('--version');
+  const pathIndex = runScript.indexOf('GITHUB_PATH');
+
+  assert.ok(shaCheckIndex >= 0, 'install step must compute SHA-256 digest');
+  assert.ok(compareIndex > shaCheckIndex, 'install step must compare computed SHA-256 digest');
+  assert.match(runScript, /"\$OMP_RELEASE_SHA256"/, 'install step must pass OMP_RELEASE_SHA256 to verifier');
+  assert.ok(chmodIndex > compareIndex, 'chmod +x must happen only after SHA-256 verification');
+  assert.ok(versionIndex > chmodIndex, 'omp --version must run after installing verified binary');
+  assert.ok(pathIndex > versionIndex, 'GITHUB_PATH must be updated only after version verification');
 });
 
 function getStepCondition(content, jobName, stepName) {
