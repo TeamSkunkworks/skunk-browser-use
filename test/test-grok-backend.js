@@ -850,7 +850,7 @@ test('closing Grok waits for its POSIX process group to exit', { skip: process.p
   t.after(async () => { await stopCliGroup(child); });
   const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
-  const [workerPid] = await transport.start();
+  const { availableModels: [workerPid] } = await transport.start();
   assert.equal(process.kill(Number(workerPid), 0), true);
   await transport.close();
   assert.throws(() => process.kill(Number(workerPid), 0), { code: 'ESRCH' });

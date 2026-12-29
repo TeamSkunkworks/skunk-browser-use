@@ -286,89 +286,12 @@ To check only the cross-site iframe regression (#1293) on the minimum supported 
 
 ### CI and merge procedure
 
-- Adding a new commit to a PR cancels the previous `CI` run. `changes` and `security` run on every PR. When code changes, `lint`, `test (24)`, `test-windows`, and `chromium-125` are added, and when files outside code paths change, `docs` also runs.
-- `chromium-125` runs every Monday at 04:23 UTC and can also be started with GitHub Actions' `Run workflow`. It installs Chromium 125 with Playwright 1.44.1 into the runner's temporary folder and runs only the cross-site iframe regression (#1293). If the executable is missing or the version is not 125, it fails, and the browser version and check result are reported separately in the job summary. The latest-Chromium integration check still runs as-is on PRs that change code.
-- In a private repository, branch protection cannot force required checks. Merging runs the checker fetched from `main` as a temporary file with `node` directly. Do not use `npm run merge`; it runs the `premerge` and `merge` scripts from `package.json` first.
+- Adding a new commit to a PR cancels the previous `CI` run. `changes`, `security` (TruffleHog secret scanning and OSV-Scanner dependency scanning), and `codeql` (`Analyze (actions)` and `Analyze (javascript-typescript)`) run on every PR targeting `main`. When code paths change, `lint`, `test (24)`, `test-windows`, and `chromium-125` also run; when files outside code paths change, `docs` runs. When both change, every job runs.
+- `codeql` runs CodeQL with `build-mode: none`, the `security-extended` query suite, the `remote` threat model, and `test/**` ignored.
+- Both `chromium-125` and `codeql` run every Monday at 04:23 UTC (`cron: '23 4 * * 1'`) and can also be started manually with GitHub Actions' `Run workflow` (`workflow_dispatch`). `chromium-125` installs Chromium 125 with Playwright 1.44.1 into an isolated directory and runs only the cross-site iframe regression (#1293); if the executable is missing or the version is not 125, it fails, and the browser version and check result are reported separately in the job summary. The latest-Chromium integration check runs on PRs that change code.
+- Because this is a public repository, GitHub Branch Protection / Rulesets enforce required checks at merge time instead of a separate merge script. Review the PR diff, wait for the required checks from `.github/workflows/ci.yml` to pass on the latest HEAD, and merge through GitHub.
 
-Run the commands below outside the PR checkout. Set `REPO` to the PR's target repository and fetch the checker from that repository's trusted `main` only. Do not replace it with the PR branch, HEAD, or a local copy.
-
-```bash
-PR_NUMBER=1501
-REPO=TeamSkunkworks/skunk-browser-use
-tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT
-main_sha=$(gh api "repos/$REPO/commits/main" --jq .sha) || exit 1
-checker="$tmpdir/merge-pr.mjs"
-if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$main_sha" > "$checker" || [ ! -s "$checker" ]; then
-  echo "Could not fetch scripts/merge-pr.js from main. If the file does not exist, follow the first-install procedure in the README." >&2
-  exit 1
-fi
-node "$checker" "$PR_NUMBER" --repo "$REPO"
-```
-
-Append `--dry-run` to the final `node` command to check only. It does not merge. On Windows PowerShell, save to `%TEMP%` and run it directly, as below. The main checker runs as a temporary file, so it does not depend on the working tree's `package.json` or a copy of the checker.
-
-```powershell
-$PR_NUMBER = 1501
-$REPO = 'TeamSkunkworks/skunk-browser-use'
-$tmpdir = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString())
-$previousOutputEncoding = [Console]::OutputEncoding
-try {
-  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-  $mainSha = gh api "repos/$REPO/commits/main" --jq .sha
-  if ($LASTEXITCODE -ne 0) { throw "Could not confirm the main commit." }
-  $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$mainSha"
-  $text = ($source -join "`n") + "`n"
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) {
-    throw "Could not fetch scripts/merge-pr.js from main. If the file does not exist, follow the first-install procedure in the README."
-  }
-  [IO.Directory]::CreateDirectory($tmpdir) | Out-Null
-  $checker = Join-Path $tmpdir 'merge-pr.mjs'
-  [IO.File]::WriteAllText($checker, $text, [Text.UTF8Encoding]::new($false))
-  node $checker $PR_NUMBER --repo $REPO
-  if ($LASTEXITCODE -ne 0) { throw "Merge check failed." }
-} finally {
-  [Console]::OutputEncoding = $previousOutputEncoding
-  Remove-Item $tmpdir -Recurse -Force -ErrorAction SilentlyContinue
-}
-```
-
-Do not merge if any of the following holds.
-
-- This HEAD has no checks at all. That is the same as `gh pr checks` ending with `no checks reported`.
-- A required check is missing or not successful.
-- Even a job that ended successfully must have at least one step with a `started_at` and `conclusion` of `success`. If every step was skipped, or the runner did not start because of a payment failure or spending limit, or step information cannot be confirmed, do not merge.
-- The latest run of a required check is still pending or was cancelled. For each workflow file, only the run with the latest creation time counts, and if times are equal, the larger run ID wins. Within the same run ID, the larger retry count wins. Do not decide from an earlier run that is pending or finishes later. Stop without waiting; run the command again after the checks finish.
-- Re-check HEAD and the required check states right before merging. If HEAD changed or not all required checks are successful, do not merge.
-- A re-check just before merging confirmed a base commit change. This re-check cannot stop the race where the base changes or a new check run starts between the re-check and GitHub's merge request.
-- The trusted input for CI or Docs differs from the base commit, or the full file tree of both commits cannot be confirmed.
-- The `scripts/merge-pr.js` in HEAD differs from the base commit. Do not merge directly with the checker's working-tree copy.
-- The merge entry point in `package.json` differs from the base commit. Do not merge with the changed entry point.
-
-Required checks are read from `.github/workflows/ci.yml` in the PR's base commit. `changes` and `security` are always required; if a file matching the `changes` job's code-path filter changed, `lint`, `test (24)`, `test-windows`, and `chromium-125` are added, and if only other files changed, `docs` is added. If both change, all seven checks are required. Do not use the PR HEAD workflow to reduce or change required checks. A success from another file displayed as `CI` does not count as that check. Confirm the run came from `.github/workflows/ci.yml` by file path.
-
-The checker compares file contents and modes from the base and HEAD Git file trees. It catches differences not in the PR change list, as well as file additions, deletions, and renames. CI treats `.github/**`, all of `package.json` (dependencies and install hooks included), `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, and repository files used directly or indirectly by workflows and npm commands as trusted input. To avoid missing execution paths, only plain `.md` files used only as documents are excluded. Markdown and executable files and symlinks under `.github/`, `bridge/`, `extension/`, `scripts/`, `test/`, and `node_modules/` are not part of that exception.
-
-If trusted input changed, the plain command does not merge. Review the difference directly and confirm the base and HEAD SHAs, then keep the download procedure above and append the argument below to the `node` command. The checker reads PR HEAD files only as comparison data and does not execute them. Even with `--bootstrap`, the success of a changed-input check is not accepted, and at least one required check whose input is unchanged must remain and all of them must pass. If none remain, stop the automatic merge and verify separately from the SHA a maintainer reviewed. If the reviewed SHA differs from the queried SHA, do not merge.
-
-`security` cannot be skipped with bootstrap. If the `security` job in `.github/workflows/ci.yml` or its trusted input changed, a maintainer reviews it under the first-install procedure below and confirms that both scans actually passed on that HEAD. A separate `security.yml` was merged into `ci.yml` in #1940. Adding or editing it again does not make its run count.
-
-- Bash: `--bootstrap "$BASE_SHA:$HEAD_SHA"`
-- PowerShell: `--bootstrap "${BASE_SHA}:$HEAD_SHA"`
-
-#### First install
-
-If the checker is absent from `main` or the PR base, or the base's `ci.yml` has no path-independent `security` job, automatic bootstrap is not available. Results newly added on HEAD cannot stand in for existing required checks. A maintainer runs the following procedure directly.
-
-1. On GitHub, confirm the target repository, base and HEAD SHAs, and the full diff. Review not only the checker and merge entry point but also workflow, npm config, dependencies, install hooks, and check execution path changes.
-2. Confirm that the required GitHub checks actually ran and passed on the reviewed HEAD and the PR has no conflicts. If extra local verification is needed, run it in a separate environment that does not share GitHub credentials or the user environment. If there are no check results, they failed, or there is a conflict, do not merge.
-3. Re-confirm right before merging that base and HEAD are unchanged, and only when every condition above is met, have a maintainer squash-merge directly on the GitHub web UI. Afterward, use the checker fetched from `main`.
-
-Limitations: the last base lookup and GitHub's `gh pr merge` request are not atomic. If the base changes right after the re-check, it may merge into the new base. The last CI job lookup is also not atomic with the merge request. If a rerun starts on the same HEAD right after the lookup, `--match-head-commit` pins only HEAD, so the previous run's success can be the basis for merging. To stop this race, GitHub must enforce required checks at merge time or check in a merge queue. The current plan cannot enforce this with settings. Calling the Merge button on the GitHub web UI or `gh pr merge` directly can also skip checks. Do not use that path except for the first-install procedure above.
-
-Even if the merge command succeeds, report completion only after confirming on GitHub that the checked HEAD was actually merged. If the PR is in a merge queue or completion cannot be confirmed, it returns exit code `1`. Before re-running the command, check the PR state on GitHub.
-
-For a hosted runner to execute steps, restore the payment method and spending limit in GitHub's Billing & plans. Before that, the command above blocks merging with a 0-step failure. Afterward, confirm that `changes`, `security`, `lint`, `test (24)`, `test-windows`, `chromium-125`, and `docs` run steps and pass on a PR that changes both code and docs. After merging, you can run `chromium-125` manually from the `CI` workflow to confirm.
+After merging, you can inspect manual `CI` workflow runs with:
 
 ```bash
 gh run list --branch main --workflow CI --event workflow_dispatch --limit 5
