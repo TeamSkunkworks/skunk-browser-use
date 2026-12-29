@@ -2854,13 +2854,26 @@ test('extractTable and findSearch inject stored secrets only in isolated worlds 
         ok: true,
         source: 'page',
         paging: { total: 1, digest: '00000000' },
-        table: { headers: ['Name'], rows: [[`user ${secret}`]] },
+        table: {
+          headers: ['Name'],
+          rows: [[`user ${secret}`]],
+          bounded: true,
+          coverage: {
+            declaredRows: 5,
+            declaredColumns: 1,
+            rowIndices: [2],
+            renderedOnly: true,
+            missingColumns: false,
+            missingRows: true,
+          },
+        },
       };
     };
     const tableResult = await controller.extractTable(1, { format: 'tsv' });
     assert.equal(tableResult.ok, true);
     assert.ok(!tableResult.detail.includes(secret));
     assert.ok(tableResult.detail.includes('(filled, 32 chars)'));
+    assert.ok(tableResult.detail.includes('declared_rows=5 rowindex=2-2 declared_columns=1 coverage=rendered_only warning=rendered_rows_only clipped=cells'));
     assert.equal(scripts[0].includes(secret), Boolean(contextId));
 
     scripts.length = 0;
