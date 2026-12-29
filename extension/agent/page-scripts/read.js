@@ -1113,8 +1113,9 @@ export function buildFindSearchScript(storedSecretValues = []) {
       url.hash = '';
       url.username = '';
       url.password = '';
-      url.search = new URLSearchParams([[key, '']]).toString() + '{query}';
-      return redactSensitiveBodyText(scrub(url.toString()));
+      url.search = '';
+      const query = new URLSearchParams([[key, '']]).toString() + '{query}';
+      return scrub(redactSensitiveBodyText(url.toString()) + '?' + query);
     }
     function searchFormTemplate(form, field) {
       if (!form || !form.getAttribute) return null;
