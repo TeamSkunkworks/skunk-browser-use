@@ -1008,6 +1008,10 @@ export class CdpSessionManager {
         await this.enableMcpNavigation(session.mcpNavigation, target);
       } catch (err) {
         logIgnored(err);
+        if (this.session !== session || !this.popupTabs.has(popupTabId)) {
+          if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+          return;
+        }
         await rejectPopup();
         return;
       }

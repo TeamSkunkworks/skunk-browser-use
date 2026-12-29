@@ -287,6 +287,44 @@ test('MCP rejects a popup that navigates outside its host scope while attaching'
   assert.equal(controller.session.mcpNavigation.owners.size, 0);
 });
 
+test('MCP popup attach stops if tracking ends while Fetch.enable is pending', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const detached = [];
+  const removed = [];
+  const controller = new CdpController();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async ({ tabId }) => { detached.push(tabId); },
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+    },
+    tabs: {
+      get: async () => { throw new Error('unexpected tab lookup'); },
+      remove: async (tabId) => { removed.push(tabId); },
+    },
+  };
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  controller.session.mcpNavigation = { hosts: ['allowed.example'], owners: new Map(), blocked: 0 };
+  const sendCommand = controller.sendCommand.bind(controller);
+  controller.sendCommand = async (target, method, ...rest) => {
+    if (method === 'Fetch.enable' && target.tabId !== 1) {
+      controller.forgetPopupTab(target.tabId);
+      if (target.tabId === 8) throw new Error('fetch enable failed');
+    }
+    return sendCommand(target, method, ...rest);
+  };
+  await controller.attachPopupTab(8, 1, controller.session);
+  await controller.attachPopupTab(9, 1, controller.session);
+  assert.deepEqual(detached, [8, 9]);
+  assert.deepEqual(removed, []);
+  assert.equal(controller.session.mcpNavigation.blocked, 0);
+});
+
 test('MCP popup attach rejects the popup when initial URL is disallowed or Fetch.enable or tabs.get fails', async (t) => {
   const previousChrome = globalThis.chrome;
   const detached = [];
