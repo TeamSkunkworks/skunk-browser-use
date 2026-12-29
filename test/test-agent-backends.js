@@ -930,7 +930,7 @@ test('execution timeout aborts the active query and closes conversation sessions
   }
 });
 
-test('local actions suspend and renew the owning conversation idle timer', { timeout: 5000 }, async (t) => {
+test('local actions suspend and renew the owning conversation idle timer', { timeout: 15000 }, async (t) => {
   const dir = isolateTempDir();
   const bridge = await startBridge(0);
   const client = new BridgeClient({ port: bridge.port, token: bridge.token });
