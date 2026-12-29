@@ -63,10 +63,19 @@ export function rotateRawLogIfNeeded(resolvedPath, incomingBytes, maxBytes, supp
     return false;
   }
   const rotate = (owned) => {
-    if (!owned || !identity) return false;
+    if (!owned || !identity) {
+      if (!identity) warnRestrictionFailure(resolvedPath, new Error('raw dev log identity unavailable during rotation'));
+      return false;
+    }
     const current = fs.lstatSync(resolvedPath, { bigint: true, throwIfNoEntry: false });
-    if (!current?.isFile() || fileIdentityFromStats(current) !== identity) return false;
-    if (supportPaths.some((support) => sameFile(rotated, support) || sameFile(rotated, `${support}.1`))) return false;
+    if (!current?.isFile() || fileIdentityFromStats(current) !== identity) {
+      warnRestrictionFailure(resolvedPath, new Error('raw dev log changed during rotation'));
+      return false;
+    }
+    if (supportPaths.some((support) => sameFile(rotated, support) || sameFile(rotated, `${support}.1`))) {
+      warnRestrictionFailure(rotated, new Error('raw dev log rotation collides with support log'));
+      return false;
+    }
     fs.renameSync(resolvedPath, rotated);
     bumpPreambleGeneration(resolvedPath);
     return true;

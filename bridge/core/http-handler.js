@@ -258,6 +258,7 @@ export function createHttpHandler({ host, listeningPort, isShuttingDown, bridgeI
           delete publicStatus.cliPath;
           if (!authenticated) {
             delete publicStatus.configuredPath;
+            delete publicStatus.pathError;
             delete publicStatus.statusParams;
             delete publicStatus.error;
             delete publicStatus.errorParams;

@@ -29,18 +29,22 @@ $ProgressPreference = 'SilentlyContinue'
 $file = $env:AGY_TOKEN_ACL_FILE
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $access = [System.Security.AccessControl.AccessControlSections]::Access
+function Get-DaclAces($descriptor) {
+  $rulesText = $descriptor.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', ''
+  return (@([regex]::Matches($rulesText, '\\([^)]*\\)') | ForEach-Object { $_.Value } | Sort-Object) -join '')
+}
 $expected = New-Object System.Security.AccessControl.FileSecurity
 $rules = if ($sid.Value -eq 'S-1-5-18') { 'D:P(A;;FA;;;SY)' } else { "D:P(A;;FA;;;$($sid.Value))(A;;FA;;;SY)" }
 $expected.SetSecurityDescriptorSddlForm($rules, $access)
 $dacl = $expected.GetSecurityDescriptorSddlForm($access)
-$expectedRules = $dacl -replace '^D:[^(]*', ''
+$expectedRules = Get-DaclAces $expected
 $actual = [System.IO.File]::GetAccessControl($file)
-if (-not $actual.AreAccessRulesProtected -or ($actual.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', '') -ne $expectedRules) {
+if (-not $actual.AreAccessRulesProtected -or (Get-DaclAces $actual) -ne $expectedRules) {
   $actual.SetSecurityDescriptorSddlForm($dacl, $access)
   [System.IO.File]::SetAccessControl($file, $actual)
   $actual = [System.IO.File]::GetAccessControl($file)
 }
-if (-not $actual.AreAccessRulesProtected -or ($actual.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', '') -ne $expectedRules) {
+if (-not $actual.AreAccessRulesProtected -or (Get-DaclAces $actual) -ne $expectedRules) {
   throw 'token file ACL is not restricted to the current user and SYSTEM'
 }
 `;

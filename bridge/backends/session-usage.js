@@ -16,7 +16,9 @@ export function normalizeUsage(raw) {
   }
   const total = isTokenCount(raw.total_tokens)
     ? raw.total_tokens
-    : usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+    : (isTokenCount(usage.inputTokens) && isTokenCount(usage.outputTokens) && isTokenCount(usage.thinkingTokens)
+      ? usage.inputTokens + usage.outputTokens + usage.thinkingTokens
+      : undefined);
   if (isTokenCount(total)) usage.totalTokens = total;
   return Object.keys(usage).length ? usage : null;
 }

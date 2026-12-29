@@ -1058,7 +1058,7 @@ test('GET /status returns HTTP 400 for an invalid backend query parameter', asyn
     });
     assert.equal(publicStatus.status, 200);
     const agent = JSON.parse(publicStatus.body).agent;
-    for (const key of ['cliPath', 'configuredPath', 'statusParams', 'error', 'errorParams']) {
+    for (const key of ['cliPath', 'configuredPath', 'pathError', 'statusParams', 'error', 'errorParams']) {
       assert.equal(Object.hasOwn(agent, key), false);
     }
 
