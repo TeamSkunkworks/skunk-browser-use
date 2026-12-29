@@ -129,8 +129,9 @@ jobs:
           PYEOF
           chmod +x "$tmp_bin"
           mv -f "$tmp_bin" "${PI_INSTALL_DIR}/omp"
-          "${PI_INSTALL_DIR}/omp" --version
-          if ! "${PI_INSTALL_DIR}/omp" --version | grep -Eq "^omp/${OMP_VERSION}$"; then
+          installed_version="$("${PI_INSTALL_DIR}/omp" --version)"
+          printf '%s\n' "$installed_version"
+          if ! printf '%s\n' "$installed_version" | grep -Eq "^omp/${OMP_VERSION}$"; then
             echo "::error::installed omp version does not match pinned $OMP_VERSION"
             exit 1
           fi
