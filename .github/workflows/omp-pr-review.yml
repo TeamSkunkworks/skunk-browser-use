@@ -73,18 +73,16 @@ jobs:
       - name: Guard against oversized diffs
         env:
           DIFF_BYTES_FILE: ${{ runner.temp }}/omp-review/diff.bytes
-          MAX_DIFF_BYTES: ${{ env.OMP_REVIEW_MAX_DIFF_BYTES }}
         run: |
           set -euo pipefail
           bytes="$(cat "$DIFF_BYTES_FILE")"
-          if [ "$bytes" -gt "$MAX_DIFF_BYTES" ]; then
-            echo "::error::diff is $bytes bytes, over the $MAX_DIFF_BYTES byte review limit"
+          if [ "$bytes" -gt "$OMP_REVIEW_MAX_DIFF_BYTES" ]; then
+            echo "::error::diff is $bytes bytes, over the $OMP_REVIEW_MAX_DIFF_BYTES byte review limit"
             exit 1
           fi
 
       - name: Install pinned OMP binary (verified)
         env:
-          OMP_VERSION: ${{ env.OMP_VERSION }}
           PI_INSTALL_DIR: ${{ runner.temp }}/omp
         run: |
           set -euo pipefail
@@ -109,13 +107,11 @@ jobs:
             echo "::error::installed omp version does not match pinned $OMP_VERSION"
             exit 1
           fi
-          export PATH="${PI_INSTALL_DIR}:$PATH"
+          echo "$PI_INSTALL_DIR" >> "$GITHUB_PATH"
 
       - name: Require isolated OMP profile and Stencil credential
         env:
           STENCIL_API_KEY: ${{ secrets.STENCIL_API_KEY }}
-          OMP_MODEL: ${{ env.OMP_MODEL }}
-          PATH: ${{ runner.temp }}/omp:${{ env.PATH }}
         run: |
           set -euo pipefail
           if [ -z "${STENCIL_API_KEY:-}" ]; then
@@ -133,11 +129,9 @@ jobs:
       - name: Run OMP review in isolated read-only mode
         id: omp
         env:
-          OMP_MODEL: ${{ env.OMP_MODEL }}
           OMP_MAX_TIME: '600'
           OMP_MAX_COST: '0'
           STENCIL_API_KEY: ${{ secrets.STENCIL_API_KEY }}
-          PATH: ${{ runner.temp }}/omp:${{ env.PATH }}
         run: |
           set -euo pipefail
           workdir="${RUNNER_TEMP}/omp-review"
