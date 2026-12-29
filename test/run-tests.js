@@ -18235,34 +18235,38 @@ async function testCleanupDirFailureAndRetry() {
 async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   console.log('\n[TEST] Upload path restriction and untrusted observation boundary...');
   for (const [path, suffix] of [['/tmp/a.txt', '\uB85C'], ['C:/tmp/a.txt', '\uB85C'], ['/tmp/\uD68C', '\uC758']]) {
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.bak` }), false);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}..bak` }), false);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.` }), true);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}..` }), true);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}."` }), true);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.'` }), true);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.)` }), true);
-    assert.equal(isUploadPathAllowed(path, { allowedContext: `${path}${suffix} upload` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.bak` }), false);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}..bak` }), false);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}..` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}."` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.'` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.)` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix} upload` }), true);
   }
   for (const scheme of ['https', 'http', 'ftp', 'smb', 'custom+scheme', 'HTTPS', 'Http']) {
     const allowedContext = `${scheme}://example.com/share/doc.pdf`;
     for (const windowsRuntime of [true, false]) {
       for (const path of ['\\\\example.com\\share\\doc.pdf', '//example.com/share/doc.pdf']) {
-        assert.equal(isUploadPathAllowed(path, { allowedContext, windowsRuntime }), false);
-        assert.equal(isUploadPathAllowed(path, { allowedContext: `Upload ${path}`, windowsRuntime }), true);
+        assert.strictEqual(isUploadPathAllowed(path, { allowedContext, windowsRuntime }), false);
+        assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `Upload ${path}`, windowsRuntime }), true);
       }
     }
   }
   for (const windowsRuntime of [true, false]) {
-    assert.equal(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'file:///tmp/a.txt', windowsRuntime }), false);
-    assert.equal(isUploadPathAllowed('//tmp/a.txt', { allowedContext: 'file:///tmp/a.txt', windowsRuntime }), false);
-    assert.equal(isUploadPathAllowed('\\\\host\\share\\doc.pdf', { allowedContext: 'https:\\\\host\\share\\doc.pdf', windowsRuntime }), false);
-    assert.equal(isUploadPathAllowed('//host/share/doc.pdf', { allowedContext: 'https:\\\\host\\share\\doc.pdf', windowsRuntime }), false);
-    assert.equal(isUploadPathAllowed('\\\\host\\share\\doc.pdf', { allowedContext: 'HTTPS:\\\\host\\share\\doc.pdf', windowsRuntime }), false);
-    assert.equal(isUploadPathAllowed('\\\\server\\share\\a.pdf', { allowedContext: '경로://server/share/a.pdf', windowsRuntime }), true);
-    assert.equal(isUploadPathAllowed('\\\\server\\share\\a.pdf', { allowedContext: '경로:\\\\server\\share\\a.pdf', windowsRuntime }), true);
-    assert.equal(isUploadPathAllowed('\\\\server\\share\\a.pdf', { allowedContext: 'Upload: //server/share/a.pdf', windowsRuntime }), true);
-    assert.equal(isUploadPathAllowed('\\\\host\\a.pdf', { allowedContext: 'path://host/a.pdf', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'file:///tmp/a.txt', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('//tmp/a.txt', { allowedContext: 'file:///tmp/a.txt', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'file:/tmp/a.txt', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'FILE:/tmp/a.txt', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'profile:/tmp/a.txt', windowsRuntime }), true);
+    assert.strictEqual(isUploadPathAllowed('/home/user/a.pdf', { allowedContext: 'path:/home/user/a.pdf', windowsRuntime }), true);
+    assert.strictEqual(isUploadPathAllowed('\\\\host\\share\\doc.pdf', { allowedContext: 'https:\\\\host\\share\\doc.pdf', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('//host/share/doc.pdf', { allowedContext: 'https:\\\\host\\share\\doc.pdf', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('\\\\host\\share\\doc.pdf', { allowedContext: 'HTTPS:\\\\host\\share\\doc.pdf', windowsRuntime }), false);
+    assert.strictEqual(isUploadPathAllowed('\\\\server\\share\\a.pdf', { allowedContext: '경로://server/share/a.pdf', windowsRuntime }), true);
+    assert.strictEqual(isUploadPathAllowed('\\\\server\\share\\a.pdf', { allowedContext: '경로:\\\\server\\share\\a.pdf', windowsRuntime }), true);
+    assert.strictEqual(isUploadPathAllowed('\\\\server\\share\\a.pdf', { allowedContext: 'Upload: //server/share/a.pdf', windowsRuntime }), true);
+    assert.strictEqual(isUploadPathAllowed('\\\\host\\a.pdf', { allowedContext: 'path://host/a.pdf', windowsRuntime }), false);
   }
   const goal = 'Upload /home/user/document.pdf to the page';
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: goal }), true);
