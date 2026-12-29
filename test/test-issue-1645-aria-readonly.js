@@ -299,7 +299,7 @@ for (const emptyResult of [null, undefined]) {
 
 
 test('invalid native color and range values are rejected before input events', async () => {
-  for (const [type, value, requested] of [['color', '#123456', '#fff'], ['color', '#123456', 'red'], ['range', '20', 'abc'], ['range', '20', 'Infinity'], ['range', '20', ''], ['range', '20', '0x20'], ['range', '20', '+10']]) {
+  for (const [type, value, requested] of [['color', '#123456', '#fff'], ['color', '#123456', 'red'], ['range', '20', 'abc'], ['range', '20', 'Infinity'], ['range', '20', ''], ['range', '20', '0x20'], ['range', '20', '+10'], ['range', '20', '5.']]) {
     const harness = makeHarness({ tagName: 'INPUT', text: value, ariaReadonly: null });
     harness.el.type = type;
     const result = await runScript(harness.doc, buildCommitValueScript(1, requested));
