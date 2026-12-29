@@ -158,33 +158,64 @@ test('savePdf returns failed result on command timeout without deadline exceeded
 
 test('savePdf rejects when signal is aborted before printing or after reading', async () => {
   for (const abortAt of ['entry', 'afterRead', 'afterTargetInfo']) {
-    const abortController = new AbortController();
-    if (abortAt === 'entry') abortController.abort();
-    const closedHandles = [];
-    const controller = {
-      withSession: (_tabId, fn) => fn({}),
-      sendCommand: async (_target, method, params) => {
-        if (method === 'Page.printToPDF') return { stream: 'pdf' };
-        if (method === 'IO.read') {
-          if (abortAt === 'afterRead') abortController.abort();
-          return { data: '%PDF', eof: true };
-        }
-        if (method === 'IO.close') {
-          closedHandles.push(params?.handle);
-          return {};
-        }
-        if (method === 'Target.getTargetInfo') {
-          if (abortAt === 'afterTargetInfo') abortController.abort();
-          return { targetInfo: { url: 'https://example.com', title: 'Test' } };
-        }
-        throw new Error(method);
-      },
-      assertTargetActive() {},
-    };
-    await assert.rejects(
-      savePdf(controller, 42, { signal: abortController.signal }),
-      (caught) => caught?.isAborted === true,
-    );
-    assert.deepEqual(closedHandles, abortAt === 'entry' ? [] : ['pdf']);
+    for (const reason of [undefined, new RunStoppedError(), new RunTimeLimitError()]) {
+      const abortController = new AbortController();
+      if (abortAt === 'entry') abortController.abort(reason);
+      const closedHandles = [];
+      const controller = {
+        withSession: (_tabId, fn) => fn({}),
+        sendCommand: async (_target, method, params) => {
+          if (method === 'Page.printToPDF') return { stream: 'pdf' };
+          if (method === 'IO.read') {
+            if (abortAt === 'afterRead') abortController.abort(reason);
+            return { data: '%PDF', eof: true };
+          }
+          if (method === 'IO.close') {
+            closedHandles.push(params?.handle);
+            return {};
+          }
+          if (method === 'Target.getTargetInfo') {
+            if (abortAt === 'afterTargetInfo') abortController.abort(reason);
+            return { targetInfo: { url: 'https://example.com', title: 'Test' } };
+          }
+          throw new Error(method);
+        },
+        assertTargetActive() {},
+      };
+      await assert.rejects(
+        savePdf(controller, 42, { signal: abortController.signal }),
+        (caught) => reason ? caught === reason : caught?.isAborted === true,
+      );
+      assert.deepEqual(closedHandles, abortAt === 'entry' ? [] : ['pdf']);
+    }
   }
+});
+
+test('savePdf propagates cancellation while tab metadata is pending', async (t) => {
+  const originalChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = originalChrome; });
+  const abortController = new AbortController();
+  let startTabLookup;
+  const tabLookup = new Promise((resolve) => { startTabLookup = resolve; });
+  globalThis.chrome = { tabs: { get: () => {
+    startTabLookup();
+    return new Promise(() => {});
+  } } };
+  const commands = [];
+  const controller = {
+    withSession: (_tabId, fn) => fn({}),
+    sendCommand: async (_target, method) => {
+      commands.push(method);
+      if (method === 'Page.printToPDF') return { stream: 'pdf' };
+      if (method === 'IO.read') return { data: '%PDF', eof: true };
+      if (method === 'IO.close') return {};
+      throw new Error(method);
+    },
+  };
+  const saved = savePdf(controller, 42, { signal: abortController.signal });
+  await tabLookup;
+  const reason = new RunStoppedError();
+  abortController.abort(reason);
+  await assert.rejects(Promise.race([saved, new Promise((resolve) => setImmediate(resolve))]), (caught) => caught === reason);
+  assert.deepEqual(commands, ['Page.printToPDF', 'IO.read', 'IO.close']);
 });

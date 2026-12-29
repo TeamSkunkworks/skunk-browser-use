@@ -74,6 +74,23 @@ function throwIfAborted(signal) {
   throw Object.assign(new Error('CDP command aborted'), { isAborted: true });
 }
 
+async function readPdfTab(tabId, signal) {
+  throwIfAborted(signal);
+  if (!signal) return ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+  let onAbort;
+  try {
+    const aborted = new Promise((resolve) => {
+      onAbort = () => resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    const tab = await Promise.race([ignoreErrorAsync(() => chrome.tabs.get(tabId), null), aborted]);
+    throwIfAborted(signal);
+    return tab;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export async function savePdf(controller, tabId, { landscape, printBackground, filename, maxBytes, signal } = {}) {
   return controller.withSession(tabId, async (target) => {
     try {
@@ -122,7 +139,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       let targetUrl = '';
       let targetTitle = '';
       if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
-        const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+        const tab = await readPdfTab(tabId, signal);
         if (tab) {
           targetUrl = tab.url || '';
           targetTitle = tab.title || '';
