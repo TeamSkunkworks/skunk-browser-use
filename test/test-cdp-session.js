@@ -2999,6 +2999,40 @@ test('point inspection looks up same-origin frames in attached OOPIF trees', asy
   assert.equal(scopedCalls[1].sessionId, 'oopif');
 });
 
+test('point inspection preserves the frame error when no OOPIF tree is available', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const error = new Error('unknown frame');
+  const childSessions = ['oopif-a', 'oopif-b'];
+  const queried = [];
+  let sessionError;
+  controller.withSession = async (_tabId, run) => {
+    try {
+      return await run(target);
+    } catch (err) {
+      sessionError = err;
+      throw err;
+    }
+  };
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.frameSessionsFor = () => new Map(childSessions.map((sessionId) => [
+    sessionId, { type: 'iframe', frameId: sessionId, sessionId },
+  ]));
+  controller.childFrameTree = async (scopedTarget) => {
+    queried.push(scopedTarget.sessionId);
+    return null;
+  };
+  controller.scopeFor = async () => { throw error; };
+  controller.sendCommand = async (_target, method) => {
+    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 20, frameId: 'nested' };
+    assert.equal(method, 'Runtime.releaseObjectGroup');
+    return {};
+  };
+  assert.equal(await controller.inspectPoint(1, { x: 10, y: 20 }), null);
+  assert.equal(sessionError, error);
+  assert.deepEqual(queried, childSessions);
+});
+
 test('collectChildFrames resets batchDeadline within totalDeadline after eachChildFrame expires its deadline', async () => {
   const controller = new CdpController();
   const target = { tabId: 1 };
