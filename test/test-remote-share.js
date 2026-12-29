@@ -264,8 +264,6 @@ test('posixPathError and posixTargetError preserve loopback and remote UNC prece
   assert.equal(await posixPathError('/remote-slash-unc', localMounts), REMOTE_SHARE_ERROR);
 });
 
-
-
 test('an empty Windows drive lookup cannot confirm a local path', async () => {
   assert.equal(await remoteShareError('Z:\\secret.txt', createDriveTypeLookup(async () => new Map())), DRIVE_TYPE_UNCONFIRMED_ERROR);
 });

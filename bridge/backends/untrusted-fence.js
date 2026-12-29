@@ -66,10 +66,13 @@ function markerClass(char, code) {
   let classified = { kind: MARKER_BREAK, upper: 0 };
   if (up.length === 1 && up.charCodeAt(0) >= 65 && up.charCodeAt(0) <= 90) {
     classified = { kind: MARKER_LATIN, upper: up.charCodeAt(0) };
-  } else if (FENCE_MARKER_LOOKALIKES.has(char)) {
-    classified = { kind: MARKER_LOOKALIKE, upper: FENCE_MARKER_LOOKALIKES.get(char).charCodeAt(0) };
-  } else if (NON_LATIN_LETTER.test(char)) {
-    classified = { kind: MARKER_WILD, upper: 0 };
+  } else {
+    const mapped = FENCE_MARKER_LOOKALIKES.get(char);
+    if (mapped) {
+      classified = { kind: MARKER_LOOKALIKE, upper: mapped.charCodeAt(0) };
+    } else if (NON_LATIN_LETTER.test(char)) {
+      classified = { kind: MARKER_WILD, upper: 0 };
+    }
   }
   if (markerClassCache.size < MARKER_CLASS_CACHE_LIMIT) markerClassCache.set(char, classified);
   return classified;

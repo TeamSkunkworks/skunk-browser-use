@@ -371,7 +371,9 @@ test('agy receives a usable MCP schema with a large host list', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     try {
       const args = session.args();
-      assert.ok(Buffer.byteLength(args[args.indexOf('--json-schema') + 1]) <= 32 * 1024);
+      const schemaArg = args[args.indexOf('--json-schema') + 1];
+      assert.ok(Buffer.byteLength(schemaArg) <= 32 * 1024);
+      assert.equal(schemaArg, JSON.stringify(actionSchemaFor('browser', hosts, { includeHosts: false, includeBatchDescriptions: false })));
       const smallSession = new AgySession({ agyPath, mcpAllowedHosts: ['example.com'] });
       const smallArgs = smallSession.args();
       const { pattern } = JSON.parse(smallArgs[smallArgs.indexOf('--json-schema') + 1]).then.properties.url;

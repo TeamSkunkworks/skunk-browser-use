@@ -21,7 +21,6 @@ test('new ungrouped elements identify their region and removed elements retain t
   assert.equal(elementDeltaText(diffElementLines(ungrouped, empty)), 'gone: 1');
 });
 
-
 test('unmatched quotes in options preserve observation line boundaries', () => {
   const line = '[1] combobox "Monitor" options=24" Monitor';
   const unnumbered = 'button "No ref"';

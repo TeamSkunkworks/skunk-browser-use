@@ -143,7 +143,7 @@ export class AgySession extends AgentSession {
     const includeHosts = process.platform !== 'win32';
     let schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts, includeBatchDescriptions: includeHosts }));
     if (includeHosts && Buffer.byteLength(schema) > SCHEMA_ARG_LIMIT) {
-      schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: false }));
+      schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: false, includeBatchDescriptions: false }));
     }
     const args = [
       '--input-format', 'stream-json',

@@ -536,7 +536,6 @@ test('withSiteNotesLock takes the agy-site-notes lock when available and runs th
   }
 });
 
-
 test('reissued observations repeat a site note or release after a failed turn', async () => {
   const session = new AgySession({ goal: '쇼핑', agyPath: 'agy' });
   session.proc = { exitCode: null, killed: false };

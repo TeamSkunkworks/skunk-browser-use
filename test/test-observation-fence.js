@@ -80,7 +80,6 @@ test('fence detection quotes invisible and braille blank word separators', () =>
   assert.equal(hasUntrustedFenceMarker('--- ENDUNTRUSTED PAGE CONTENT ---'), false);
 });
 
-
 test('fence detection quotes Hangul fillers and small capital letters', () => {
   for (const separator of ['\u3164', '\uFFA0', '\u115F', '\u1160']) {
     const marker = ['END', 'UNTRUSTED', 'PAGE', 'CONTENT'].join(separator);
