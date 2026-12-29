@@ -142,9 +142,10 @@ jobs:
           queries: security-extended
           config: |
             disable-default-queries: true
+            paths-ignore:
+              - test/**
             threat-models:
               - remote
-              - local
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

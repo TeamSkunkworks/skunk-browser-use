@@ -287,7 +287,7 @@ To check only the cross-site iframe regression (#1293) on the minimum supported 
 ### CI and merge procedure
 
 - Adding a new commit to a PR cancels the previous `CI` run. `changes`, `security` (TruffleHog secret scanning and OSV-Scanner dependency scanning), and `codeql` (`Analyze (actions)` and `Analyze (javascript-typescript)`) run on every PR targeting `main`. When code paths change, `lint`, `test (24)`, `test-windows`, and `chromium-125` also run; when files outside code paths change, `docs` runs. When both change, every job runs.
-- `codeql` runs CodeQL with `build-mode: none`, the `security-extended` query suite, and `remote` and `local` threat models.
+- `codeql` runs CodeQL with `build-mode: none`, the `security-extended` query suite, the `remote` threat model, and `test/**` ignored.
 - Both `chromium-125` and `codeql` run every Monday at 04:23 UTC (`cron: '23 4 * * 1'`) and can also be started manually with GitHub Actions' `Run workflow` (`workflow_dispatch`). `chromium-125` installs Chromium 125 with Playwright 1.44.1 into an isolated directory and runs only the cross-site iframe regression (#1293); if the executable is missing or the version is not 125, it fails, and the browser version and check result are reported separately in the job summary. The latest-Chromium integration check runs on PRs that change code.
 - Because this is a public repository, GitHub Branch Protection / Rulesets enforce required checks at merge time instead of a separate merge script. Review the PR diff, wait for the required checks from `.github/workflows/ci.yml` to pass on the latest HEAD, and merge through GitHub.
 
