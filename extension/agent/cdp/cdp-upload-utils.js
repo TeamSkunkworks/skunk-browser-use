@@ -120,8 +120,7 @@ function pathContinuesBefore(text, index) {
   if (ch === ':') {
     const prefix = text.slice(0, index);
     return /(?:^|[^a-z0-9])[a-z]:$/i.test(prefix)
-      || (text.startsWith('//', index) && /[a-z][a-z0-9+.-]*:$/i.test(prefix))
-      || (text.startsWith('/', index) && /(?:^|[^a-z0-9+.-])file:$/i.test(prefix));
+      || (text.startsWith('/', index) && /[a-z][a-z0-9+.-]*:$/i.test(prefix));
   }
   return PATH_WORD_CHAR.test(ch);
 }
