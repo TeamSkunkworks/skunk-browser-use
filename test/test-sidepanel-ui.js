@@ -1840,6 +1840,11 @@ for (const renderError of [false, true]) run(`대기열 시작 실패: ${renderE
     const finish = await first.promise;
     if (!renderError) {
       await page.locator('#allowedHostsInput').evaluate((input) => { input.value = 'bad/host'; });
+      await submitGoal(page, '대기 요청');
+      await waitForText(page, '#attachmentHint', '호스트 "bad/host" 형식이 올바르지 않습니다');
+      assert.equal(await page.locator('#submitQueueList li').count(), 0);
+      finish();
+      return;
     }
     await submitGoal(page, '대기 요청');
     const row = page.locator('#submitQueueList li');
@@ -6580,7 +6585,7 @@ for (const [stage, blockedRow, expectedGoals] of [
     const savedRows = await page.evaluate(async () => Object.values(await chrome.storage.local.get(null))
       .find((v) => v?.batch)?.batch.rows.map((row) => [row.status, row.result]) ?? []);
     if (blockedRow === -1) assert.deepStrictEqual(savedRows, []);
-    else assert.deepStrictEqual(savedRows, [['done', '완료: alpha 확인'], ['stopped', '']]);
+    else assert.deepStrictEqual(savedRows, [['done', '완료: alpha 확인'], ['error', 'QuotaExceededError']]);
     assert.deepStrictEqual(pageErrors, []);
 
     await submitGoal(page, '복구 후 실행');

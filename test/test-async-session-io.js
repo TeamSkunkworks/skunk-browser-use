@@ -426,6 +426,7 @@ test('AgySession.start aborts and cleans up without spawning if close() runs dur
       }
       observedDir = session.dir;
       const pending = original(...args);
+      await pending.catch(() => {});
       await session.close();
       return pending;
     };

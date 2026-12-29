@@ -942,6 +942,13 @@ test('Windows creates raw logs with a private DACL even under a shared parent', 
   }
 });
 
+function setFileOwnerToCurrentUser(file) {
+  const whoami = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(whoami.status, 0, whoami.stderr || whoami.stdout);
+  const sid = whoami.stdout.trim().split(',').pop().replace(/^"|"$/g, '');
+  spawnSync('icacls', [file, '/setowner', `*${sid}`], { encoding: 'utf8', windowsHide: true });
+}
+
 test('Windows skips a swapped raw destination while an existing reader still holds it open', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-held-reader-'));
   const rawPath = path.join(dir, 'raw.jsonl');
@@ -950,6 +957,7 @@ test('Windows skips a swapped raw destination while an existing reader still hol
   resetDevLog();
   try {
     fs.writeFileSync(replacement, 'previous\n');
+    setFileOwnerToCurrentUser(replacement);
     const granted = spawnSync('icacls', [replacement, '/grant', '*S-1-1-0:R'], { encoding: 'utf8', windowsHide: true });
     assert.equal(granted.status, 0, granted.stderr || granted.stdout);
     const reader = fs.openSync(replacement, 'r');
@@ -1002,6 +1010,7 @@ test('raw log removes an existing explicit Everyone ACE before writing', { skip:
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
   fs.writeFileSync(rawPath, 'previous\n');
+  setFileOwnerToCurrentUser(rawPath);
   const granted = spawnSync('icacls', [rawPath, '/grant', '*S-1-1-0:R'], { encoding: 'utf8', windowsHide: true });
   assert.equal(granted.status, 0, granted.stderr || granted.stdout);
   assert.match(daclSddl(rawPath), /;;;WD\)/);

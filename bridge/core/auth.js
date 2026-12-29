@@ -215,12 +215,17 @@ function publishTokenFile(file, restrict, state) {
     const latest = readTokenForUpdate(file, { retryShort: false });
     if (latest.state === 'valid') return useExistingToken(file, latest.token, restrict);
 
-    try {
-      fs.renameSync(temp, file);
-    } catch (err) {
-      const settled = readTokenForUpdate(file, { retryShort: false });
-      if (settled.state === 'valid') return useExistingToken(file, settled.token, restrict);
-      throw persistError(err);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(temp, file);
+        break;
+      } catch (err) {
+        const settled = readTokenForUpdate(file, { retryShort: false });
+        if (settled.state === 'valid') return useExistingToken(file, settled.token, restrict);
+        const transient = process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY');
+        if (!transient || attempt >= 5) throw persistError(err);
+        sleepSync(20 * (attempt + 1));
+      }
     }
     return token;
   } finally {
