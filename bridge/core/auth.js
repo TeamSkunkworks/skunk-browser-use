@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { windowsPowerShellPath } from '../local/remote-share.js';
 
 const DEFAULT_TOKEN_FILE = path.resolve(import.meta.dirname, '..', 'secret.token');
 
@@ -55,8 +56,7 @@ if (-not $actual.AreAccessRulesProtected -or (Get-DaclAces $actual) -ne $expecte
 `;
 
 function restrictWindowsTokenFile(file) {
-  const root = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const powershell = windowsPowerShellPath();
   const command = Buffer.from(WINDOWS_TOKEN_ACL, 'utf16le').toString('base64');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
     encoding: 'utf8',

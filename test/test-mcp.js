@@ -870,7 +870,7 @@ test('restrictTokenFile uses the Windows system directory when PATH is empty', {
   }
 });
 
-test('restrictTokenFile uses an absolute PowerShell path without SystemRoot or WINDIR', { skip: process.platform !== 'win32' }, (t) => {
+test('restrictTokenFile uses an absolute PowerShell path with missing or invalid system roots', { skip: process.platform !== 'win32' }, (t) => {
   const env = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH };
   t.after(() => {
     for (const [key, value] of Object.entries(env)) {
@@ -888,6 +888,10 @@ test('restrictTokenFile uses an absolute PowerShell path without SystemRoot or W
   assert.equal(restrictTokenFile('C:\\secret.token'), true);
   assert.equal(spawnAcl.mock.callCount(), 1);
   assert.equal(spawnAcl.mock.calls[0].arguments[0], 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  process.env.SystemRoot = 'relative';
+  assert.equal(restrictTokenFile('C:\\secret.token'), true);
+  assert.equal(spawnAcl.mock.callCount(), 2);
+  assert.equal(spawnAcl.mock.calls[1].arguments[0], 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
 });
 
 test('loadSharedToken creates and restricts a missing Windows token file', { skip: process.platform !== 'win32' }, () => {
