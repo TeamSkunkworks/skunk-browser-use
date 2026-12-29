@@ -301,6 +301,22 @@ test('cumulative usage preserves explicit zero thinkingTokens over reasoning eve
   assert.equal(result.groups.reuse.tokens.median, 50);
 });
 
+test('cumulative usage keeps other counters when thinkingTokens and reasoning are both absent', async () => {
+  const lines = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1000, outputTokens: 100, thinkingTokens: 100 } }),
+    event(2, 'stdin.observation', 3),
+    action(2, 4, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1500, outputTokens: 150 } }),
+    event(3, 'stdin.observation', 5),
+    action(3, 6, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 2000, outputTokens: 200, thinkingTokens: 350 } }),
+  ];
+  const result = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(result.groups.reuse.inputTokens.n, 2);
+  assert.equal(result.groups.reuse.inputTokens.median, 500);
+  assert.equal(result.groups.reuse.tokens.n, 0);
+});
+
 test('preserves explicit cumulative usage in support logs and only differences it in cumulative mode', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-cumulative-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
