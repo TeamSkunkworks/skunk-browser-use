@@ -31,7 +31,7 @@ function extractRunBlocks(lines) {
   let stepName = '';
   for (let i = 0; i < lines.length; i += 1) {
     const { location, text } = lines[i];
-    const filePath = location.replace(/:\d+$/, '');
+    const filePath = location.replace(/:\d+$/, '').split(path.sep).join('/');
     if (/^  [a-z0-9-]+:\s*$/.test(text)) {
       stepName = '';
       continue;
