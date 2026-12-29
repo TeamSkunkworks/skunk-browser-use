@@ -31,7 +31,7 @@ function extractRunBlocks(lines) {
   let stepName = '';
   for (let i = 0; i < lines.length; i += 1) {
     const { location, text } = lines[i];
-    const filePath = location.replace(/:\d+$/, '').split(path.sep).join('/');
+    const filePath = location.replace(/:\d+$/, '').replaceAll('\\', '/');
     if (/^  [a-z0-9-]+:\s*$/.test(text)) {
       stepName = '';
       continue;
@@ -79,22 +79,30 @@ function extractRunBlocks(lines) {
 
 function collectPinnedSha256EnvVars(lines) {
   const vars = new Set();
+  const scopedKeys = new Set();
+  let inWorkflowEnv = false;
   for (const { text } of lines) {
-    const trimmed = text.trim();
-    const colon = trimmed.indexOf(':');
-    if (colon <= 0) continue;
-    const key = trimmed.slice(0, colon).trim();
-    const value = trimmed.slice(colon + 1).replace(/#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
-    if (/^[A-Z][A-Z0-9_]*SHA256[A-Z0-9_]*$/.test(key) && /^[0-9a-f]{64}$/i.test(value)) {
+    if (/^\S/.test(text)) {
+      inWorkflowEnv = /^env:\s*(?:#.*)?$/.test(text);
+      continue;
+    }
+    const match = text.match(/^(\s+)([A-Z][A-Z0-9_]*SHA256[A-Z0-9_]*):\s*(.*?)\s*(?:#.*)?$/);
+    if (!match) continue;
+    const [, indent, key, rawValue] = match;
+    const value = rawValue.replace(/^['"]|['"]$/g, '');
+    if (inWorkflowEnv && indent.length === 2 && /^[0-9a-f]{64}$/i.test(value)) {
       vars.add(key);
+    } else {
+      scopedKeys.add(key);
     }
   }
+  for (const key of scopedKeys) vars.delete(key);
   return vars;
 }
 
 function hasPinnedSha256Verification(blockText, pinnedSha256EnvVars) {
   const computesSha256 = /\bhashlib\.sha256\b|\bsha256sum\b|\bshasum\s+-a\s+256\b/.test(blockText);
-  const comparesDigest = /\bhmac\.compare_digest\b|\bhexdigest\s*\(\)|\bsha256sum\s+-c\b/.test(blockText);
+  const comparesDigest = /\bif\s+not\s+hmac\.compare_digest\s*\(|\bsha256sum\s+-c\b/.test(blockText);
   if (!computesSha256 || !comparesDigest) return false;
   if (/\b[0-9a-f]{64}\b/i.test(blockText)) return true;
   return [...pinnedSha256EnvVars].some(
@@ -238,7 +246,8 @@ jobs:
           python3 - "$OMP_RELEASE_SHA256" <<'PYEOF'
           import hashlib, hmac, urllib.request
           digest = hashlib.sha256(urllib.request.urlopen("https://example.com").read()).hexdigest()
-          hmac.compare_digest(digest, "$OMP_RELEASE_SHA256")
+          if not hmac.compare_digest(digest, "$OMP_RELEASE_SHA256"):
+              raise SystemExit("SHA-256 mismatch")
           PYEOF`;
   const missingShaEnv = `jobs:
   review:
@@ -248,7 +257,8 @@ jobs:
           python3 - "$OMP_RELEASE_SHA256" <<'PYEOF'
           import hashlib, hmac, urllib.request
           digest = hashlib.sha256(urllib.request.urlopen("https://example.com").read()).hexdigest()
-          hmac.compare_digest(digest, "$OMP_RELEASE_SHA256")
+          if not hmac.compare_digest(digest, "$OMP_RELEASE_SHA256"):
+              raise SystemExit("SHA-256 mismatch")
           PYEOF`;
   const missingHashCheck = `env:
   OMP_RELEASE_SHA256: '${digest}'
@@ -263,6 +273,25 @@ jobs:
           PYEOF`;
 
   assert.deepStrictEqual(findRemoteDownloads(toLines(verified)), []);
+  const windowsLines = toLines(verified).map((line) => ({
+    ...line,
+    location: line.location.replaceAll('/', '\\'),
+  }));
+  assert.deepStrictEqual(findRemoteDownloads(windowsLines), []);
+  const hashOnly = verified.replace(
+    'if not hmac.compare_digest(digest, "$OMP_RELEASE_SHA256"):\n              raise SystemExit("SHA-256 mismatch")',
+    'print(digest, "$OMP_RELEASE_SHA256")',
+  );
+  assert.ok(findRemoteDownloads(toLines(hashOnly)).length > 0);
+  const ignoredComparison = hashOnly.replace('print(digest, "$OMP_RELEASE_SHA256")', 'hmac.compare_digest(digest, "$OMP_RELEASE_SHA256")');
+  assert.ok(findRemoteDownloads(toLines(ignoredComparison)).length > 0);
+  const otherJobHash = missingShaEnv + `
+  other-job:
+    env:
+      OMP_RELEASE_SHA256: '${digest}'`;
+  assert.ok(findRemoteDownloads(toLines(otherJobHash)).length > 0);
+  const overriddenHash = verified.replace('  review:', '  review:\n    env:\n      OMP_RELEASE_SHA256: ${{ vars.EXPECTED }}');
+  assert.ok(findRemoteDownloads(toLines(overriddenHash)).length > 0);
   assert.ok(findRemoteDownloads(toLines(missingShaEnv)).length > 0);
   assert.ok(findRemoteDownloads(toLines(missingHashCheck)).length > 0);
 });
