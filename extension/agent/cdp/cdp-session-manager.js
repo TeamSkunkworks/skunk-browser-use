@@ -559,7 +559,7 @@ export class CdpSessionManager {
       assertActive?.();
       await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
         source: EARLY_MCP_ACTIVATION_GUARD,
-        worldName: 'agy-browser-use',
+        worldName: 'skunk-browser-use',
       }).catch(logIgnored);
       assertActive?.();
       await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
@@ -863,7 +863,7 @@ export class CdpSessionManager {
         this.sendCommand(child, 'Page.enable').catch(logIgnored);
         this.sendCommand(child, 'Page.addScriptToEvaluateOnNewDocument', {
           source: EARLY_MCP_ACTIVATION_GUARD,
-          worldName: 'agy-browser-use',
+          worldName: 'skunk-browser-use',
         }).catch(logIgnored);
         this.sendCommand(child, 'Target.setAutoAttach', {
           autoAttach: true,
@@ -1016,7 +1016,7 @@ export class CdpSessionManager {
       await this.sendCommand(target, 'Page.enable');
       await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
         source: EARLY_MCP_ACTIVATION_GUARD,
-        worldName: 'agy-browser-use',
+        worldName: 'skunk-browser-use',
       }).catch(logIgnored);
     } catch (err) {
       this.forgetPopupTab(popupTabId);

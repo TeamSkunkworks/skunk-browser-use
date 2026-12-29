@@ -97,7 +97,7 @@ jobs:
           import sys, urllib.request
           with urllib.request.urlopen(sys.argv[1], timeout=120) as r:
               data = r.read()
-          if len(data) > 1048576 or not data.startswith(b"#!/sh"):
+          if len(data) > 1048576 or not data.startswith(b"#!/bin/sh"):
               raise SystemExit("unexpected installer payload")
           open(sys.argv[2], "wb").write(data)
           PYEOF
