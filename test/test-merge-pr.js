@@ -211,6 +211,49 @@ test('quoted workflow scalars preserve content and discard trailing comments', (
     '',
   ].join('\n');
   assert.deepStrictEqual(jobCheckNames(matrixYaml), ['build (node #24)']);
+
+  const flowMatrixYaml = [
+    'name: CI',
+    'jobs:',
+    '  build:',
+    '    strategy:',
+    '      matrix:',
+    '        label: ["node #24", \'node #25, lts\'] # comment',
+    '',
+  ].join('\n');
+  assert.deepStrictEqual(jobCheckNames(flowMatrixYaml), ['build (node #24)', 'build (node #25, lts)']);
+});
+
+test('malformed quoted scalars and unsupported double-quote escapes fail closed', () => {
+  const ci = readRepo('.github/workflows/ci.yml');
+  assert.throws(
+    () => jobCheckNames(ci.replace('  lint:', "  lint:\n    name: 'CI' extra")),
+    /따옴표 값 뒤에 읽을 수 없는 내용/,
+  );
+  assert.throws(
+    () => jobCheckNames(ci.replace('  lint:', '  lint:\n    name: "Lint\\ncheck"')),
+    /지원하지 않는 이중 따옴표 이스케이프/,
+  );
+  assert.throws(
+    () => jobCheckNames(ci.replace('  lint:', '  lint:\n    name: "Lint\\tcheck"')),
+    /지원하지 않는 이중 따옴표 이스케이프/,
+  );
+  assert.throws(
+    () => jobCheckNames(ci.replace('  lint:', '  lint:\n    name: "Lint\\u0020check"')),
+    /지원하지 않는 이중 따옴표 이스케이프/,
+  );
+  assert.throws(
+    () => jobCheckNames([
+      'name: CI',
+      'jobs:',
+      '  build:',
+      '    strategy:',
+      '      matrix:',
+      '        label: ["node #24"] extra',
+      '',
+    ].join('\n')),
+    /matrix label 값을 읽지 못했습니다/,
+  );
 });
 
 test('invalid changes path filter or job condition refuses to choose required checks', () => {

@@ -35,12 +35,16 @@ function scalar(value) {
   const quoted = trimmed.match(/^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")/);
   if (quoted) {
     const suffix = trimmed.slice(quoted[1].length);
-    if (!suffix || /^[ \t]+#/.test(suffix)) {
-      const raw = quoted[1].slice(1, -1);
-      return quoted[1].startsWith("'")
-        ? raw.replace(/''/g, "'")
-        : raw.replace(/\\(["\\])/g, '$1');
+    if (suffix && !/^[ \t]+#/.test(suffix)) {
+      throw new Error(`따옴표 값 뒤에 읽을 수 없는 내용이 있습니다: ${trimmed}`);
     }
+    const raw = quoted[1].slice(1, -1);
+    return quoted[1].startsWith("'")
+      ? raw.replace(/''/g, "'")
+      : raw.replace(/\\(.)/g, (_, ch) => {
+        if (ch === '"' || ch === '\\') return ch;
+        throw new Error(`지원하지 않는 이중 따옴표 이스케이프입니다: \\${ch}`);
+      });
   }
   return trimmed.replace(/[ \t]+#.*$/, '').trimEnd();
 }
@@ -362,11 +366,46 @@ function explicitName(lines) {
 }
 
 function parseFlowList(text) {
-  const cleaned = text.replace(/\s+#.*$/, '').trim();
-  if (!cleaned.startsWith('[') || !cleaned.endsWith(']')) return null;
-  const body = cleaned.slice(1, -1).trim();
-  if (!body) return null;
-  const values = body.split(',').map((part) => scalar(part)).filter((part) => part.length > 0);
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[')) return null;
+  let quote = null;
+  let close = -1;
+  const parts = [];
+  let start = 1;
+  for (let i = 1; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        if (trimmed[i + 1] === "'") i += 1;
+        else quote = null;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === ',') {
+      parts.push(trimmed.slice(start, i));
+      start = i + 1;
+    } else if (ch === ']') {
+      parts.push(trimmed.slice(start, i));
+      close = i;
+      break;
+    } else if (ch === '#' && (trimmed[i - 1] === ' ' || trimmed[i - 1] === '\t')) {
+      return null;
+    }
+  }
+  if (quote || close === -1) return null;
+  const suffix = trimmed.slice(close + 1);
+  if (suffix && !/^[ \t]+#/.test(suffix)) return null;
+  const values = parts.map((part) => scalar(part)).filter((part) => part.length > 0);
   return values.length > 0 ? values : null;
 }
 
