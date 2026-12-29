@@ -25,6 +25,7 @@ import {
   setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/core/dev-log.js';
+import { enqueueSupportWrite, flushSupportWrites } from '../bridge/core/dev-log-support-writer.js';
 import { foldPath, sameFile, sameSupportLogFile } from '../bridge/core/dev-log-files.js';
 import { summarize } from '../scripts/summarize-dev-log.js';
 import { acquireWindowsPsLock, wsAuth } from './test-helpers.js';
@@ -980,6 +981,13 @@ test('Windows creates raw logs with a private DACL even under a shared parent', 
   }
 });
 
+function setFileOwnerToCurrentUser(file) {
+  const whoami = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(whoami.status, 0, whoami.stderr || whoami.stdout);
+  const sid = whoami.stdout.trim().split(',').pop().replace(/^"|"$/g, '');
+  spawnSync('icacls', [file, '/setowner', `*${sid}`], { encoding: 'utf8', windowsHide: true });
+}
+
 test('Windows skips a swapped raw destination while an existing reader still holds it open', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-held-reader-'));
   const rawPath = path.join(dir, 'raw.jsonl');
@@ -988,6 +996,7 @@ test('Windows skips a swapped raw destination while an existing reader still hol
   resetDevLog();
   try {
     fs.writeFileSync(replacement, 'previous\n');
+    setFileOwnerToCurrentUser(replacement);
     const granted = spawnSync('icacls', [replacement, '/grant', '*S-1-1-0:R'], { encoding: 'utf8', windowsHide: true });
     assert.equal(granted.status, 0, granted.stderr || granted.stdout);
     const reader = fs.openSync(replacement, 'r');
@@ -1040,6 +1049,7 @@ test('raw log removes an existing explicit Everyone ACE before writing', { skip:
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
   fs.writeFileSync(rawPath, 'previous\n');
+  setFileOwnerToCurrentUser(rawPath);
   const granted = spawnSync('icacls', [rawPath, '/grant', '*S-1-1-0:R'], { encoding: 'utf8', windowsHide: true });
   assert.equal(granted.status, 0, granted.stderr || granted.stdout);
   assert.match(daclSddl(rawPath), /;;;WD\)/);
@@ -1756,6 +1766,69 @@ test('support log is separated from a legacy action body without a text field', 
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('appending to an unterminated support log preserves JSONL and does not branch to .support.jsonl', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-unterminated-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const separated = supportSibling(logPath);
+  const existing = JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', kind: 'log' });
+  fs.writeFileSync(logPath, existing);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run-1', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const afterFirst = fileText(logPath);
+    assert.equal(afterFirst.endsWith('\n'), true);
+    assert.equal(afterFirst.split('\n').filter(Boolean).length, 2);
+    assert.deepEqual(lines(logPath).map((entry) => entry.kind), ['log', 'stdin.goal']);
+    assert.equal(fs.existsSync(separated), false);
+
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run-1', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const afterSecond = fileText(logPath);
+    assert.equal(afterSecond.endsWith('\n'), true);
+    assert.equal(afterSecond.split('\n').filter(Boolean).length, 3);
+    assert.deepEqual(lines(logPath).map((entry) => entry.kind), ['log', 'stdin.goal', 'stdin.goal']);
+    assert.equal(fs.existsSync(separated), false);
+    assert.deepEqual(warnings.filter((warning) => warning.includes('already contains raw-format entries')), []);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log rotates when the added newline exceeds the byte limit', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-unterminated-rotation-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const existing = JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', kind: 'log' });
+  const entry = { ts: '2026-01-01T00:00:01.000Z', kind: 'log' };
+  const serialized = JSON.stringify(entry) + '\n';
+  const maxBytes = Buffer.byteLength(existing) + Buffer.byteLength(serialized);
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  fs.writeFileSync(logPath, existing);
+  enqueueSupportWrite(logPath, entry, maxBytes);
+  await flushSupportWrites();
+
+  assert.equal(fileText(logPath + '.1'), existing);
+  assert.equal(fileText(logPath), serialized);
+
+  const terminated = path.join(dir, 'terminated.jsonl');
+  fs.writeFileSync(terminated, existing + '\n');
+  enqueueSupportWrite(terminated, entry, maxBytes + 1);
+  await flushSupportWrites();
+
+  assert.equal(fs.existsSync(terminated + '.1'), false);
+  assert.equal(fileText(terminated), existing + '\n' + serialized);
 });
 
 test('support log is separated from a legacy batch action body', async () => {

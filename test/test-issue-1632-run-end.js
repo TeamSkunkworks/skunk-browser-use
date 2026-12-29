@@ -55,6 +55,7 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
     query('limit', 'limit-q', 'query.result', 2, { success: true, done: false }, 1),
     runEnd('limit', 4, { outcome: 'paused_steps', steps: 1, step: 1 }),
     runEnd('no-query', 3, { outcome: 'needs_confirm', steps: 0, step: 0 }),
+    runEnd('incomplete', 3, { outcome: 'incomplete', steps: 1, step: 1 }),
     query('failure', 'failure-q', 'query.start', 0, { phase: 'action' }, 1),
     query('failure', 'failure-q', 'query.result', 1, { success: false }, 1),
     runEnd('failure', 2, { outcome: 'error', steps: 1, step: 1, preQueryFailure: { stage: 'setup', code: 'unknown' } }),
@@ -65,13 +66,14 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
   ];
   fs.writeFileSync(file, lines.join('\n') + '\n');
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /브리지 done 수락률: 50\.0% \(3\/6\)/);
-  assert.match(output, /패널 최종 상태: 완료 1건, 중지 1건, 상한 1건, 확인 필요 1건, 실패 1건, 미확인 0건, 연결 상실 1건/);
+  assert.match(output, /브리지 done 수락률: 42\.9% \(3\/7\)/);
+  assert.match(output, /패널 최종 상태: 완료 1건, 중지 1건, 상한 1건, 확인 필요 1건, 실패 1건, 미완료 1건, 미확인 0건, 연결 상실 1건/);
   assert.match(output, /브라우저 실제 결과를 검증한 성공도 아닙니다/);
   assert.match(output, /^"normal" \| 예 \| 완료\(done\) \| 2 \| 2026-10-18T00:00:10\.000Z \| 100\.0% \(1\/1\)/m);
   assert.match(output, /^"correction-stopped" \| 예 \| 중지\(stopped\) \| 3 \| 2026-10-18T00:00:08\.000Z \| 50\.0% \(1\/2\)/m);
   assert.match(output, /^"limit" \| 아니요 \| 상한\(paused_steps\) \| 1 \|/m);
   assert.match(output, /^"no-query" \| 아니요 \| 확인 필요\(needs_confirm\) \| 0 \| 2026-10-18T00:00:03\.000Z \| N\/A \| 0 \| 0 \| 0$/m);
+  assert.match(output, /^"incomplete" \| 아니요 \| 미완료\(incomplete\) \| 1 \|/m);
   assert.match(output, /^"failure" \| 아니요 \| 실패\(error\) \| 1 \|/m);
   assert.doesNotMatch(output, /첫 모델 질의 전 실패/);
   assert.match(output, /^"disconnected" \| 예 \| 연결 상실 \| N\/A \| N\/A \| 100\.0% \(1\/1\)/m);
@@ -452,6 +454,7 @@ test('bridge records late run ends once and preserves private-safe pre-query fai
     await endRun(1, 'stopped');
     for (let index = 2; index < capacity; index++) await endRun(index);
     await disconnect();
+    await new Promise((resolve) => setTimeout(resolve, 50));
     await open();
 
     for (const runId of [undefined, '', ' \t ', 123]) {

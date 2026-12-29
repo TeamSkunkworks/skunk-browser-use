@@ -368,6 +368,23 @@ test('clickNameSkeletons combines ambiguous у across words in one phrase', () =
   assert.equal(clickNameSkeletons(source).includes('close uour account'), true);
 });
 
+test('mixesLatinWithCyrillicOrGreek detects mixed scripts split by combining marks or invisible characters', () => {
+  for (const text of ['C\u0323\u043e\u0323nfirm', 'P\u0308\u03B1y', 'C\u200B\u043enfirm', 'D\u034F\u0435lete', 'P\uFE0F\u03B1y']) {
+    assert.equal(mixesLatinWithCyrillicOrGreek(text), true, JSON.stringify(text));
+    const result = classifyRiskyAction({
+      action: { action: 'click', ref: 2 },
+      targetElement: { ref: 2, tag: 'button', ariaLabel: text, flags: {} },
+      currentUrl: 'https://app.example.com/',
+      state: createRiskyState(),
+      normalizeUrl,
+    });
+    assert.equal(result?.kind, 'risky_click', JSON.stringify(text));
+  }
+  for (const text of ['C\u0323onfirm', '\u0421\u0323\u041D\u0415\u0421\u041A\u041E\u0423\u0422', 'Confirm \u043e\u0323\u043a']) {
+    assert.equal(mixesLatinWithCyrillicOrGreek(text), false, JSON.stringify(text));
+  }
+});
+
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
   const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
 

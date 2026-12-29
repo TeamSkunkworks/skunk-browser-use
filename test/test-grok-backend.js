@@ -850,7 +850,7 @@ test('closing Grok waits for its POSIX process group to exit', { skip: process.p
   t.after(async () => { await stopCliGroup(child); });
   const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
-  const [workerPid] = await transport.start();
+  const { availableModels: [workerPid] } = await transport.start();
   assert.equal(process.kill(Number(workerPid), 0), true);
   await transport.close();
   assert.throws(() => process.kill(Number(workerPid), 0), { code: 'ESRCH' });
@@ -1027,6 +1027,35 @@ test('Grok checkStatus bounds cleanup and releases owned resources when pipes st
     availableModels: ['grok-build'],
     defaultModel: 'grok-build',
   });
+});
+
+test('Grok checkStatus rethrows cliCleanupFailed from supportsCli', { timeout: 5000 }, async () => {
+  const err = Object.assign(new Error('CLI process exit could not be confirmed.'), { code: 'cliCleanupFailed' });
+  await assert.rejects(
+    grokBackend.checkStatus({
+      cli: { path: '', env: {} },
+      run: async () => {
+        throw err;
+      },
+    }),
+    (caught) => caught === err,
+  );
+});
+
+test('Grok checkStatus rethrows AbortError from supportsCli', { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  const err = new DOMException('Status check cancelled.', 'AbortError');
+  await assert.rejects(
+    grokBackend.checkStatus({
+      cli: { path: '', env: {} },
+      signal: controller.signal,
+      run: async () => {
+        controller.abort(err);
+        throw err;
+      },
+    }),
+    (caught) => caught === err,
+  );
 });
 
 test('Grok fails an in-flight prompt when the process exits with open pipes and lets a new transport run', { timeout: 5000 }, async (t) => {

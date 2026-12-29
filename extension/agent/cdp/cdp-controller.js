@@ -918,7 +918,7 @@ export class CdpController extends CdpSessionManager {
       return;
     }
     const read = async () => {
-      if (job.parent && !job.parent.failed) {
+      if ((job.parent && !job.parent.failed) || job.meta?.url === 'about:srcdoc') {
         const includedByParent = await this.frameEvaluate(job.scope, 'Boolean(window.frameElement)', {
           contextId: job.scope.contextId,
         });

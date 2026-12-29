@@ -28,8 +28,7 @@ function findRemoteDownloads(lines) {
 
 const ALLOWED_RUNNERS = new Set([
   'ubuntu-latest',
-  'free-tier-amd-2',
-  '[self-hosted, Windows, X64]',
+  'windows-latest',
 ]);
 
 function findDisallowedRunners(lines) {
@@ -67,10 +66,15 @@ test('runner guard detects disallowed runner labels', () => {
     '"runs-on": self-hosted',
     "'runs-on': free-tier-amd-22",
     'runs-on: ubuntu-latest',
-    'runs-on: free-tier-amd-2',
+    'runs-on: windows-latest',
     'runs-on: [self-hosted, Windows, X64]',
+    'runs-on: free-tier-amd-2',
+    'runs-on: macos-latest',
   ].map((text, index) => ({ location: `sample.yml:${index + 1}`, text }));
-  assert.deepStrictEqual(findDisallowedRunners(lines), lines.slice(0, 3).map(({ location, text }) => `${location}: ${text}`));
+  assert.deepStrictEqual(
+    findDisallowedRunners(lines),
+    [lines[0], lines[1], lines[2], lines[5], lines[6], lines[7]].map(({ location, text }) => `${location}: ${text}`),
+  );
 });
 
 test('runner guard rejects block syntax rather than skipping its labels', () => {
@@ -201,6 +205,83 @@ test('trufflehog guard catches mutable tags, mismatched versions, and missing ve
   assert.equal(findTrufflehogVersionViolations(toLines(mutable)).length, 1);
   assert.equal(findTrufflehogVersionViolations(toLines(mismatched)).length, 1);
   assert.equal(findTrufflehogVersionViolations(toLines(missing)).length, 1);
+});
+
+function getStepRun(content, jobName, stepName) {
+  const lines = content.split(/\r?\n/);
+  let inJob = false;
+  let inStep = false;
+  let inRun = false;
+  let runIndent = null;
+  let blockIndent = null;
+  const runLines = [];
+  for (const line of lines) {
+    if (/^  [a-z0-9-]+:\s*$/.test(line)) {
+      if (inJob) break;
+      inJob = line.trim() === `${jobName}:`;
+      inStep = false;
+      inRun = false;
+      runIndent = null;
+      blockIndent = null;
+      continue;
+    }
+    if (!inJob) continue;
+    const stepMatch = line.match(/^      - name:\s*(.+?)\s*$/);
+    if (stepMatch) {
+      if (inStep) break;
+      inStep = stepMatch[1] === stepName;
+      inRun = false;
+      runIndent = null;
+      blockIndent = null;
+      continue;
+    }
+    if (!inStep) continue;
+    if (!inRun) {
+      const runHeader = line.match(/^(\s+)run:\s*\|[-+]?\s*$/);
+      if (runHeader) {
+        inRun = true;
+        runIndent = runHeader[1].length;
+      }
+      continue;
+    }
+    if (line.length === 0) {
+      runLines.push('');
+      continue;
+    }
+    const lineIndent = line.match(/^\s*/)[0].length;
+    if (blockIndent === null) {
+      if (lineIndent <= runIndent) break;
+      blockIndent = lineIndent;
+    } else if (lineIndent < blockIndent) {
+      break;
+    }
+    runLines.push(line.slice(blockIndent));
+  }
+  return runLines.join('\n');
+}
+
+test('CI changes job does not hide git diff failures behind process substitution', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'ci.yml'), 'utf8');
+  const runScript = getStepRun(content, 'changes', 'Detect changed paths');
+  assert.ok(runScript.length > 0, 'Detect changed paths step run script must exist');
+  assert.doesNotMatch(
+    runScript,
+    /<\s*<\(\s*git\b/,
+    'git diff must not run inside process substitution where set -eo pipefail ignores its exit code',
+  );
+  const mktempMatch = runScript.match(/^([a-zA-Z_][a-zA-Z0-9_]*)="\$\(mktemp\)"$/m);
+  assert.ok(mktempMatch, 'Detect changed paths step must allocate a temp file with mktemp');
+  const tempVar = mktempMatch[1];
+  const trapPattern = new RegExp(`trap\\s+(['"])(?:(?!\\1).)*rm\\s+-f\\s+(?:(?!\\1).)*\\$\\{?${tempVar}\\}?(?:(?!\\1).)*\\1\\s+EXIT`);
+  assert.match(runScript, trapPattern, 'temp file must be cleaned up with an EXIT trap');
+  const diffPattern = new RegExp(`git\\s+-c\\s+core\\.quotepath=false\\s+diff\\s+--name-only\\s+-z\\s+--no-renames\\s+[^>]+>\\s*"\\$\\{?${tempVar}\\}?"`);
+  const diffMatch = diffPattern.exec(runScript);
+  assert.ok(diffMatch, 'git diff -z output must be redirected into the temp file');
+  const loopPattern = new RegExp(`while\\s+IFS=\\s+read\\s+-r\\s+-d\\s+''\\s+file;\\s*do[\\s\\S]*done\\s*<\\s*"\\$\\{?${tempVar}\\}?"`);
+  const loopMatch = loopPattern.exec(runScript);
+  assert.ok(loopMatch, 'while loop must read NUL-delimited paths from the same temp file');
+  assert.ok(mktempMatch.index < diffMatch.index, 'mktemp must run before git diff');
+  assert.ok(diffMatch.index < loopMatch.index, 'git diff must complete before the while loop reads its output');
 });
 
 test('CI follow-up steps in security, test, and test-windows use success() instead of !cancelled()', () => {

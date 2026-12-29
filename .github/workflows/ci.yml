@@ -17,7 +17,7 @@ concurrency:
 jobs:
   changes:
     if: github.event_name == 'pull_request'
-    runs-on: free-tier-amd-2
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -38,6 +38,9 @@ jobs:
           code=false
           docs=false
           merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          diff_file="$(mktemp)"
+          trap 'rm -f "$diff_file"' EXIT
+          git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$diff_file"
           while IFS= read -r -d '' file; do
             case "$file" in
               bridge/*|extension/*|scripts/*|test/*|eslint.config.js|package.json|package-lock.json|.github/workflows/ci.yml)
@@ -47,7 +50,7 @@ jobs:
                 docs=true
                 ;;
             esac
-          done < <(git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA")
+          done < "$diff_file"
           {
             echo "code=$code"
             echo "docs=$docs"
@@ -56,7 +59,7 @@ jobs:
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
-    runs-on: free-tier-amd-2
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -77,7 +80,7 @@ jobs:
 
   security:
     if: github.event_name == 'pull_request'
-    runs-on: free-tier-amd-2
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -113,10 +116,46 @@ jobs:
             exit 1
           fi
 
+  codeql:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+          config: |
+            disable-default-queries: true
+            paths-ignore:
+              - test/**
+            threat-models:
+              - remote
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
+
   lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: free-tier-amd-2
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -158,7 +197,7 @@ jobs:
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: free-tier-amd-2
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
       coverage-line: ${{ steps.unit-tests.outputs.line }}
@@ -216,12 +255,8 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nchrome-path=${exe}\nready=${ready}\n`);
           EOF
 
-      - name: Check preinstalled Playwright system dependencies
-        run: |
-          if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
-            echo "::error::Chromium system dependencies must be preinstalled on the self-hosted Linux runner by its administrator."
-            exit 1
-          fi
+      - name: Install Playwright system dependencies
+        run: node ./node_modules/playwright/cli.js install-deps chromium
 
       - name: Install Playwright Chromium
         if: steps.playwright.outputs.ready != 'true'
@@ -318,7 +353,7 @@ jobs:
   test-windows:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -340,7 +375,7 @@ jobs:
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          npm test -- --test-concurrency=1 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
+          npm test 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
           exit $LASTEXITCODE
 
       - name: Prepare Playwright Chromium
@@ -380,7 +415,7 @@ jobs:
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          npm run test:chromium -- --test-concurrency=1 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
+          npm run test:chromium 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
           exit $LASTEXITCODE
 
       - name: Verify test suites
@@ -403,7 +438,7 @@ jobs:
   chromium-125:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}
-    runs-on: free-tier-amd-2
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -419,12 +454,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Check preinstalled Playwright system dependencies
-        run: |
-          if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
-            echo "::error::Chromium system dependencies must be preinstalled on the self-hosted Linux runner by its administrator."
-            exit 1
-          fi
+      - name: Install Playwright system dependencies
+        run: node ./node_modules/playwright/cli.js install-deps chromium
 
       - name: Install Chromium 125 in an isolated directory
         id: chromium-125
