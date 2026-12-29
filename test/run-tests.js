@@ -18243,6 +18243,8 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
     assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}."` }), true);
     assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.'` }), true);
     assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.)` }), true);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.(사본` }), false);
+    assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix}.“사본` }), false);
     assert.strictEqual(isUploadPathAllowed(path, { allowedContext: `${path}${suffix} upload` }), true);
   }
   for (const scheme of ['https', 'http', 'ftp', 'smb', 'custom+scheme', 'HTTPS', 'Http']) {
@@ -18262,6 +18264,15 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
     assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'http:/tmp/a.txt', windowsRuntime }), false);
     assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'https:/tmp/a.txt', windowsRuntime }), false);
     assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'myfile:/tmp/a.txt', windowsRuntime }), false);
+    for (const drivePath of ['C:/tmp/a.txt', 'C:\\tmp\\a.txt']) {
+      for (const scheme of ['http', 'file', 'custom+scheme']) {
+        assert.strictEqual(isUploadPathAllowed(drivePath, { allowedContext: `${scheme}:${drivePath}`, windowsRuntime }), false);
+        assert.strictEqual(isUploadPathAllowed(drivePath, { allowedContext: `${scheme}: ${drivePath}`, windowsRuntime }), true);
+      }
+      assert.strictEqual(isUploadPathAllowed(drivePath, { allowedContext: drivePath, windowsRuntime }), true);
+      assert.strictEqual(isUploadPathAllowed(drivePath, { allowedContext: `경로:${drivePath}`, windowsRuntime }), true);
+    }
+    assert.strictEqual(isUploadPathAllowed('/host/share/doc.pdf', { allowedContext: 'https:/host/share/doc.pdf', windowsRuntime }), false);
     assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'profile:/tmp/a.txt', windowsRuntime }), false);
     assert.strictEqual(isUploadPathAllowed('/home/user/a.pdf', { allowedContext: 'path:/home/user/a.pdf', windowsRuntime }), false);
     assert.strictEqual(isUploadPathAllowed('/tmp/a.txt', { allowedContext: 'profile: /tmp/a.txt', windowsRuntime }), true);
