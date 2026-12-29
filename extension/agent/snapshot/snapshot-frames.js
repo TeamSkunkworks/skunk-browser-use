@@ -1,6 +1,6 @@
 import { clipText, redactNetUrl } from '../page-tools.js';
 import { frameDocument, isFrameElement } from './dom-traversal.js';
-import { computedStyleOf, hasLayoutBox, hiddenElement, insideClosedDetails, parentNodeOf, redactSensitiveBodyText } from './snapshot-masking.js';
+import { computedStyleOf, hasLayoutBox, hiddenStyle, insideClosedDetails, parentNodeOf, redactSensitiveBodyText } from './snapshot-masking.js';
 import { composePageText, zeroAreaClip } from './snapshot-page-text.js';
 import { createInteractionScope } from './interaction-scope.js';
 
@@ -76,8 +76,10 @@ export function frameOwnerShown(frame, blockedBy) {
   const box = frame.getBoundingClientRect();
   if (!hasLayoutBox(frame, box) || insideClosedDetails(frame)) return false;
   for (let node = frame; node; node = parentNodeOf(node)) {
+    if (typeof node.hasAttribute === 'function' && node.hasAttribute('hidden')) return false;
+    if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return false;
     const style = computedStyleOf(node);
-    if (hiddenElement(node) || style?.opacity === '0' || zeroAreaClip(style)) return false;
+    if ((style && hiddenStyle(style)) || style?.opacity === '0' || zeroAreaClip(style)) return false;
   }
   return !frame.ownerDocument || !blockedBy(frame);
 }

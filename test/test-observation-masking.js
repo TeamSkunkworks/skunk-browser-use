@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { frameTextBlock, labelHelpersSource, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
+import { formatObservationLine, frameTextBlock, labelHelpersSource, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 import { findChrome, startChrome } from './observation-chrome.js';
 import { accessibleName, flatTextOf, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText } from '../extension/agent/snapshot/snapshot-masking.js';
@@ -357,6 +357,12 @@ test('embedded value labels skip the field itself and check hidden slot ancestor
 
 test('quoted, JSON, URL and environment-variable credentials are masked', () => {
   const mask = (text) => maskSensitivePlainText(redactSensitiveBodyText(text));
+  assert.equal(redactSensitiveBodyText('{"password":"myplainpassword"}'), '{"password":"(filled, 15 chars)"}');
+  assert.equal(redactSensitiveBodyText('{"api_key":"mycustomapikey123"}'), '{"api_key":"(filled, 17 chars)"}');
+  assert.equal(redactSensitiveBodyText('{"access_token":"abcdef123456"}'), '{"access_token":"(filled, 12 chars)"}');
+  assert.equal(redactSensitiveBodyText('{"secret":"topsecret123"}'), '{"secret":"(filled, 12 chars)"}');
+  assert.equal(redactSensitiveBodyText('{password:"myplainpassword"}'), '{password:"(filled, 15 chars)"}');
+  assert.equal(redactSensitiveBodyText('Go {{secret:other}}'), 'Go {{secret:other}}');
   assert.equal(mask('{"password":"myplainpassword"}'), '{"password":"(filled, 15 chars)"}');
   assert.equal(mask('password: "myplainpassword"'), 'password: "(filled, 15 chars)"');
   assert.equal(mask('https://example.com/cb?api_key=mycustomapikey123'), 'https://example.com/cb?api_key=(filled, 17 chars)');
@@ -364,6 +370,17 @@ test('quoted, JSON, URL and environment-variable credentials are masked', () => 
   assert.equal(mask('foo,expiry: 12/28'), 'foo,expiry: (filled, 5 chars)');
   assert.equal(mask(mask('password: "myplainpassword"')), 'password: "(filled, 15 chars)"');
   assert.equal(mask('Go {{secret:other}}'), 'Go {{secret:other}}');
+});
+
+test('formatObservationLine compares masked value against masked name to avoid duplicate output', () => {
+  assert.equal(
+    formatObservationLine({ role: 'textbox', text: 'password: mysecret', value: 'password: mysecret' }),
+    'textbox "password: (filled, 8 chars)"',
+  );
+  assert.equal(
+    formatObservationLine({ role: 'textbox', text: 'password: mysecret', value: 'password: othersecret' }),
+    'textbox "password: (filled, 8 chars)" value="password: (filled, 11 chars)"',
+  );
 });
 
 test('form destination helpers use inherited DOM methods when controls clobber them', () => {

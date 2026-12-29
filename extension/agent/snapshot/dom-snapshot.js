@@ -366,9 +366,9 @@ export function formatObservationLine(item) {
   const isSensitive = isSensitiveValue(item?.flags) || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
   const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
-  if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
+  if (rawValue && !(isToggle && rawValue === 'on')) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(String(rawValue)))), 80);
-    if (shown) parts.push(`value=${quoteObservationText(shown)}`);
+    if (shown && (shown !== name || item?.tag === 'select' || isRange)) parts.push(`value=${quoteObservationText(shown)}`);
   }
   if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(item.href), 120))}`);
   if (item?.min !== undefined) parts.push(`min=${quoteObservationText(clipText(flatObservationField(item.min), 80))}`);
