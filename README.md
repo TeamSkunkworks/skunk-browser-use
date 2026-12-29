@@ -1,4 +1,4 @@
-# agy-browser-use
+# skunk-browser-use
 
 Chrome 사이드 패널 확장 프로그램과 로컬 브리지 서버가
 함께 동작합니다. 패널에 목표를 입력하면 브리지가 선택한
@@ -93,7 +93,7 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면
 4. 툴바 아이콘을 누르거나 아래 단축키로 사이드 패널을 엽니다.
 
 기본 단축키는 없습니다. 원하는 조합은
-`chrome://extensions/shortcuts`에서 **agy-browser-use**의
+`chrome://extensions/shortcuts`에서 **skunk-browser-use**의
 **사이드 패널 열기/닫기** 항목에 직접 지정하세요.
 단축키를 누르면 활성 탭의 패널이 열리고 입력창에
 바로 포커스가 갑니다. 이미 열려 있으면 닫힙니다.
@@ -344,7 +344,7 @@ MCP로 연결합니다. 셸·파일 읽기·쓰기·데스크톱 제어는 노�
 ```json
 {
   "mcpServers": {
-    "agy-browser-use": {
+    "skunk-browser-use": {
       "command": "node",
       "args": ["<저장소>/bridge/mcp.js"]
     }

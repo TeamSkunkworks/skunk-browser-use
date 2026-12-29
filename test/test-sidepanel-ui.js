@@ -4502,7 +4502,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       page.click('#btnExportSettings'),
     ]);
     const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
-    assert.strictEqual(exported.format, 'agy-browser-use-settings');
+    assert.strictEqual(exported.format, 'skunk-browser-use-settings');
     assert.strictEqual(exported.settings.preferredEffort, 'low');
     assert.strictEqual(exported.settings.sendKey, 'mod-enter');
     assert.strictEqual(exported.shortcuts.length, 1);
@@ -4512,7 +4512,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { preferredEffort: 'high', confirmRiskyActions: false, previewPlanBeforeRun: false, sendKey: 'enter' },
         shortcuts: [
@@ -4571,7 +4571,7 @@ run('설정 백업: 미리보기를 취소하면 파일을 적용하지 않고 �
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { siteNotes },
         shortcuts: [],
@@ -4614,7 +4614,7 @@ run('설정 백업: 사이트 메모 상한으로 빠지는 기존 메모 수를
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { siteNotes: [{ host: 'new.example.com', note: '새 메모', updatedAt: 100 }] },
         shortcuts: [],
@@ -4642,7 +4642,7 @@ run('설정 백업: 짧은 패널에서 긴 목록을 스크롤해도 취소와 
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { siteNotes },
         shortcuts: [],
@@ -4673,7 +4673,7 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: {},
         shortcuts: [
@@ -4702,7 +4702,7 @@ run('설정 백업: 미리보기 중 만료된 한 번 예약은 가져오기 �
       name: 'once-schedule.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: {},
         shortcuts: [{
@@ -4735,7 +4735,7 @@ run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: {},
         shortcuts: [
@@ -6968,7 +6968,7 @@ run('설정 백업: 설정만 든 파일도 적용 값과 기록 삭제 영향�
       name: 'settings-only.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { historyMaxEntries: 4 },
         shortcuts: [],
@@ -6993,7 +6993,7 @@ run('설정 백업: 미리보기 도중 사이트 메모가 바뀌면 최신 영
       name: 'settings-with-note.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: {
           sendKey: 'mod-enter',
@@ -7041,7 +7041,7 @@ run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 �
       name: 'settings-with-history-limit.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { historyMaxEntries: 1 },
         shortcuts: [],
@@ -7098,7 +7098,7 @@ run('설정 백업: 사이트 메모 변경과 실행 기록 증가가 연달아
       name: 'settings-chained-review.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: {
           historyMaxEntries: 1,
@@ -7170,7 +7170,7 @@ run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인
       name: 'expanded-settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { siteNotes: [{ host: 'shop.example.com', note: longNote, updatedAt: 3 }] },
         shortcuts: [{
@@ -7211,7 +7211,7 @@ run('설정 백업: Esc·취소·적용·잘못된 파일 후에도 설정 서�
       name: 'settings.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({
-        format: 'agy-browser-use-settings',
+        format: 'skunk-browser-use-settings',
         version: 1,
         settings: { historyMaxEntries: 10 },
         shortcuts: [],
