@@ -712,10 +712,8 @@ export class CdpController extends CdpSessionManager {
   async customRoleDocumentIds(scope) {
     return this.withObjectGroup(scope, 'agy-custom-element-docs', async (objectGroup) => {
       const ids = [];
-      if (!scope.contextId) {
-        const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
-        if (root?.root?.nodeId) ids.push(root.root.nodeId);
-      }
+      const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
+      if (!scope.contextId && root?.root?.nodeId) ids.push(root.root.nodeId);
       const objectId = await this.evaluateRemoteObject(
         scope,
         `(() => {

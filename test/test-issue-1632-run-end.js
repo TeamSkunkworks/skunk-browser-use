@@ -450,7 +450,10 @@ test('bridge records late run ends once and preserves private-safe pre-query fai
 
     await endRun(0, 'stopped');
     await endRun(1, 'stopped');
-    for (let index = 2; index < capacity; index++) await endRun(index);
+    for (let index = 2; index < capacity; index++) {
+      await endRun(index);
+      if (index % 100 === 0) await flushDevLog();
+    }
     await disconnect();
     await new Promise((resolve) => setTimeout(resolve, 50));
     await open();
