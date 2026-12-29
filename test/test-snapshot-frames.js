@@ -113,14 +113,16 @@ test('frame text excludes hidden and inert frame owners', () => {
   const hidden = frame(doc([], 'hidden-frame-content'));
   const invisible = frame(doc([], 'invisible-frame-content'));
   const inert = frame(doc([], 'inert-frame-content'));
+  const ariaHidden = frame(doc([], 'aria-hidden-frame-content'));
+  ariaHidden.parentElement = { getAttribute: (name) => name === 'aria-hidden' ? 'true' : null };
   const collapsed = frame(doc([], 'collapsed-frame-content'));
   collapsed.getBoundingClientRect = () => ({ width: 0, height: 0 });
   const visible = frame(doc([], 'visible-frame-content'));
-  const main = doc([hidden, invisible, inert, collapsed, visible]);
+  const main = doc([hidden, invisible, inert, ariaHidden, collapsed, visible]);
   main.defaultView = { getComputedStyle(node) {
     return { opacity: node === hidden ? '0' : '1', visibility: node === invisible ? 'hidden' : 'visible', display: 'block' };
   } };
-  for (const owner of [hidden, invisible, inert, collapsed, visible]) Object.assign(owner, { ownerDocument: main });
+  for (const owner of [hidden, invisible, inert, ariaHidden, collapsed, visible]) Object.assign(owner, { ownerDocument: main });
   inert.inert = true;
   assert.deepEqual(composeFrameTexts(main), ['[frame about:blank]\nvisible-frame-content']);
 });

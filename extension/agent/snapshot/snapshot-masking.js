@@ -61,7 +61,7 @@ const SENSITIVE_BODY_LABELS = [
   'mot\\s+de\\s+passe', 'contraseña',
   'api[\\s_-]*key', 'access[\\s_-]*key', 'secret[\\s_-]*key', 'private[\\s_-]*key', 'client[\\s_-]*secret',
   'access[\\s_-]*token', 'auth[\\s_-]*token', 'refresh[\\s_-]*token', 'api[\\s_-]*token',
-  'secret', 'one[\\s_-]*time[\\s_-]*code', 'otp', 'pin', 'cvc', 'cvv', 'security[\\s_-]*code',
+  'secret', 'token', 'one[\\s_-]*time[\\s_-]*code', 'otp', 'pin', 'cvc', 'cvv', 'security[\\s_-]*code',
   'card[\\s_-]*(?:number|no|num)', 'credit[\\s_-]*card', 'debit[\\s_-]*card',
   'account[\\s_-]*(?:number|no|num)', 'ssn', 'social[\\s_-]*security[\\s_-]*number',
   'passport[\\s_-]*(?:number|no|num)',
@@ -70,7 +70,7 @@ const SENSITIVE_BODY_LABELS = [
   '주민등록번호', '여권\\s*번호', 'パスワード', '密码', '密碼',
 ].join('|');
 const QUOTED_SENSITIVE_VALUE = String.raw`"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'`;
-const SENSITIVE_BODY_VALUE = QUOTED_SENSITIVE_VALUE + '|' + '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d(?=$|[\\s,;|)\\]}"\'\\r\\n])|[^\\s,;|)\\]}"\'\\r\\n]+';
+const SENSITIVE_BODY_VALUE = String.raw`\{\{secret:[^{}]+\}\}` + '|' + QUOTED_SENSITIVE_VALUE + '|' + '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d(?=$|[\\s,;|)\\]}"\'\\r\\n])|[^\\s,;|)\\]}"\'\\r\\n]+';
 const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(^|[\\s,;|(\\["'?&#_]|(?<!\\{)\\{)(?!\\{)(${SENSITIVE_BODY_LABELS})(["']?\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
 const SENSITIVE_BODY_SPACED_RE = new RegExp(`(^|[\\s,;|(\\["'?&#_]|(?<!\\{)\\{)(?!\\{)(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
 
@@ -129,21 +129,23 @@ export function redactSensitiveBodyText(text) {
       const inner = value.slice(1, -1);
       return inner && !isAlreadyMasked(inner) ? `${prefix}${label}${sep}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
     }
-    if (isAlreadyMasked(value)) return full;
+    if (isAlreadyMasked(value) || /^\{\{secret:[^{}]+\}\}$/.test(value)) return full;
     if (isCardOrFormattedId(value)) return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
     if (value.length < 3 || nonSecretWords.test(value)) return full;
     const rest = whole.slice(offset + full.length).split(/\r?\n/)[0];
     const hasTrailingProse = /^\s+[a-z가-힣]/i.test(rest) && !/^\s*(?:[,;|]|$)/.test(rest);
-    if (hasTrailingProse && !isSecretLikeToken(value)) return full;
+    const isCredentialLabel = /^(?:password|passwd|pwd|passcode|passphrase|secret|token|(?:api|access|auth|refresh|private|client|secret)[\s_-]*(?:key|token|secret))$/i.test(label);
+    const startsInstruction = /^(?:must|should|cannot|needs?|requires?|please|enter|choose|use)$/i.test(value);
+    if (hasTrailingProse && !isSecretLikeToken(value) && (!isCredentialLabel || startsInstruction)) return full;
     return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
   });
 
   out = out.replace(SENSITIVE_BODY_SPACED_RE, (full, prefix, label, space, value) => {
     if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
       const inner = value.slice(1, -1);
-      return isSecretLikeToken(inner) ? `${prefix}${label}${space}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
+      return (isSecretLikeToken(inner) || (/^(?:secret|token)$/i.test(label) && inner && !isAlreadyMasked(inner))) ? `${prefix}${label}${space}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
     }
-    if (isAlreadyMasked(value)) return full;
+    if (isAlreadyMasked(value) || /^\{\{secret:[^{}]+\}\}$/.test(value)) return full;
     if (isCardOrFormattedId(value) || isSecretLikeToken(value)) {
       return `${prefix}${label}${space}${maskSensitiveText(value)}`;
     }
@@ -263,7 +265,7 @@ export function maskSensitivePlainText(text) {
     'gi',
   );
   return text.replace(pattern, (full, prefix, label, sep, value) => {
-    if (/^\(filled,\s*\d+\s*chars\)$/i.test(value)) return full;
+    if (/^\(filled,\s*\d+\s*chars\)$/i.test(value) || /^\{\{secret:[^{}]+\}\}$/.test(value)) return full;
     const flags = sensitiveFieldFlags({ label });
     if (!flags.isPassword && !flags.isPayment && !flags.isIdentity) return full;
     if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {

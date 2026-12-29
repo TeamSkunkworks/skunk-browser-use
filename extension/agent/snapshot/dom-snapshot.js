@@ -374,7 +374,7 @@ export function formatObservationLine(item) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(String(rawValue)))), 80);
     if (shown && (shown !== name || item?.tag === 'select' || isRange)) parts.push(`value=${quoteObservationText(shown)}`);
   }
-  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(item.href), 120))}`);
+  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(item.href))), 120))}`);
   if (item?.min !== undefined) parts.push(`min=${quoteObservationText(clipText(flatObservationField(item.min), 80))}`);
   if (item?.max !== undefined) parts.push(`max=${quoteObservationText(clipText(flatObservationField(item.max), 80))}`);
   if (item?.type === 'file') parts.push('file-input');

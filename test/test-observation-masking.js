@@ -420,3 +420,12 @@ test('form destination helpers use inherited DOM methods when controls clobber t
   assert.equal(formSubmitActionOf(overrideSubmit, form, overrideSubmit), 'https://example.com/override');
   assert.equal(formTargetOf(overrideSubmit, form), '_self');
 });
+
+test('explicit credential labels and link URLs mask secrets while preserving references', () => {
+  assert.equal(redactSensitiveBodyText('password: mysecret and more'), 'password: (filled, 8 chars) and more');
+  assert.equal(redactSensitiveBodyText('secret: {{secret:other}}'), 'secret: {{secret:other}}');
+  assert.equal(redactSensitiveBodyText('token: abcdef123456789'), 'token: (filled, 15 chars)');
+  assert.equal(redactSensitiveBodyText('secret "mysecret"'), 'secret "(filled, 8 chars)"');
+  assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: {{secret:other}}')), 'password: {{secret:other}}');
+  assert.match(formatObservationLine({ role: 'link', text: 'Search', showHref: true, href: 'https://example.com/?api_key=mycustomapikey123' }), /api_key=\(filled, 17 chars\)/);
+});
