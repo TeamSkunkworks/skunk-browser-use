@@ -1,4 +1,4 @@
-# agy-browser-use
+# skunk-browser-use
 
 A Chrome side panel extension and a local bridge server work together. Enter a goal in the panel and the bridge asks a local CLI agent of your choice; the extension then executes the actions the CLI returns. The default backend is `agy`, and you can switch to `codex`, `claude`, `grok`, `opencode`, `meta`, or `omp`.
 
@@ -169,7 +169,7 @@ To have a coding agent use this browser, start the bridge and connect over MCP. 
 ```json
 {
   "mcpServers": {
-    "agy-browser-use": {
+    "skunk-browser-use": {
       "command": "node",
       "args": ["<repo>/bridge/mcp.js"]
     }
