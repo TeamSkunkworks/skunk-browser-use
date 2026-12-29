@@ -64,10 +64,20 @@ function failedPdf(reason) {
   return { ok: false, reason, downloadState: 'failed' };
 }
 
+function shouldRethrowPdfError(err) {
+  return isRunTermination(err) || Boolean(err?.isDialogOpened || err?.isAborted || err?.isDeadlineExceeded);
+}
+
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  if (shouldRethrowPdfError(signal.reason)) throw signal.reason;
+  throw Object.assign(new Error('CDP command aborted'), { isAborted: true });
+}
+
 export async function savePdf(controller, tabId, { landscape, printBackground, filename, maxBytes, signal } = {}) {
   return controller.withSession(tabId, async (target) => {
     try {
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       const printParams = { transferMode: 'ReturnAsStream' };
       if (landscape !== undefined) printParams.landscape = Boolean(landscape);
       if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
@@ -105,7 +115,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       } finally {
         closePdfStream(controller, target, stream);
       }
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       controller.assertTargetActive?.(target);
       if (!byteLength) return failedPdf('pdf_failed');
 
@@ -120,14 +130,14 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       }
       if (!targetUrl) {
         const info = await controller.sendCommand(target, 'Target.getTargetInfo', {}, undefined, { signal }).catch((err) => {
-          if (isRunTermination(err) || err?.isDialogOpened) throw err;
+          if (shouldRethrowPdfError(err)) throw err;
           return null;
         });
         targetUrl = info?.targetInfo?.url || '';
         targetTitle = info?.targetInfo?.title || targetTitle;
       }
 
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       controller.assertTargetActive?.(target);
       const pages = countPdfPages(chunks);
       const safeName = sanitizePdfFilename(filename, targetTitle);
@@ -142,7 +152,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
         byteLength,
       });
     } catch (err) {
-      if (isRunTermination(err) || err?.isDialogOpened) throw err;
+      if (shouldRethrowPdfError(err)) throw err;
       return failedPdf(err?.message || 'pdf_failed');
     }
   });

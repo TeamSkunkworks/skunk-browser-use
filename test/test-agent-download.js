@@ -99,3 +99,92 @@ test('savePdf forwards signal to Target.getTargetInfo and falls back on non-term
   assert.equal(assertTargetActiveCalls, 2);
   assert.deepEqual(result, { ok: false, reason: 'download_failed', downloadState: 'failed' });
 });
+
+test('savePdf propagates CDP abort, deadline and dialog flag errors', async () => {
+  const flagErrors = [
+    Object.assign(new Error('CDP command aborted'), { isAborted: true }),
+    Object.assign(new Error('CDP 응답 시간 초과'), { isCommandTimeout: true, isDeadlineExceeded: true }),
+    Object.assign(new Error('Dialog opened'), { isDialogOpened: true }),
+  ];
+  for (const error of flagErrors) {
+    for (const stage of ['Page.printToPDF', 'IO.read', 'Target.getTargetInfo']) {
+      const closedHandles = [];
+      const controller = {
+        withSession: (_tabId, fn) => fn({}),
+        sendCommand: async (_target, method, params) => {
+          if (method === stage) throw error;
+          if (method === 'Page.printToPDF') return { stream: 'pdf' };
+          if (method === 'IO.read') return { data: '%PDF', eof: true };
+          if (method === 'IO.close') {
+            closedHandles.push(params?.handle);
+            return {};
+          }
+          throw new Error(method);
+        },
+        assertTargetActive() {},
+      };
+      await assert.rejects(savePdf(controller, 42), (caught) => caught === error);
+      assert.deepEqual(closedHandles, stage === 'Page.printToPDF' ? [] : ['pdf']);
+    }
+  }
+});
+
+test('savePdf returns failed result on command timeout without deadline exceeded', async () => {
+  for (const stage of ['Page.printToPDF', 'IO.read']) {
+    const error = Object.assign(new Error('CDP 응답 시간 초과: command'), {
+      isCommandTimeout: true,
+      isDeadlineExceeded: false,
+    });
+    const closedHandles = [];
+    const controller = {
+      withSession: (_tabId, fn) => fn({}),
+      sendCommand: async (_target, method, params) => {
+        if (method === stage) throw error;
+        if (method === 'Page.printToPDF') return { stream: 'pdf' };
+        if (method === 'IO.read') return { data: '%PDF', eof: true };
+        if (method === 'IO.close') {
+          closedHandles.push(params?.handle);
+          return {};
+        }
+        throw new Error(method);
+      },
+      assertTargetActive() {},
+    };
+    const result = await savePdf(controller, 42);
+    assert.deepEqual(result, { ok: false, reason: error.message, downloadState: 'failed' });
+    assert.deepEqual(closedHandles, stage === 'Page.printToPDF' ? [] : ['pdf']);
+  }
+});
+
+test('savePdf rejects when signal is aborted before printing or after reading', async () => {
+  for (const abortAt of ['entry', 'afterRead', 'afterTargetInfo']) {
+    const abortController = new AbortController();
+    if (abortAt === 'entry') abortController.abort();
+    const closedHandles = [];
+    const controller = {
+      withSession: (_tabId, fn) => fn({}),
+      sendCommand: async (_target, method, params) => {
+        if (method === 'Page.printToPDF') return { stream: 'pdf' };
+        if (method === 'IO.read') {
+          if (abortAt === 'afterRead') abortController.abort();
+          return { data: '%PDF', eof: true };
+        }
+        if (method === 'IO.close') {
+          closedHandles.push(params?.handle);
+          return {};
+        }
+        if (method === 'Target.getTargetInfo') {
+          if (abortAt === 'afterTargetInfo') abortController.abort();
+          return { targetInfo: { url: 'https://example.com', title: 'Test' } };
+        }
+        throw new Error(method);
+      },
+      assertTargetActive() {},
+    };
+    await assert.rejects(
+      savePdf(controller, 42, { signal: abortController.signal }),
+      (caught) => caught?.isAborted === true,
+    );
+    assert.deepEqual(closedHandles, abortAt === 'entry' ? [] : ['pdf']);
+  }
+});
