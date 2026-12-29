@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { isMainModule } from '../bridge/core/main-module.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLogFilePath, effectiveDevLogFilePath, knownErrorType } from '../bridge/core/dev-log.js';
+import { RUN_END_OUTCOMES } from '../bridge/core/dev-log-support-schema.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
 import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
 
@@ -318,7 +319,6 @@ export function formatSummary(summary) {
 }
 
 const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
-const runEndOutcomes = new Set(['done', 'incomplete', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
 const queryPhases = new Set(['plan', 'action', 'correction']);
 const usageFields = ['totalInputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 const attemptErrorType = (event) => knownErrorType(event.data?.errorType) || knownErrorType(event.errorType) || 'unclassified';
@@ -348,7 +348,7 @@ export async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
         runEnds.set(event.runId, {
           endedAtMs,
           connectionLost,
-          outcome: !connectionLost && runEndOutcomes.has(event.data?.outcome) ? event.data.outcome : null,
+          outcome: !connectionLost && RUN_END_OUTCOMES.has(event.data?.outcome) ? event.data.outcome : null,
           preQueryFailure: !connectionLost && event.data?.outcome === 'error' ? supportPreQueryFailure(event.data.preQueryFailure) : undefined,
           steps: !connectionLost && Number.isInteger(event.data?.steps) && event.data.steps >= 0 ? event.data.steps : null,
           step: !connectionLost && Number.isInteger(event.step) && event.step >= 0 ? event.step : null,
