@@ -124,7 +124,8 @@
     "test/test-issue-2197-cli-path.js",
     "test/test-issue-2208-element-delta.js",
     "test/test-issue-2248-mcp-batch.js",
-    "test/test-issue-2257-resume-button.js"
+    "test/test-issue-2257-resume-button.js",
+    "test/test-issue-2433-nested-modal-scope.js"
   ],
   "chromium": [
     "test/test-wait-deadline-chromium.js",
