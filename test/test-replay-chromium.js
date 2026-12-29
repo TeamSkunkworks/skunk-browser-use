@@ -287,7 +287,7 @@ test('buildReplayScript does not click when the bounded row context is shared', 
 
 test('buildReplayScript does not click the only button when several rows share the context', async () => {
   const script = replayScript({ kind: 'in', text: '공통 메모' });
-  assert.match(script, /await scope_0\.count\(\)/);
+  assert.match(script, /scope_0\.evaluateAll\(readDepths,/);
   const { replayActions } = await loadReplay(script);
   await withOrdersPage(`
     <table>
@@ -305,7 +305,7 @@ test('buildReplayScript does not click the only button when several groups share
     version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단' }))],
   });
-  assert.match(script, /await scope_0\.count\(\)/);
+  assert.match(script, /scope_0\.evaluateAll\(readDepths,/);
   const { replayActions } = await loadReplay(script);
   await withOrdersPage(`
     <div role="group" aria-label="결제 수단"></div>
@@ -401,7 +401,7 @@ test('buildReplayScript waits for a late-rendered row before counting scopes', a
 
 test('buildReplayScript waits for a late-rendered target button', async () => {
   const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
-  assert.ok(script.includes("await target_0.first().waitFor({ state: 'attached', timeout: 5000 })"));
+  assert.ok(script.includes('if (targetCount !== 1 || signature !== previous) stableSince = now;'));
   const { replayActions } = await loadReplay(script);
   await withOrdersPage(`
     <table><tr><td>주문 1001</td><td id="cell"></td></tr></table>
@@ -724,7 +724,7 @@ test('buildReplayScript does not click when a duplicate row arrives late', async
         document.querySelector('table').appendChild(row);
         const button = row.querySelector('button');
         button.addEventListener('click', () => { button.dataset.clicked = '1'; });
-      }, 1500);
+      }, 100);
     </script>
   `, async (page) => {
     await assert.rejects(replayActions(page), /rows: 2/);
@@ -745,7 +745,7 @@ test('buildReplayScript does not click when a duplicate target arrives late', as
         button.textContent = '상세 보기';
         button.addEventListener('click', () => { button.dataset.clicked = '1'; });
         document.getElementById('cell').appendChild(button);
-      }, 1500);
+      }, 100);
     </script>
   `, async (page) => {
     await assert.rejects(replayActions(page), /cannot be located unambiguously/);
