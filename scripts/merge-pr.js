@@ -35,7 +35,12 @@ function scalar(value) {
   const quoted = trimmed.match(/^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")/);
   if (quoted) {
     const suffix = trimmed.slice(quoted[1].length);
-    if (!suffix || /^[ \t]+#/.test(suffix)) return quoted[1].slice(1, -1);
+    if (!suffix || /^[ \t]+#/.test(suffix)) {
+      const raw = quoted[1].slice(1, -1);
+      return quoted[1].startsWith("'")
+        ? raw.replace(/''/g, "'")
+        : raw.replace(/\\(["\\])/g, '$1');
+    }
   }
   return trimmed.replace(/[ \t]+#.*$/, '').trimEnd();
 }
@@ -385,7 +390,7 @@ function matrixAxes(lines) {
     } else {
       values = [];
       for (let j = i + 1; j < lines.length; j += 1) {
-        const item = lines[j].match(/^          - (.+?)(?:\s+#.*)?$/);
+        const item = lines[j].match(/^          - (.+)$/);
         if (!item) break;
         const value = scalar(item[1]);
         if (!value) throw new Error(`matrix ${keyMatch[1]} 값을 읽지 못했습니다.`);

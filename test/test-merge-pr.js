@@ -191,6 +191,26 @@ test('quoted workflow scalars preserve content and discard trailing comments', (
     .replace("if: needs.changes.outputs.code == 'true'", "if: \"needs.changes.outputs.code == 'true'\" # code only");
   assert.ok(jobCheckNames(ci).includes('Lint # check'));
   assert.ok(workflowContract(ci).ciChecks.some((check) => check.name === 'Lint # check' && check.workflow === 'CI'));
+
+  const singleEscaped = readRepo('.github/workflows/ci.yml')
+    .replace('  lint:', "  lint:\n    name: 'Lint''s check' # single quote escape");
+  assert.ok(jobCheckNames(singleEscaped).includes("Lint's check"));
+
+  const doubleEscaped = readRepo('.github/workflows/ci.yml')
+    .replace('  lint:', '  lint:\n    name: "Lint \\"quoted\\" \\\\ check" # double quote escape');
+  assert.ok(jobCheckNames(doubleEscaped).includes('Lint "quoted" \\ check'));
+
+  const matrixYaml = [
+    'name: CI',
+    'jobs:',
+    '  build:',
+    '    strategy:',
+    '      matrix:',
+    '        label:',
+    '          - "node #24" # comment',
+    '',
+  ].join('\n');
+  assert.deepStrictEqual(jobCheckNames(matrixYaml), ['build (node #24)']);
 });
 
 test('invalid changes path filter or job condition refuses to choose required checks', () => {
@@ -1451,6 +1471,26 @@ test('bootstrap rejects top-level settings added or changed after the jobs block
     assert.equal(result.blockers[0]?.code, 'no-unchanged-checks');
     assert.deepEqual(calls, []);
   }
+});
+
+test('bootstrap treats CRLF-only ci.yml changes as unchanged', () => {
+  const workflow = '.github/workflows/ci.yml';
+  const baseCi = readRepo(workflow).replace(/\r?\n/g, '\n');
+  const headCi = baseCi.replace(/\n/g, '\r\n');
+  const expectedChecks = contract().alwaysChecks.concat(contract().ciChecks);
+  let checked = [];
+  const { client } = gateClient({
+    files: () => [workflow],
+    gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
+    file: (filePath, ref) => filePath === workflow ? (ref === SHA ? headCi : baseCi) : readRepo(filePath),
+    jobs: (_headSha, checks) => {
+      checked = checks;
+      return passingJobs(checks.map((check) => check.name));
+    },
+  });
+  const result = runMerge(['12', '--dry-run', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+  assert.equal(result.ok, true);
+  assert.deepEqual(checked, expectedChecks);
 });
 
 test('adding a separate security.yml cannot replace or waive the trusted security job', () => {
