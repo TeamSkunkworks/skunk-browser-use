@@ -87,7 +87,7 @@ function capFirstQuotedName(line) {
 }
 
 function normalizeElementLine(line) {
-  return capFirstQuotedName(line.replace(/\s+/g, ' ').trim());
+  return capFirstQuotedName(String(line ?? '').replace(/\s+/g, ' ').trim());
 }
 
 export function observationElementsBlock(entries) {

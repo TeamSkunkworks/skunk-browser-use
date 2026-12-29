@@ -114,7 +114,7 @@ export function batchActionsFor(scope) {
   return new Set([...BATCH_ACTIONS, ...batchLocalActionsFor(scope)]);
 }
 
-function batchItemPropertiesFor(scope, includeDescriptions) {
+function batchItemPropertiesFor(scope, includeDescriptions = true) {
   const properties = {
     ...ACTION_PROPERTIES,
     action: { ...ACTION_PROPERTIES.action, enum: [...batchActionsFor(scope)] },

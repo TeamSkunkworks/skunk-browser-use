@@ -29,3 +29,8 @@ test('unmatched quotes in options preserve observation line boundaries', () => {
   ]), `[main]\n${line}\n${unnumbered}`);
   assert.equal(elementDeltaBlock({ changed: [`${line} region=main`], gone: [2] }), `${line} region=main\ngone: 2`);
 });
+
+test('observationElementsBlock and elementDeltaBlock coerce non-string lines safely', () => {
+  assert.equal(observationElementsBlock([{ region: null, line: null }, { region: 42, line: undefined }]), '[42]');
+  assert.equal(elementDeltaBlock({ changed: [null, 123], gone: [] }), '123');
+});
