@@ -1404,7 +1404,7 @@ async function setDocumentVisibility(page, state) {
     chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {}, (tree) => {
       const frameId = tree?.frameTree?.frame?.id;
       if (!frameId) return reject(new Error('setDocumentVisibility: frameId를 얻지 못했습니다'));
-      chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' }, (world) => {
+      chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.createIsolatedWorld', { frameId, worldName: 'skunk-browser-use' }, (world) => {
         if (!world?.executionContextId) return reject(new Error('setDocumentVisibility: executionContextId를 얻지 못했습니다'));
         chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Runtime.evaluate', { expression: expr, contextId: world.executionContextId }, () => resolve());
       });

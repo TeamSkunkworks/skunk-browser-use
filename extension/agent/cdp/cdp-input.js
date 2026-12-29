@@ -731,7 +731,7 @@ export async function resolveSecretInput(controller, scoped, fields) {
   if (!scoped.contextId) {
     const frameId = (await controller.sendCommand(scoped.target, 'Page.getFrameTree', {}))?.frameTree?.frame?.id;
     if (!frameId) throw new Error('secret_domain_not_allowed');
-    const world = await controller.sendCommand(scoped.target, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' });
+    const world = await controller.sendCommand(scoped.target, 'Page.createIsolatedWorld', { frameId, worldName: 'skunk-browser-use' });
     if (!world?.executionContextId) throw new Error('secret_domain_not_allowed');
     scoped.contextId = world.executionContextId;
   }

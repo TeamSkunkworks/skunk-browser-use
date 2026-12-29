@@ -196,7 +196,7 @@ export function createBridge({ host: defaultHost = process.env.AGY_BRIDGE_HOST |
         }
         const boundPort = httpServer.address().port;
         console.log(`=================================================`);
-        console.log(`agy-browser-use Bridge Server`);
+        console.log(`skunk-browser-use Bridge Server`);
         console.log(`Listening on: ${formatListenUrl(host, boundPort)}`);
         if (!isLoopbackHost(host)) {
           console.warn(`[Bridge Warning] AGY_BRIDGE_HOST="${host}" is not a loopback address, but the bridge rejects all non-loopback client connections for security.`);
