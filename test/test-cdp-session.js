@@ -7,8 +7,9 @@ import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
+import { MAX_FRAME_PROBES } from '../extension/agent/snapshot/dom-snapshot.js';
 
-const { CdpController, MAX_FRAME_CONCURRENCY } = cdpController;
+const { CdpController, FRAME_READ_TIMEOUT_MS, MAX_FRAME_CONCURRENCY } = cdpController;
 
 test('a failed tab switch releases the new debugger and all four Chrome listeners', async (t) => {
   const previousChrome = globalThis.chrome;
@@ -2953,4 +2954,109 @@ test('point inspection looks up same-origin frames in attached OOPIF trees', asy
   assert.equal(scopedCalls.length, 2);
   assert.equal(scopedCalls[1].frameId, 'nested');
   assert.equal(scopedCalls[1].sessionId, 'oopif');
+});
+
+test('collectChildFrames resets batchDeadline within totalDeadline after eachChildFrame expires its deadline', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const makeSnapshot = () => ({
+    url: 'https://example.com/',
+    crossOriginFrames: [],
+    viewport: {},
+    interactiveElements: [],
+  });
+  let seenDeadline = null;
+  controller.eachChildFrame = async (_target, options, visit) => {
+    options.commandOptions.deadline = Date.now() - 1;
+    const value = await visit(
+      { target, contextId: 1, commandOptions: options.commandOptions },
+      { frameId: 'child', sessionId: '', url: 'https://example.com/child', origin: 'https://example.com', label: 'https://example.com/child' },
+      options.commandOptions,
+      new Map(),
+    );
+    return { visited: 1, unread: [], uncertainBlankCount: 0, hasReadFailure: false, results: [{ value }], frameParents: new Map(), frameTreeUnavailable: false, capSkipped: [] };
+  };
+  controller.readSnapshotFrame = async (_target, job) => {
+    seenDeadline = job.scope.commandOptions.deadline;
+  };
+
+  const beforeUncapped = Date.now();
+  await controller.collectChildFrames(target, makeSnapshot());
+  const afterUncapped = Date.now();
+  assert.notEqual(seenDeadline, null);
+  assert.ok(seenDeadline > beforeUncapped);
+  assert.ok(seenDeadline <= afterUncapped + FRAME_READ_TIMEOUT_MS);
+
+  seenDeadline = null;
+  const beforeCapped = Date.now();
+  const cappedDeadline = beforeCapped + 200;
+  await controller.collectChildFrames(target, makeSnapshot(), null, { deadline: cappedDeadline });
+  assert.notEqual(seenDeadline, null);
+  assert.ok(seenDeadline > beforeCapped);
+  assert.ok(seenDeadline <= cappedDeadline);
+});
+
+test('eachChildFrame defers blank probe budget deduction for unknown childSession URLs until resolved', async () => {
+  const makeSessions = (count, initialUrl) => new Map(
+    Array.from({ length: count }, (_, index) => [
+      `s-${index}`,
+      { type: 'iframe', sessionId: `s-${index}`, url: initialUrl },
+    ]),
+  );
+
+  const nonBlankController = new CdpController();
+  const target = { tabId: 1 };
+  const nonBlankSessions = makeSessions(MAX_FRAME_PROBES, '');
+  nonBlankController.frameSessionsFor = () => nonBlankSessions;
+  nonBlankController.childFrameTree = async (scopedTarget) => ({
+    frame: { id: `f-${scopedTarget.sessionId}`, url: `https://other.example/${scopedTarget.sessionId}` },
+  });
+  nonBlankController.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'main' },
+          childFrames: [{ frame: { id: 'real-blank', url: 'about:blank' } }],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: params.frameId === 'real-blank' ? 9 : 1 };
+    throw new Error(method);
+  };
+  nonBlankController.evaluate = async () => true;
+  const visited = [];
+  await nonBlankController.eachChildFrame(target, {
+    filter: (url) => url.startsWith('https://allowed.example/'),
+    probeBlanks: true,
+    concurrency: 1,
+  }, (_scope, meta) => {
+    visited.push(meta.frameId || meta.sessionId);
+  });
+  assert.deepEqual(visited, ['real-blank']);
+
+  const blankController = new CdpController();
+  const blankSessions = makeSessions(MAX_FRAME_PROBES + 1, 'about:blank');
+  blankController.frameSessionsFor = () => blankSessions;
+  blankController.childFrameTree = async (scopedTarget) => ({
+    frame: { id: `f-${scopedTarget.sessionId}`, url: 'about:blank' },
+  });
+  blankController.sendCommand = async (_target, method) => {
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' }, childFrames: [] } };
+    throw new Error(method);
+  };
+  let blankChecks = 0;
+  blankController.evaluate = async () => {
+    blankChecks += 1;
+    return false;
+  };
+  const blankOutcome = await blankController.eachChildFrame(target, {
+    filter: (url) => url.startsWith('https://allowed.example/'),
+    probeBlanks: true,
+    skipBlankVisit: true,
+    concurrency: 1,
+  }, () => {
+    throw new Error('empty blank frames should not be visited');
+  });
+  assert.equal(blankChecks, MAX_FRAME_PROBES);
+  assert.equal(blankOutcome.uncertainBlankCount, 1);
 });

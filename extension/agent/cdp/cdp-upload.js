@@ -243,7 +243,6 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
           };
         }`,
       returnByValue: true,
-      awaitPromise: true,
     }, undefined, { signal }).catch((err) => {
       if (err?.isDialogOpened) throw err;
       return null;
@@ -257,7 +256,6 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
         detail: 'drop dispatch result could not be read; the page may already have processed the files, check the screen before retrying',
       };
     }
-    if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
     if (result.blocked) return { ok: false, reason: result.blocked };
     if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
     if (!result.accepted) {
