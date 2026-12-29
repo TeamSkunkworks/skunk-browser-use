@@ -4,7 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileIdentityFromStats, foldPath, warnDevLogWrite } from './dev-log-files.js';
 import { entryContainsRawBody, lineContainsRawBody } from './dev-log-support-schema.js';
 
-const SUPPORT_WRITE_QUEUE_LIMIT = 128;
+const SUPPORT_WRITE_QUEUE_LIMIT = 1024;
 const SUPPORT_WRITE_QUEUE_MAX_BYTES = 4 * 1024 * 1024;
 const SUPPORT_FILE_CHECKS_LIMIT = 128;
 
