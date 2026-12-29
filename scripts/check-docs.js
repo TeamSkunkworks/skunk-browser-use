@@ -59,6 +59,19 @@ function stripInlineCode(text) {
   }).join('');
 }
 
+function isEscapedPunctuation(text, cursor) {
+  return text[cursor] === '\\' && /[!-/:-@\x5b-\x60{-~]/.test(text[cursor + 1] ?? '');
+}
+
+function angleDestinationEnd(text, start) {
+  for (let cursor = start + 1; cursor < text.length; cursor++) {
+    if (isEscapedPunctuation(text, cursor)) cursor++;
+    else if (text[cursor] === '>') return cursor;
+    else if (text[cursor] === '\n' || text[cursor] === '\r' || text[cursor] === '<') return -1;
+  }
+  return -1;
+}
+
 function* linkMatches(text) {
   const pattern = /!?\[([^\]]*)\]\(/g;
   const titlePattern = /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=\s*\))/y;
@@ -68,9 +81,8 @@ function* linkMatches(text) {
     let cursor = start;
     while (/\s/.test(text[cursor] ?? '')) cursor++;
     if (text[cursor] === '<') {
-      const lineEnd = text.indexOf('\n', cursor + 1);
-      const close = text.indexOf('>', cursor + 1);
-      if (close === -1 || (lineEnd !== -1 && close > lineEnd)) continue;
+      const close = angleDestinationEnd(text, cursor);
+      if (close === -1) continue;
       cursor = close + 1;
     }
     let depth = 1;
@@ -83,7 +95,7 @@ function* linkMatches(text) {
           continue;
         }
       }
-      if (text[cursor] === '\\' && (text[cursor + 1] === '(' || text[cursor + 1] === ')' || text[cursor + 1] === '\\')) {
+      if (isEscapedPunctuation(text, cursor)) {
         cursor++;
         continue;
       }
@@ -129,11 +141,10 @@ function headingAnchors(text, visible) {
 
 function destination(raw) {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('<')) {
-    const end = trimmed.indexOf('>');
-    return end === -1 ? trimmed.slice(1) : trimmed.slice(1, end);
-  }
-  return trimmed.split(/\s+/)[0].replace(/\\([()\\])/g, '$1');
+  const target = trimmed.startsWith('<')
+    ? trimmed.slice(1, angleDestinationEnd(trimmed, 0))
+    : trimmed.split(/\s+/)[0];
+  return target.replace(/\\([!-/:-@\x5b-\x60{-~])/g, '$1');
 }
 
 function isInside(root, target) {
