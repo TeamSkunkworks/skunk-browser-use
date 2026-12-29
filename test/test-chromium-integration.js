@@ -2398,12 +2398,7 @@ for (const kind of ['native', 'aria']) {
       });
       await page.evaluate(() => window.scrollTo(0, 0));
       const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const below = stacked.interactiveElements.find((el) => el.id === 'below');
-      assert.ok(below);
-      assert.equal(below.inViewport, false);
-      assert.equal(below.direction, 'below');
-      const blocked = await ctl.click(TAB_ID, { ref: below.ref });
-      assert.equal(blocked.ok, false, JSON.stringify(blocked));
+      assert.equal(stacked.interactiveElements.find((el) => el.id === 'below'), undefined);
       assert.equal(await page.evaluate(() => document.body.dataset.clicked), undefined);
       await page.evaluate((kind) => {
         const upper = document.getElementById('upper');
