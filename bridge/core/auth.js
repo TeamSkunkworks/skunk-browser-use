@@ -30,8 +30,13 @@ $file = $env:AGY_TOKEN_ACL_FILE
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $access = [System.Security.AccessControl.AccessControlSections]::Access
 function Get-DaclAces($descriptor) {
-  $rulesText = $descriptor.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', ''
-  return (@([regex]::Matches($rulesText, '\\([^)]*\\)') | ForEach-Object { $_.Value } | Sort-Object) -join '')
+  $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($descriptor.GetSecurityDescriptorBinaryForm(), 0)
+  $aces = foreach ($ace in $raw.DiscretionaryAcl) {
+    $bytes = New-Object byte[] $ace.BinaryLength
+    $ace.GetBinaryForm($bytes, 0)
+    [BitConverter]::ToString($bytes)
+  }
+  return (@($aces | Sort-Object) -join ',')
 }
 $expected = New-Object System.Security.AccessControl.FileSecurity
 $rules = if ($sid.Value -eq 'S-1-5-18') { 'D:P(A;;FA;;;SY)' } else { "D:P(A;;FA;;;$($sid.Value))(A;;FA;;;SY)" }
@@ -50,8 +55,8 @@ if (-not $actual.AreAccessRulesProtected -or (Get-DaclAces $actual) -ne $expecte
 `;
 
 function restrictWindowsTokenFile(file) {
-  const root = process.env.SystemRoot || process.env.WINDIR;
-  const powershell = root ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+  const root = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const command = Buffer.from(WINDOWS_TOKEN_ACL, 'utf16le').toString('base64');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
     encoding: 'utf8',

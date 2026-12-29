@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import childProcess, { spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -867,6 +868,26 @@ test('restrictTokenFile uses the Windows system directory when PATH is empty', {
     process.env.PATH = originalPath;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('restrictTokenFile uses an absolute PowerShell path without SystemRoot or WINDIR', { skip: process.platform !== 'win32' }, (t) => {
+  const env = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH };
+  t.after(() => {
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  delete process.env.SystemRoot;
+  delete process.env.WINDIR;
+  process.env.PATH = 'C:\\other-tools';
+  const spawnAcl = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0 }));
+  syncBuiltinESMExports();
+  assert.equal(restrictTokenFile('C:\\secret.token'), true);
+  assert.equal(spawnAcl.mock.callCount(), 1);
+  assert.equal(spawnAcl.mock.calls[0].arguments[0], 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
 });
 
 test('loadSharedToken creates and restricts a missing Windows token file', { skip: process.platform !== 'win32' }, () => {

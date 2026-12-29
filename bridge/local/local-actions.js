@@ -131,7 +131,8 @@ function comparablePath(file) {
   if (/^\\\\[?.]\\unc\\/i.test(value)) value = `\\\\${value.slice(8)}`;
   else if (/^\\\\[?.]\\[a-z]:\\/i.test(value)) value = value.slice(4);
   value = value.replace(/^\\\\(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)\\([a-z])\$(?=\\|$)/i, '$1:');
-  value = value.replace(/::\$DATA$/i, '');
+  value = value.replace(/:[^\\]*$/, '');
+  value = value.split('\\').map((component) => component.replace(/[ .]+$/, '')).join('\\');
   return pathKey(value);
 }
 

@@ -345,6 +345,7 @@ test('call_tool rejects invalid argument objects and done requires readable text
   assert.equal(extractAndValidateAction({ action: 'done', message: ' ', answer: 'answer' }).message, 'answer');
   assert.equal(extractAndValidateAction({ action: 'done', message: {}, answer: 'answer' }).message, 'answer');
   assert.equal(extractAndValidateAction({ action: 'done', message: [], answer: 'answer' }).message, 'answer');
+  assert.deepEqual(extractAndValidateAction({ action: 'done', message: ['answer'] }).message, ['answer']);
 });
 
 

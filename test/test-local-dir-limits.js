@@ -425,7 +425,11 @@ test('Windows alias writes to missing token files are rejected before creating a
     fs.rmSync(dir, { recursive: true, force: true });
   });
   for (const file of [token, `${token}.lock`]) {
-    for (const alias of [`${file}::$DATA`, `\\\\localhost\\${file[0]}$${file.slice(2)}`]) {
+    const aliases = [
+      `${file}::$DATA`, `${file}:named:$DATA`, `${file}:named`, `${file}:$DATA`,
+      `${file}.`, `${file} `, `\\\\localhost\\${file[0]}$${file.slice(2)}`,
+    ];
+    for (const alias of aliases) {
       await assert.rejects(runLocalAction({ action: 'write_file', path: alias, content: 'test' }, { scope: 'full' }), /protected bridge file/);
       assert.equal(fs.existsSync(file), false);
     }
