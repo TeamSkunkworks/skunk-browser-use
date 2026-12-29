@@ -2837,13 +2837,14 @@ test('cdp-controller.js export surface excludes removed dead re-exports', () => 
 
 test('extractTable and findSearch inject stored secrets only in isolated worlds and still mask main-world results', async () => {
   const secret = 'vault-isolated-only-secret-98765';
+  const shortSecret = 'ab12x';
   for (const contextId of [1, undefined]) {
     const controller = new CdpController();
     const target = { tabId: 1 };
     const scripts = [];
     controller.withSession = async (_tabId, work) => work(target);
     controller.storedSecretsByTab.set(1, new Map([[secret, 'secret']]));
-    controller.storedSecretValuesForTab = () => [secret];
+    controller.storedSecretValuesForTab = () => [secret, shortSecret];
     controller.scopeFor = async () => ({ target, ...(contextId ? { contextId } : {}) });
     controller.frameUrlForScope = async () => 'https://example.com/';
     controller.findInChildFrames = async () => null;
@@ -2882,16 +2883,17 @@ test('extractTable and findSearch inject stored secrets only in isolated worlds 
       return {
         ok: true,
         searchable: true,
-        template: `https://example.com/search/${secret}?q={query}`,
+        template: `https://example.com/search/${secret}/prefix${shortSecret}suffix?q={query}`,
         templateFrom: 'form',
         fields: [],
         toggles: [],
-        links: [{ ref: 1, text: `Search ${secret}`, href: `https://example.com/${secret}` }],
+        links: [{ ref: 1, text: `Search ${secret} prefix${shortSecret}suffix`, href: `https://example.com/${secret}` }],
       };
     };
     const searchResult = await controller.findSearch(1);
     assert.equal(searchResult.ok, true);
     assert.ok(!searchResult.detail.includes(secret));
+    assert.ok(!searchResult.detail.includes(shortSecret));
     assert.ok(searchResult.detail.includes('(filled, 32 chars)'));
     assert.equal(scripts[0].includes(secret), Boolean(contextId));
   }

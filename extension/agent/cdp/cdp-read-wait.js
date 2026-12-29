@@ -448,7 +448,7 @@ export async function findSearch(controller, tabId, { sourceAllowed } = {}) {
     if (!result?.ok) return formatFailedFrameResult(result, 'search_failed');
     const url = result.frame?.url || (hasSecrets ? await controller.frameUrlForScope(scoped) : '');
     const scrub = storedSecretScrubber(hasSecrets ? controller.storedSecretValuesForTab(tabId, url) : []);
-    const detail = scrub(formatSearchDetail(result));
+    const detail = scrub(formatSearchDetail(result, (value) => scrub(value, { fieldValue: true })));
     const unread = {
       ...(result.unreadFrames?.length ? { unreadFrames: result.unreadFrames } : {}),
       ...(result.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),

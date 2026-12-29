@@ -254,6 +254,7 @@ function testPublicPageUrl() {
   assert.strictEqual(publicPageUrl('http://localhost:8080/reset?token=SECRET#frag'), 'http://localhost:8080/reset');
   assert.strictEqual(publicPageUrl('https://example.com/?code=SECRET'), 'https://example.com/');
   assert.strictEqual(publicPageUrl('example.com/cb?code=SECRET'), 'example.com/cb');
+  assert.strictEqual(publicPageUrl('//user:pass@example.com/search'), '//example.com/search');
   assert.strictEqual(publicPageUrl('about:blank'), 'about:blank');
   assert.strictEqual(publicPageUrl('about:blank?foo=1#bar'), 'about:blank');
   assert.strictEqual(publicPageUrl('file:///C:/Users/Admin/test.html?foo=1#bar'), 'file:///C:/Users/Admin/test.html');
@@ -7679,8 +7680,8 @@ async function testPageReading() {
   });
   const unsafeLink = searchNode('A', { href: 'https://user:pass@example.com/search?q=1#access_token=TOKEN', 'data-agy-ref': '99' }, { innerText: 'Search Bearer abcdefghijklmnopqrstuvwxyz123456' });
   const tokenPathLink = searchNode('A', { href: 'https://example.com/search/sk_live_1234567890abcdef?q=1#frag', 'data-agy-ref': '100' }, { innerText: 'Token Search' });
-  const safeSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`)({ querySelectorAll: () => [unsafeLink, tokenPathLink] }, { ...searchWindow, location: { href: 'https://user:pass@example.com/?q=test#access_token=TOKEN' } });
-  assert.equal(safeSearch.template, 'https://example.com/?q={query}');
+  const safeSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`)({ querySelectorAll: () => [unsafeLink, tokenPathLink] }, { ...searchWindow, location: { href: 'https://user:pass@example.com/search/sk_live_1234567890abcdef?q=test#access_token=TOKEN' } });
+  assert.equal(safeSearch.template, 'https://example.com/search/(filled, 24 chars)?q={query}');
   assert.equal(safeSearch.links[0].href, 'https://example.com/search');
   assert.equal(safeSearch.links[0].text, 'Search Bearer (filled, 32 chars)');
   assert.equal(safeSearch.links[1].href, 'https://example.com/search/(filled, 24 chars)');
