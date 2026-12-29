@@ -996,18 +996,21 @@ export class CdpSessionManager {
         if (!urls.some((url) => url && url !== 'about:blank' && !mcpGoalHostAllowed(url, session.mcpNavigation.hosts))) return false;
         session.mcpNavigation.blocked++;
         this.forgetPopupTab(popupTabId);
-        if (typeof chrome.tabs?.remove === 'function') await ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
+        if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') await ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
         if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
         return true;
       };
       if (await rejectDisallowed([this.popupTabUrls?.get(popupTabId)])) return;
       await this.enableMcpNavigation(session.mcpNavigation, target).catch(logIgnored);
-      if (typeof chrome.tabs?.get === 'function') {
+      if (typeof chrome !== 'undefined' && typeof chrome.tabs?.get === 'function') {
         const tab = await ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null);
-        if (this.session !== session || !this.popupTabs.has(popupTabId)) return;
+        if (this.session !== session || !this.popupTabs.has(popupTabId)) {
+          if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+          return;
+        }
         if (await rejectDisallowed([tab?.url, tab?.pendingUrl])) return;
         const tabUrl = tab?.pendingUrl || tab?.url;
-        if (tabUrl) this.popupTabUrls.set(popupTabId, tabUrl);
+        if (tabUrl) this.popupTabUrls?.set(popupTabId, tabUrl);
       }
     } else if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
