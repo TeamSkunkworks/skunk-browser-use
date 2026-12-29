@@ -85,6 +85,7 @@ test('all', () => assert.equal(zeta() + alpha() + beta(), 7));
   }));
   const summary = join(cwd, 'summary.md');
   const env = { ...process.env, GITHUB_STEP_SUMMARY: summary };
+  delete env.GITHUB_OUTPUT;
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, [script], { cwd, encoding: 'utf8', env });
   assert.equal(result.status, 0, result.stdout + result.stderr);

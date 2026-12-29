@@ -28,8 +28,7 @@ function findRemoteDownloads(lines) {
 
 const ALLOWED_RUNNERS = new Set([
   'ubuntu-latest',
-  'free-tier-amd-2',
-  '[self-hosted, Windows, X64]',
+  'windows-latest',
 ]);
 
 function findDisallowedRunners(lines) {
@@ -67,10 +66,15 @@ test('runner guard detects disallowed runner labels', () => {
     '"runs-on": self-hosted',
     "'runs-on': free-tier-amd-22",
     'runs-on: ubuntu-latest',
-    'runs-on: free-tier-amd-2',
+    'runs-on: windows-latest',
     'runs-on: [self-hosted, Windows, X64]',
+    'runs-on: free-tier-amd-2',
+    'runs-on: macos-latest',
   ].map((text, index) => ({ location: `sample.yml:${index + 1}`, text }));
-  assert.deepStrictEqual(findDisallowedRunners(lines), lines.slice(0, 3).map(({ location, text }) => `${location}: ${text}`));
+  assert.deepStrictEqual(
+    findDisallowedRunners(lines),
+    [lines[0], lines[1], lines[2], lines[5], lines[6], lines[7]].map(({ location, text }) => `${location}: ${text}`),
+  );
 });
 
 test('runner guard rejects block syntax rather than skipping its labels', () => {

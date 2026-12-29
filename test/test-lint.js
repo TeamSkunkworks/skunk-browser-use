@@ -168,7 +168,7 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['test/module.js', "import { fileURLToPath } from 'node:url'; fileURLToPath(new URL('../scripts/run-tests.js', import.meta.url));", 'no-restricted-syntax'],
     ['extension/build-identity.js', "await import('node:url');", 'no-restricted-syntax'],
     ['bridge/core/main-module.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
-    ['scripts/merge-pr.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
+    ['scripts/module.js', "import { fileURLToPath } from 'node:url'; export const f = (u) => fileURLToPath(u);"],
     ['test/module.js', "export const u = new URL('./fixture.js', import.meta.url);"],
   ];
 
