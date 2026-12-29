@@ -1094,6 +1094,40 @@ test('savePdf returns on read abort without waiting for the stream close respons
   ]), { message: 'CDP command aborted', isAborted: true });
   assert.deepEqual(closeRequests, [{ target, params: { handle: 'pdf-stream' } }]);
 });
+
+test('savePdf propagates abort while waiting for target info through the attached session', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const controller = new CdpController();
+  const target = { tabId: 42 };
+  controller.session = { target, tabId: target.tabId };
+  const abort = new AbortController();
+  const calls = [];
+  let replyToInfo;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, _params, cb) => {
+        calls.push(method);
+        if (method === 'Page.printToPDF') cb({ stream: 'pdf-stream' });
+        else if (method === 'IO.read') cb({ data: '%PDF', eof: true });
+        else if (method === 'Target.getTargetInfo') {
+          replyToInfo = cb;
+          abort.abort();
+        } else cb({});
+      },
+    },
+  };
+  const result = controller.savePdf(target.tabId, { signal: abort.signal });
+  await assert.rejects(Promise.race([
+    result,
+    new Promise((resolve) => setImmediate(resolve, 'still waiting for target info')),
+  ]), { message: 'CDP command aborted', isAborted: true });
+  replyToInfo({ targetInfo: { url: 'https://example.com/', title: 'Example' } });
+  assert.deepEqual(calls, ['Page.printToPDF', 'IO.read', 'IO.close', 'Target.getTargetInfo']);
+  assert.deepEqual(controller.downloads, []);
+});
+
 test('child-frame timeouts stop scheduling at the shared deadline and concurrency cap', async (t) => {
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });
