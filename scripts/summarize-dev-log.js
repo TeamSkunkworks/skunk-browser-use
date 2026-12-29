@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { isMainModule } from '../bridge/core/main-module.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLogFilePath, effectiveDevLogFilePath, knownErrorType } from '../bridge/core/dev-log.js';
+import { RUN_END_OUTCOMES } from '../bridge/core/dev-log-support-schema.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
 import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
 
@@ -66,7 +67,7 @@ function addTurnUsage(ordered, cumulativeUsage) {
     if (unitMismatchBefore) step.affectedByUnitMismatch = true;
     const total = step.retried && step.phase !== 'plan' ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
       key,
-      key === 'tokens' ? step.usage.thinkingTokens : step.usage[key],
+      key === 'tokens' ? step.usage.thinkingTokens ?? step.reasoningTokens : step.usage[key],
     ])) : step.reasoning ? { tokens: step.reasoningTokens } : null;
     step.turn = Object.fromEntries(tokenKeys.map((key) => [key, total ? turnDelta(total[key], previous?.[key]) : null]));
     previous = total;
@@ -318,7 +319,6 @@ export function formatSummary(summary) {
 }
 
 const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
-const runEndOutcomes = new Set(['done', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
 const queryPhases = new Set(['plan', 'action', 'correction']);
 const usageFields = ['totalInputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 const attemptErrorType = (event) => knownErrorType(event.data?.errorType) || knownErrorType(event.errorType) || 'unclassified';
@@ -348,7 +348,7 @@ export async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
         runEnds.set(event.runId, {
           endedAtMs,
           connectionLost,
-          outcome: !connectionLost && runEndOutcomes.has(event.data?.outcome) ? event.data.outcome : null,
+          outcome: !connectionLost && RUN_END_OUTCOMES.has(event.data?.outcome) ? event.data.outcome : null,
           preQueryFailure: !connectionLost && event.data?.outcome === 'error' ? supportPreQueryFailure(event.data.preQueryFailure) : undefined,
           steps: !connectionLost && Number.isInteger(event.data?.steps) && event.data.steps >= 0 ? event.data.steps : null,
           step: !connectionLost && Number.isInteger(event.step) && event.step >= 0 ? event.step : null,
@@ -516,9 +516,12 @@ export async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   return { runs, malformed, unmatchedLateReports, executionCounts };
 }
 
+const PANEL_OUTCOME_CATEGORIES = ['완료', '중지', '상한', '확인 필요', '실패', '미완료', '미확인', '연결 상실'];
+
 function panelOutcomeCategory(run) {
   if (run.panel?.connectionLost) return '연결 상실';
   const outcome = run.panel?.outcome || null;
+  if (outcome === 'incomplete') return '미완료';
   if (outcome === 'done') return '완료';
   if (outcome === 'stopped') return '중지';
   if (outcome === 'needs_confirm') return '확인 필요';
@@ -528,7 +531,7 @@ function panelOutcomeCategory(run) {
 }
 
 export function formatRunUsage({ runs, malformed, unmatchedLateReports, executionCounts }, { since = -Infinity } = {}) {
-  const panelCounts = { '완료': 0, '중지': 0, '상한': 0, '확인 필요': 0, '실패': 0, '미확인': 0, '연결 상실': 0 };
+  const panelCounts = Object.fromEntries(PANEL_OUTCOME_CATEGORIES.map((category) => [category, 0]));
   for (const run of runs.values()) panelCounts[panelOutcomeCategory(run)]++;
   const malformedWarning = Number.isFinite(since)
     ? `경고: 잘못된 JSON 줄 ${malformed}개를 건너뛰었습니다. 손상된 줄은 시각을 알 수 없어 --since 이전 기록도 건수에 포함될 수 있으며, 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다.`
@@ -538,7 +541,7 @@ export function formatRunUsage({ runs, malformed, unmatchedLateReports, executio
     ...(unmatchedLateReports ? [`경고: 원래 시도를 찾지 못한 후행 사용량 기록 ${unmatchedLateReports}건은 합계에서 제외했습니다.`] : []),
     `브리지 done 수락률: ${reportingRate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
     '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
-    `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건, 연결 상실 ${panelCounts['연결 상실']}건`,
+    `패널 최종 상태: ${PANEL_OUTCOME_CATEGORIES.map((category) => `${category} ${panelCounts[category]}건`).join(', ')}`,
     '패널 완료도 브라우저 실제 결과를 검증한 성공으로 표시하지 않습니다. 연결만 끊긴 실행은 연결 상실로, 종료나 연결 상실 기록이 없는 실행은 미확인으로 둡니다. 단계 수는 패널이 종료 신호와 함께 보낸 값만 표시합니다.',
     ...(executionCounts.size ? [
       `브라우저 액션: ${[...executionCounts].sort().map(([key, count]) => `${key} ${count}건`).join(', ')}`,
