@@ -4,7 +4,7 @@ import { validateResultSchema } from '../../extension/shared/result-schema.js';
 import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_MIN, HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, rpcError } from '../../extension/mcp/mcp-shared.js';
 
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
-const MCP_SERVER_NAME = 'agy-browser-use';
+const MCP_SERVER_NAME = 'skunk-browser-use';
 const MCP_SERVER_VERSION = packageInfo.version;
 export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const DENIED_MCP_TOOLS = Object.freeze([
@@ -97,7 +97,7 @@ export const MCP_TOOLS = Object.freeze([
 ]);
 
 const MCP_INSTRUCTIONS = [
-  'Open the agy-browser-use side panel before calling tools.',
+  'Open the skunk-browser-use side panel before calling tools.',
   'Only list_shortcuts, run_shortcut, run_goal, cancel_run, get_run_status, get_run_history, and observe_current_tab are available.',
   'list_shortcuts and prompts/list return command, title, and placeholder names only. Prompt bodies and placeholder defaults are not exported. prompts.listChanged is false; list again after shortcut changes.',
   'Runs use browser scope, appear in the panel, and only one run may be active. Goals without allowedHosts stay in the current tab.',
