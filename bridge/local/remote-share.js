@@ -474,6 +474,7 @@ async function readPosixMounts(loadMounts = loadPosixMounts) {
 function findPosixMount(targetPath, mounts) {
   if (!Array.isArray(mounts) || mounts.length === 0) return null;
   let best = null;
+  let bestExact = false;
   const comparable = (value) => process.platform === 'darwin' ? value.toLowerCase() : value;
   const target = comparable(targetPath);
   for (const entry of mounts) {
@@ -482,8 +483,13 @@ function findPosixMount(targetPath, mounts) {
     if (!mp.startsWith('/')) continue;
     const candidate = comparable(mp);
     if (mp === '/' || target === candidate || target.startsWith(`${candidate}/`)) {
-      if (!best || mp.length >= best.mountPoint.length) {
+      const exact = mp === '/' || targetPath === mp || targetPath.startsWith(`${mp}/`);
+      const preferredTie = best && mp.length === best.mountPoint.length
+        && ((exact && !bestExact) || (exact === bestExact
+          && (mp === best.mountPoint || posixMountEntryAccess(entry) !== 'local')));
+      if (!best || mp.length > best.mountPoint.length || preferredTie) {
         best = { ...entry, mountPoint: mp };
+        bestExact = exact;
       }
     }
   }

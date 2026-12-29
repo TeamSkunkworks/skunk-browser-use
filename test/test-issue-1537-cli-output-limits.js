@@ -333,7 +333,7 @@ test('Windows agy wrapper has space for deep installation paths and ordinary loc
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
   Object.defineProperty(process, 'platform', { value: 'win32' });
   try {
-    for (const scope of ['full', 'local-read']) {
+    for (const scope of ['full', 'local-read', 'computer']) {
       const agyPath = `C:\\${'folder\\'.repeat(30)}agy.cmd`;
       const session = new AgySession({ agyPath, scope, model: 'gemini-3.8-flash-high' });
       assert.doesNotThrow(() => agyLaunch(agyPath, session.args(), 'win32'));

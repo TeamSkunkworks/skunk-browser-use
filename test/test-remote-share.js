@@ -298,3 +298,18 @@ test('macOS drive mount comparison treats differently cased remote mount names a
   const mounts = async () => [{ mountPoint: '/', fsType: 'apfs', local: true }, { mountPoint: '/Volumes/Share', fsType: 'smbfs' }];
   assert.equal(await posixPathAccess('/volumes/share/file.txt', mounts), 'remote');
 });
+
+test('macOS prefers exact casing for distinct mounts and blocks ambiguous remote aliases', async (t) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  t.after(() => Object.defineProperty(process, 'platform', { value: platform }));
+  const root = { mountPoint: '/', fsType: 'apfs', local: true };
+  const local = { mountPoint: '/Volumes/Share', fsType: 'apfs', local: true };
+  const remote = { mountPoint: '/Volumes/share', fsType: 'smbfs' };
+  for (const entries of [[root, remote, local], [root, local, remote]]) {
+    const mounts = async () => entries;
+    assert.equal(await posixPathAccess('/Volumes/share/file.txt', mounts), 'remote');
+    assert.equal(await posixPathAccess('/Volumes/Share/file.txt', mounts), 'local');
+    assert.equal(await posixPathAccess('/volumes/SHARE/file.txt', mounts), 'remote');
+  }
+});
