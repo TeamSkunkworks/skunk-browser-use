@@ -84,7 +84,6 @@
     "test/test-issue-1546-chromium125.js",
     "test/test-workflow-pinning.js",
     "test/test-check-docs.js",
-    "test/test-merge-pr.js",
     "test/test-site-notes.js",
     "test/test-issue-1537-cli-output-limits.js",
     "test/test-connection-diagnostics.js",
@@ -124,7 +123,8 @@
     "test/test-issue-2197-cli-path.js",
     "test/test-issue-2208-element-delta.js",
     "test/test-issue-2248-mcp-batch.js",
-    "test/test-issue-2257-resume-button.js"
+    "test/test-issue-2257-resume-button.js",
+    "test/test-issue-2433-nested-modal-scope.js"
   ],
   "chromium": [
     "test/test-wait-deadline-chromium.js",
@@ -141,8 +141,7 @@
   "separate": {
     "docs": [
       "test/test-check-docs.js",
-      "test/test-workflow-pinning.js",
-      "test/test-merge-pr.js"
+      "test/test-workflow-pinning.js"
     ],
     "tooling": [
       "test/test-lint.js",

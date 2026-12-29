@@ -19,18 +19,15 @@
   - `npm test`
   - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
   - 마크다운만 바꾼 경우 `node scripts/check-docs.js`
-  - `CI` 워크플로(`.github/workflows/ci.yml`)의 `security` 작업은 모든 `main` 대상 PR에서 TruffleHog 시크릿 스캔과 OSV-Scanner 의존성 검사를 실행하며, `scripts/merge-pr.js`의 필수 검사에 포함됩니다. `npm run lint`는 `eval`, 비리터럴 `child_process.exec()` 등 `eslint-plugin-security` 규칙도 함께 검사합니다.
+  - `CI` 워크플로(`.github/workflows/ci.yml`)의 `security` 작업은 모든 `main` 대상 PR에서 TruffleHog 시크릿 스캔과 OSV-Scanner 의존성 검사를 실행하고, `codeql` 작업(`Analyze (actions)`, `Analyze (javascript-typescript)`)은 CodeQL 보안 스캔을 실행합니다. `npm run lint`는 `eval`, 비리터럴 `child_process.exec()` 등 `eslint-plugin-security` 규칙도 함께 검사합니다.
 - 보안 린트 경고 규칙(`security/detect-possible-timing-attacks`, `security/detect-unsafe-regex`, `security/detect-non-literal-regexp`)은 아래 기준으로 관리합니다.
   - **경고 유지 기준**: 오탐을 검토할 수 있도록 세 규칙은 `warn`으로 유지합니다. PR에서 `npm run lint`에 새 경고가 생기면 비밀 값 비교인지, 외부 입력으로 정규식을 만들거나 긴 문자열에 적용하는지 확인합니다. 실제 위험은 수정하고, 오탐은 PR 본문에 판단 근거를 남깁니다.
   - **분기 점검 기준**: 보안 린트 규칙이나 플러그인을 변경할 때와 분기마다 전체 경고를 다시 검토합니다. 기존 오탐을 파일별로 설명할 수 있고 새 경고를 실패로 처리해도 될 때 `error` 승격과 명시적 예외를 검토합니다.
   - **`security/detect-possible-timing-attacks` 기존 오탐 3건**: `bridge-client.js`의 토큰 교체 전 동일 값 확인, `agent-loop.js`의 CDP 세션 토큰 `null` 확인, `test/run-tests.js`의 `*` 셀렉터 비교입니다(정규식 규칙 경고를 제외한 타이밍 규칙 한정).
-- `.github/workflows/ci.yml`의 `changes`와 `security`는 항상 필수이며, `changes` 작업의 코드 경로 필터에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`, `chromium-125`가 통과해야 머지합니다. 그 경로 밖 파일만 바뀌면 이 네 검사는 시작되지 않고 `docs`가 필수 검사입니다. 둘 다 바뀌면 일곱 검사가 모두 통과해야 합니다. 검사가 없으면 머지하지 않습니다. 단계를 실행하지 않은 0단계 실패, 마지막 실행의 대기·취소, 워크플로 정의나 CI가 실행하는 npm 스크립트가 base와 다른 경우, 검사기나 `package.json`의 merge 진입점이 base와 다른 경우, 머지 직전 재조회에서 HEAD나 base 커밋 변경을 확인한 경우에도 일반 명령은 머지하지 않습니다. 필요한 검사는 base 커밋의 워크플로로 정합니다. 표시 이름이 같은 다른 워크플로 파일은 검사로 보지 않습니다.
-- 머지는 README의 "CI 및 머지 절차"를 따릅니다. PR 체크아웃 밖에서 신뢰하는 `main`의 검사기를 임시 파일로 내려받아 `node`로 직접 실행합니다. 워크플로, 검사기, merge 진입점 또는 CI가 실행하는 npm 스크립트가 바뀌면 차이를 검토한 뒤 같은 명령에 `--bootstrap <baseSHA>:<headSHA>`를 전달합니다. 바뀐 CI 스크립트로 실행한 검사는 bootstrap에서도 인정하지 않습니다. PR HEAD 검사기는 실행하지 않습니다. base에 검사기가 없는 최초 설치는 자동 머지하지 않고 저장소 관리자가 README의 최초 설치 절차를 따릅니다.
-- bootstrap으로 `security`를 건너뛸 수 없습니다. 통합 `security` 작업이나 신뢰 입력을 바꾸거나 base에 항상 실행하는 `security` 작업이 없으면 README의 최초 설치 절차를 따릅니다. 별도 `.github/workflows/security.yml`을 추가하거나 바꿔도 그 결과는 `ci.yml`의 `security` 결과를 대신하지 않습니다.
-- 워크플로 전환 PR이나 `scripts/*`, `test/*`, `.github/workflows/ci.yml` 공통부(`changes` 잡 등)처럼 신뢰 입력이 바뀌어 `--bootstrap` 실행 시 `no-unchanged-checks`로 중단되는 경우, 저장소 관리자가 아래 검증을 직접 확인한 뒤 `gh pr merge <PR번호> --squash --match-head-commit <headSHA>`(또는 GitHub 웹의 Merge 버튼)로 수동 머지합니다.
-  1. PR의 변경 차이를 검토하고 GitHub Actions `CI` 워크플로의 모든 해당 잡(`changes`, `security`, 변경 범위에 따른 `lint`/`test (24)`/`test-windows`/`chromium-125`/`docs`)이 현재 HEAD에서 통과했는지 확인합니다.
-  2. 로컬에서 변경 범위에 맞는 검증(`node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js`, `node scripts/check-docs.js`, 필요 시 `npm run lint`·`npm test`)을 실행해 통과를 확인합니다.
-- 비공개 저장소의 현재 플랜은 브랜치 보호로 필수 검사를 강제할 수 없습니다. 마지막 base·CI 작업 조회와 GitHub 머지 요청은 원자적이지 않습니다. 조회 직후 base가 바뀌거나 같은 HEAD에서 CI 재실행이 시작되면, `--match-head-commit`은 HEAD만 고정하므로 새 base에 머지되거나 이전 CI 성공으로 머지될 수 있습니다. 이 경합까지 막으려면 GitHub가 머지 시점에 필수 검사를 강제하거나 merge queue에서 검사해야 합니다. GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사도 건너뛸 수 있습니다. README의 최초 설치 절차와 위의 `no-unchanged-checks` 관리자 수동 머지 절차 외에는 이 경로를 사용하지 마세요. PR 본문에는 실행한 로컬 명령과 결과를 적습니다.
+- `.github/workflows/ci.yml`의 `changes`, `security`, `codeql`(`Analyze (actions)`, `Analyze (javascript-typescript)`) 작업은 모든 `main` 대상 PR에서 실행합니다. `changes`의 코드 경로 필터에 해당하는 파일을 수정하면 `lint`, `test (24)`, `test-windows`, `chromium-125`가 추가되고, 필터 밖 파일만 수정하면 `docs`가 실행됩니다. 두 범위 모두 바꾸면 모든 검사를 실행합니다.
+- 공개 저장소이므로 별도의 로컬 머지 스크립트를 두지 않고 GitHub Branch Protection / Rulesets로 필수 검사를 강제합니다. 최신 HEAD에서 필수 검사가 통과했는지 확인한 뒤 GitHub에서 머지합니다.
+- `chromium-125`와 `codeql` 작업은 매주 월요일 04:23 UTC(`cron: '23 4 * * 1'`)와 `workflow_dispatch`에서도 실행합니다.
+- PR 본문에는 실행한 로컬 명령과 결과를 적습니다.
 - `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
 
 ## 모듈 분리 기준
