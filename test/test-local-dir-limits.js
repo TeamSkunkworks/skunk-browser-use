@@ -143,7 +143,7 @@ test('write_file rejects a symlink swapped in at open on POSIX', {
 });
 
 test('write_file checks the opened file identity before truncating a protected hardlink', async (t) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-write-hardlink-')));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'local-write-hardlink-')));
   const file = path.join(dir, 'file.txt');
   const token = path.join(dir, 'custom.token');
   const lock = `${token}.lock`;

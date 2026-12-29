@@ -44,9 +44,12 @@ export function createInteractionScope(options = {}) {
 
   function viewportSize(doc, fallback = Infinity) {
     const view = doc.defaultView;
+    const isQuirks = doc.compatMode === 'BackCompat';
+    const rootWidth = isQuirks ? undefined : doc.documentElement?.clientWidth;
+    const rootHeight = isQuirks ? undefined : doc.documentElement?.clientHeight;
     return {
-      width: [doc.documentElement?.clientWidth, view?.visualViewport?.width, view?.innerWidth].find((value) => value > 0) ?? fallback,
-      height: [doc.documentElement?.clientHeight, view?.visualViewport?.height, view?.innerHeight].find((value) => value > 0) ?? fallback,
+      width: [rootWidth, view?.visualViewport?.width, view?.innerWidth].find((value) => value > 0) ?? fallback,
+      height: [rootHeight, view?.visualViewport?.height, view?.innerHeight].find((value) => value > 0) ?? fallback,
     };
   }
 
