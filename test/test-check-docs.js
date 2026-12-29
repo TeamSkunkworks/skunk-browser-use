@@ -117,12 +117,20 @@ test('relative links accept balanced parentheses and angle destinations', () => 
   assert.deepEqual(links(text, (target) => found.has(target)), ['README.md: broken link docs/missing_(1).md', 'README.md: broken link docs/missing_(1).md']);
 });
 
+test('unclosed angle destination does not swallow links before a later line', () => {
+  const text = [
+    '[broken](<a.md) [ok](missing.md)',
+    '> quote)',
+  ].join('\n');
+  assert.deepEqual(links(text, () => false), ['README.md: broken link missing.md']);
+});
+
 test('dot-prefixed paths inside the repository are distinct from parent paths', () => {
   const seen = [];
-  assert.deepEqual(links('[ok](..notes.md) [ok](..folder/a.md) [out](../outside.md)', (target) => {
+  assert.deepEqual(links('[ok](..notes.md) [ok](..folder/a.md) [parent](..) [out](../outside.md)', (target) => {
     seen.push(target);
     return true;
-  }), ['README.md: broken link ../outside.md']);
+  }), ['README.md: broken link ..', 'README.md: broken link ../outside.md']);
   assert.deepEqual(seen, [path.join(ROOT, '..notes.md'), path.join(ROOT, '..folder', 'a.md')]);
 });
 

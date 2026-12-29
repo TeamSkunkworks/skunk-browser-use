@@ -61,20 +61,23 @@ function stripInlineCode(text) {
 
 function* linkMatches(text) {
   const pattern = /!?\[([^\]]*)\]\(/g;
+  const titlePattern = /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=\s*\))/y;
   let match;
   while ((match = pattern.exec(text))) {
     const start = pattern.lastIndex;
     let cursor = start;
     while (/\s/.test(text[cursor] ?? '')) cursor++;
     if (text[cursor] === '<') {
-      cursor = text.indexOf('>', cursor + 1);
-      if (cursor === -1) continue;
-      cursor++;
+      const lineEnd = text.indexOf('\n', cursor + 1);
+      const close = text.indexOf('>', cursor + 1);
+      if (close === -1 || (lineEnd !== -1 && close > lineEnd)) continue;
+      cursor = close + 1;
     }
     let depth = 1;
     for (; cursor < text.length; cursor++) {
-      if (depth === 1 && /\s/.test(text[cursor - 1] ?? '') && ['"', "'"].includes(text[cursor])) {
-        const title = text.slice(cursor).match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=\s*\))/);
+      if (depth === 1 && /\s/.test(text[cursor - 1] ?? '') && (text[cursor] === '"' || text[cursor] === "'")) {
+        titlePattern.lastIndex = cursor;
+        const title = titlePattern.exec(text);
         if (title) {
           cursor += title[0].length - 1;
           continue;
