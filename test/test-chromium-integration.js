@@ -7249,7 +7249,7 @@ run('logs: history.back()으로 Cache-Control no-store 문서로 돌아가면 �
     await Promise.all([
       mainFrameNavigated,
       page.waitForURL(`${base}/log-document-a-no-store`),
-      page.evaluate(() => history.back()),
+      page.goBack(),
     ]);
 
     assert.equal(await page.evaluate(() => Boolean(window.__bfcacheRestored)), false);
