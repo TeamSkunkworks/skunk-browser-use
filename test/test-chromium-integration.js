@@ -7332,6 +7332,13 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     }, page.url());
 
     const iframeBody = page.locator('iframe').contentFrame().locator('body');
+    const waitForIframeConsole = () => waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.oopifConsole;
+      return [...ctl.childSessions.values()].some((child) => child.type === 'iframe' &&
+        child.documentLoaderId === ctl.mainDocumentLoaderId &&
+        [...ctl.executionContextOrigins.keys()].some((key) => key.startsWith(`${child.sessionId}\0`)));
+    }), 'OOPIF 콘솔 세션이 준비되지 않았습니다');
+    await waitForIframeConsole();
     await iframeBody.evaluate(() => {
       console.log('OOPIF_IMMEDIATE');
       setTimeout(() => {
@@ -7347,6 +7354,7 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다', 10000);
 
     await page.goto(base + '/iframe-cross-host?document=b');
+    await waitForIframeConsole();
     await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
     await waitUntil(() => extensionPage.evaluate(() => globalThis.oopifConsole.ctl.consoleDetail().includes('log: OOPIF_CURRENT')),
       '현재 OOPIF의 콘솔 로그를 받지 못했습니다');
@@ -9218,7 +9226,7 @@ run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
-  }));
+  }), { serial: true });
 
 run('업로드: 존재하지 않는 파일이나 디렉터리를 일반 file input에 올리면 file_not_found를 반환하고 입력을 비운다', () =>
   withController('/quiet', async ({ page, ctl }) => {
