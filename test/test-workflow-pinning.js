@@ -82,6 +82,7 @@ function collectPinnedSha256EnvVars(lines) {
   const scopedKeys = new Set();
   let inWorkflowEnv = false;
   for (const { text } of lines) {
+    if (/^\s*#/.test(text)) continue;
     if (/^\S/.test(text)) {
       inWorkflowEnv = /^env:\s*(?:#.*)?$/.test(text);
       continue;
@@ -105,9 +106,13 @@ function hasPinnedSha256Verification(blockText, pinnedSha256EnvVars) {
   const comparesDigest = /\bif\s+not\s+hmac\.compare_digest\s*\(|\bsha256sum\s+-c\b/.test(blockText);
   if (!computesSha256 || !comparesDigest) return false;
   if (/\b[0-9a-f]{64}\b/i.test(blockText)) return true;
-  return [...pinnedSha256EnvVars].some(
-    (name) => blockText.includes(`$${name}`) || blockText.includes(`\${${name}}`),
+  const referencedVars = new Set(
+    Array.from(
+      blockText.matchAll(/\$(?:\{([A-Z][A-Z0-9_]*)\}|([A-Z][A-Z0-9_]*)\b)/g),
+      (match) => match[1] ?? match[2],
+    ),
   );
+  return [...pinnedSha256EnvVars].some((name) => referencedVars.has(name));
 }
 
 function findRemoteDownloads(lines) {
@@ -285,6 +290,10 @@ jobs:
   assert.ok(findRemoteDownloads(toLines(hashOnly)).length > 0);
   const ignoredComparison = hashOnly.replace('print(digest, "$OMP_RELEASE_SHA256")', 'hmac.compare_digest(digest, "$OMP_RELEASE_SHA256")');
   assert.ok(findRemoteDownloads(toLines(ignoredComparison)).length > 0);
+  const withTopLevelComment = verified.replace('env:\n', 'env:\n# pinned release digest\n');
+  assert.deepStrictEqual(findRemoteDownloads(toLines(withTopLevelComment)), []);
+  const prefixMismatchVar = verified.replaceAll('$OMP_RELEASE_SHA256', '$OMP_RELEASE_SHA256_EXTRA');
+  assert.ok(findRemoteDownloads(toLines(prefixMismatchVar)).length > 0);
   const otherJobHash = missingShaEnv + `
   other-job:
     env:
