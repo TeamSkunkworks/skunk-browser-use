@@ -2834,3 +2834,52 @@ test('cdp-controller.js export surface excludes removed dead re-exports', () => 
     'splitKeyCombo',
   ]);
 });
+
+test('extractTable and findSearch inject stored secrets only in isolated worlds and still mask main-world results', async () => {
+  const secret = 'vault-isolated-only-secret-98765';
+  for (const contextId of [1, undefined]) {
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    const scripts = [];
+    controller.withSession = async (_tabId, work) => work(target);
+    controller.storedSecretsByTab.set(1, new Map([[secret, 'secret']]));
+    controller.storedSecretValuesForTab = () => [secret];
+    controller.scopeFor = async () => ({ target, ...(contextId ? { contextId } : {}) });
+    controller.frameUrlForScope = async () => 'https://example.com/';
+    controller.findInChildFrames = async () => null;
+
+    controller.evaluateScoped = async (_target, _options, script, scope) => {
+      scripts.push(typeof script === 'function' ? await script(scope, 'https://example.com/') : script);
+      return {
+        ok: true,
+        source: 'page',
+        paging: { total: 1, digest: '00000000' },
+        table: { headers: ['Name'], rows: [[`user ${secret}`]] },
+      };
+    };
+    const tableResult = await controller.extractTable(1, { format: 'tsv' });
+    assert.equal(tableResult.ok, true);
+    assert.ok(!tableResult.detail.includes(secret));
+    assert.ok(tableResult.detail.includes('(filled, 32 chars)'));
+    assert.equal(scripts[0].includes(secret), Boolean(contextId));
+
+    scripts.length = 0;
+    controller.evaluateScoped = async (_target, _options, script, scope) => {
+      scripts.push(typeof script === 'function' ? await script(scope, 'https://example.com/') : script);
+      return {
+        ok: true,
+        searchable: true,
+        template: `https://example.com/search/${secret}?q={query}`,
+        templateFrom: 'form',
+        fields: [],
+        toggles: [],
+        links: [{ ref: 1, text: `Search ${secret}`, href: `https://example.com/${secret}` }],
+      };
+    };
+    const searchResult = await controller.findSearch(1);
+    assert.equal(searchResult.ok, true);
+    assert.ok(!searchResult.detail.includes(secret));
+    assert.ok(searchResult.detail.includes('(filled, 32 chars)'));
+    assert.equal(scripts[0].includes(secret), Boolean(contextId));
+  }
+});

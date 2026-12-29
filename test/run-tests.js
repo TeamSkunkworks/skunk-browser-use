@@ -6908,6 +6908,19 @@ async function testPageReading() {
     tableDocument([htmlTable]), {}, () => ({ display: 'table-row' }),
   );
   assert.equal(secretExtract.table.rows[0][0], '(filled, 8 chars)');
+  const puaSecretTable = {
+    tagName: 'TABLE',
+    parentElement: tableBody,
+    getAttribute: () => null,
+    rows: [
+      tableRow([tableCell('Name', 'TH'), tableCell('Score', 'TH')]),
+      tableRow([tableCell('Ann\uE000  Lee'), tableCell('10')]),
+    ],
+  };
+  const puaSecretExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript(undefined, { storedSecretValues: ['Ann  Lee'] })}`)(
+    tableDocument([puaSecretTable]), {}, () => ({ display: 'table-row' }),
+  );
+  assert.equal(puaSecretExtract.table.rows[0][0], '(filled, 8 chars)');
 
   const shadowHost = { tagName: 'DIV', parentElement: tableBody };
   const modal = {
@@ -7664,10 +7677,12 @@ async function testPageReading() {
     ...props,
   });
   const unsafeLink = searchNode('A', { href: 'https://user:pass@example.com/search?q=1#access_token=TOKEN', 'data-agy-ref': '99' }, { innerText: 'Search Bearer abcdefghijklmnopqrstuvwxyz123456' });
-  const safeSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`)({ querySelectorAll: () => [unsafeLink] }, { ...searchWindow, location: { href: 'https://user:pass@example.com/?q=test#access_token=TOKEN' } });
+  const tokenPathLink = searchNode('A', { href: 'https://example.com/search/sk_live_1234567890abcdef?q=1#frag', 'data-agy-ref': '100' }, { innerText: 'Token Search' });
+  const safeSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`)({ querySelectorAll: () => [unsafeLink, tokenPathLink] }, { ...searchWindow, location: { href: 'https://user:pass@example.com/?q=test#access_token=TOKEN' } });
   assert.equal(safeSearch.template, 'https://example.com/?q={query}');
   assert.equal(safeSearch.links[0].href, 'https://example.com/search');
   assert.equal(safeSearch.links[0].text, 'Search Bearer (filled, 32 chars)');
+  assert.equal(safeSearch.links[1].href, 'https://example.com/search/(filled, 24 chars)');
   const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
   const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
   const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });

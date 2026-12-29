@@ -589,8 +589,8 @@ export function buildExtractTableScript(ref, options = {}) {
     let columnsBounded = false;
     const cellText = (node) => {
       if (tableSensitive || insideFilteredControl(node)) return { text: '', clipped: false };
-      const source = scrubCell(cellSource(node), { fieldValue: true });
-      const normalized = stripPrivateUse(source).replace(/\\s+/g, ' ').trim();
+      const source = scrubCell(stripPrivateUse(cellSource(node)), { fieldValue: true });
+      const normalized = source.replace(/\\s+/g, ' ').trim();
       const text = maskSensitivePlainText(redactSensitiveBodyText(normalized));
       if (text.length <= MAX_CELL_CHARS) return { text, clipped: false };
       return { text: clipText(text, MAX_CELL_CHARS), clipped: true };
@@ -1167,7 +1167,7 @@ export function buildFindSearchScript(storedSecretValues = []) {
       const text = clipText(safeText((typeof el.innerText === 'string' ? el.innerText : el.textContent) || labelOf(el)), 60);
       const href = (el.getAttribute && el.getAttribute('href')) || '';
       if (tag === 'A' && href && links.length < 5 && /search|검색|찾기/i.test(text + ' ' + href) && searchCandidateShown(el)) {
-        links.push({ ref: refOf(el), text, href: clipText(scrub(publicPageUrl(href)), 180) });
+        links.push({ ref: refOf(el), text, href: clipText(redactSensitiveBodyText(scrub(publicPageUrl(href))), 180) });
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');

@@ -299,7 +299,7 @@ for (const emptyResult of [null, undefined]) {
 
 
 test('invalid native color and range values are rejected before input events', async () => {
-  for (const [type, value, requested] of [['color', '#123456', '#fff'], ['color', '#123456', 'red'], ['range', '20', 'abc'], ['range', '20', 'Infinity'], ['range', '20', ''], ['range', '20', '0x20']]) {
+  for (const [type, value, requested] of [['color', '#123456', '#fff'], ['color', '#123456', 'red'], ['range', '20', 'abc'], ['range', '20', 'Infinity'], ['range', '20', ''], ['range', '20', '0x20'], ['range', '20', '+10']]) {
     const harness = makeHarness({ tagName: 'INPUT', text: value, ariaReadonly: null });
     harness.el.type = type;
     const result = await runScript(harness.doc, buildCommitValueScript(1, requested));
@@ -307,4 +307,16 @@ test('invalid native color and range values are rejected before input events', a
     assert.equal(harness.el.value, value);
     assert.deepEqual(harness.events, []);
   }
+});
+
+test('valid scientific notation range values pass validation', async (t) => {
+  const previous = globalThis.HTMLInputElement;
+  globalThis.HTMLInputElement = { prototype: {} };
+  t.after(() => { globalThis.HTMLInputElement = previous; });
+  const harness = makeHarness({ tagName: 'INPUT', text: '0', ariaReadonly: null });
+  harness.el.type = 'range';
+  const result = await runScript(harness.doc, buildCommitValueScript(1, '-10.5e2'));
+  assert.equal(result.ok, true);
+  assert.equal(harness.el.value, '-10.5e2');
+  assert.deepEqual(harness.events, ['beforeinput', 'input', 'change']);
 });
