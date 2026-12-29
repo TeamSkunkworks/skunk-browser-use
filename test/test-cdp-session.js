@@ -2841,8 +2841,12 @@ test('cdp-controller.js export surface excludes removed dead re-exports', () => 
 test('a requested frame world cannot fall back to the main world', async () => {
   const controller = new CdpController();
   const error = new Error('frame disappeared');
+  const target = { tabId: 1 };
+  controller.withSession = async (_tabId, run) => run(target);
   controller.sendCommand = async () => { throw error; };
-  await assert.rejects(controller.scopeFor({ tabId: 1 }, { frameId: 'child' }), (err) => err === error);
+  await assert.rejects(controller.scopeFor(target, { frameId: 'child' }), (err) => err === error);
+  await assert.rejects(controller.scroll(1, { ref: 1, frameId: 'child' }), (err) => err === error);
+  assert.deepEqual(await controller.readText(1, { ref: 1, frameId: 'child' }), { ok: false, reason: 'not_found' });
 });
 
 test('document and destination reads reject dialog outcomes', async () => {
@@ -2926,6 +2930,45 @@ test('drop upload cancellation after file verification never dispatches drag eve
   const result = await controller.uploadToDropTarget({ target }, 'drop-zone', ['/tmp/file.txt'], aborter.signal);
   assert.deepEqual(result, { ok: false, reason: 'aborted' });
   assert.deepEqual(commands, ['Runtime.callFunctionOn', 'DOM.setFileInputFiles', 'Runtime.callFunctionOn', 'Runtime.releaseObject']);
+});
+
+test('drop upload cancellation during dispatch preserves the outcome or reports an unverified drop', async () => {
+  for (const response of [null, { accepted: true, count: 1, target: { id: 'drop-zone' } }]) {
+    const controller = new CdpController();
+    const aborter = new AbortController();
+    const target = { tabId: 1 };
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'DOM.setFileInputFiles' || method === 'Runtime.releaseObject') return {};
+      const declaration = params.functionDeclaration;
+      if (declaration.includes("createElement('input')")) return { result: { objectId: 'temp' } };
+      if (declaration.includes('uploadFilesReadable')) return { result: { value: { count: 1, allReadable: true } } };
+      aborter.abort();
+      if (!response) throw Object.assign(new Error('CDP command aborted'), { isAborted: true });
+      return { result: { value: response } };
+    };
+    const result = await controller.uploadToDropTarget({ target }, 'drop-zone', ['/tmp/file.txt'], aborter.signal);
+    assert.equal(result.ok, Boolean(response));
+    if (response) assert.equal(result.target.id, 'drop-zone');
+    else assert.equal(result.reason, 'drop_unverified');
+  }
+});
+
+test('drop upload does not dispatch unreadable or missing files', async () => {
+  for (const [verification, reason] of [[{ count: 0, allReadable: true }, 'upload_not_applied'], [{ count: 1, allReadable: false }, 'file_not_found']]) {
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    const commands = [];
+    controller.sendCommand = async (_target, method, params) => {
+      commands.push(method);
+      if (method === 'DOM.setFileInputFiles' || method === 'Runtime.releaseObject') return {};
+      const declaration = params.functionDeclaration;
+      if (declaration.includes("createElement('input')")) return { result: { objectId: 'temp' } };
+      if (declaration.includes('uploadFilesReadable')) return { result: { value: verification } };
+      throw new Error('must not dispatch the drop');
+    };
+    assert.deepEqual(await controller.uploadToDropTarget({ target }, 'drop-zone', ['/tmp/file.txt']), { ok: false, reason });
+    assert.deepEqual(commands, ['Runtime.callFunctionOn', 'DOM.setFileInputFiles', 'Runtime.callFunctionOn', 'Runtime.releaseObject']);
+  }
 });
 
 

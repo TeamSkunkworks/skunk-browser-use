@@ -247,7 +247,6 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
       if (err?.isDialogOpened) throw err;
       return null;
     });
-    if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const result = dropped?.result?.value;
     if (!result) {
       return {
