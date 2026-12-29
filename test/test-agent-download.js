@@ -73,3 +73,29 @@ test('savePdf propagates run termination during printing, reading and post-read 
     }
   }
 });
+
+test('savePdf forwards signal to Target.getTargetInfo and falls back on non-termination errors', async () => {
+  const abortController = new AbortController();
+  let targetInfoOptions;
+  let assertTargetActiveCalls = 0;
+  const controller = {
+    withSession: (_tabId, fn) => fn({}),
+    sendCommand: async (_target, method, _params, _timeout, options) => {
+      if (method === 'Page.printToPDF') return { stream: 'pdf' };
+      if (method === 'IO.read') return { data: '%PDF', eof: true };
+      if (method === 'IO.close') return {};
+      if (method === 'Target.getTargetInfo') {
+        targetInfoOptions = options;
+        throw new Error('target info failed');
+      }
+      throw new Error(method);
+    },
+    assertTargetActive() {
+      assertTargetActiveCalls += 1;
+    },
+  };
+  const result = await savePdf(controller, 42, { signal: abortController.signal });
+  assert.equal(targetInfoOptions?.signal, abortController.signal);
+  assert.equal(assertTargetActiveCalls, 2);
+  assert.deepEqual(result, { ok: false, reason: 'download_failed', downloadState: 'failed' });
+});
