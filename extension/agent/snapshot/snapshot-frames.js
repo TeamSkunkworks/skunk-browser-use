@@ -72,14 +72,21 @@ export function isNonEmptyFrameDoc(doc, onSkippedShadow) {
   return false;
 }
 
-export function frameOwnerShown(frame, blockedBy) {
+export function frameOwnerShown(frame) {
   const box = frame.getBoundingClientRect();
   if (!hasLayoutBox(frame, box) || insideClosedDetails(frame)) return false;
   for (let node = frame; node; node = parentNodeOf(node)) {
     if (typeof node.hasAttribute === 'function' && node.hasAttribute('hidden')) return false;
-    if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return false;
     const style = computedStyleOf(node);
     if ((style && hiddenStyle(style)) || style?.opacity === '0' || zeroAreaClip(style)) return false;
+  }
+  return true;
+}
+
+function frameTextShown(frame, blockedBy) {
+  if (!frameOwnerShown(frame)) return false;
+  for (let node = frame; node; node = parentNodeOf(node)) {
+    if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return false;
   }
   return !frame.ownerDocument || !blockedBy(frame);
 }
@@ -118,7 +125,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
         return;
       }
       remainingFrames -= 1;
-      if (!frameOwnerShown(node, blockedBy)) continue;
+      if (!frameTextShown(node, blockedBy)) continue;
       const inner = frameDocument(node);
       if (!inner) continue;
       const blank = inner.URL === 'about:blank';
@@ -146,7 +153,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
 export function frameTextHelpersSource() {
   return [
     frameLabelHelpersSource(),
-    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, frameOwnerShown, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
+    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, frameOwnerShown, frameTextShown, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
     `const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};`,
     `const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};`,
     `const MAX_FRAME_VISITS = ${MAX_FRAME_VISITS};`,

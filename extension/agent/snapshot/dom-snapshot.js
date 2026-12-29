@@ -1390,7 +1390,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         for (const frame of frames) {
           if (!isFrameElement(frame)) continue;
-          if (insideClosedDetails(frame) || !frameOwnerShown(frame, blockedBy)) {
+          if (!frameOwnerShown(frame)) {
             const hiddenInner = frameDocument(frame);
             if (hiddenInner) {
               for (const hiddenRoot of domRoots(hiddenInner, frameDocument)) recordSnapshotRoot(hiddenRoot);
@@ -1411,11 +1411,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
                 scaleX * box.scaleX,
                 scaleY * box.scaleY,
               );
-            } else {
+            } else if (!frame.ownerDocument || !blockedBy(frame)) {
               crossOriginFrames.push(frameLabel(frame));
             }
           } catch {
-            crossOriginFrames.push(frameLabel(frame));
+            if (!frame.ownerDocument || !blockedBy(frame)) crossOriginFrames.push(frameLabel(frame));
           }
         }
       }
