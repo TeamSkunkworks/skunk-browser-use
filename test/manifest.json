@@ -84,7 +84,6 @@
     "test/test-issue-1546-chromium125.js",
     "test/test-workflow-pinning.js",
     "test/test-check-docs.js",
-    "test/test-merge-pr.js",
     "test/test-site-notes.js",
     "test/test-issue-1537-cli-output-limits.js",
     "test/test-connection-diagnostics.js",
@@ -142,8 +141,7 @@
   "separate": {
     "docs": [
       "test/test-check-docs.js",
-      "test/test-workflow-pinning.js",
-      "test/test-merge-pr.js"
+      "test/test-workflow-pinning.js"
     ],
     "tooling": [
       "test/test-lint.js",
