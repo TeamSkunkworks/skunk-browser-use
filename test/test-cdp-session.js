@@ -245,6 +245,9 @@ test('MCP rejects a popup that navigates outside its host scope while attaching'
     [2, { url: 'https://outside.example/phish' }],
     [3, { url: 'https://outside.example/phish' }],
     [4, { url: 'about:blank', pendingUrl: 'https://outside.example/phish' }],
+    [5, { url: 'https://allowed.example/start', pendingUrl: 'https://outside.example/phish' }],
+    [6, { url: 'https://allowed.example.evil.com/phish' }],
+    [7, { url: 'https://allowed.example@evil.example/phish' }],
   ]);
   globalThis.chrome = {
     runtime: {},
@@ -264,17 +267,65 @@ test('MCP rejects a popup that navigates outside its host scope while attaching'
   });
   await controller.beginSession(1);
   controller.session.mcpNavigation = { hosts: ['allowed.example'], owners: new Map(), blocked: 0 };
-  for (const [id, initialUrl] of [[2, ''], [3, 'about:blank'], [4, 'about:blank']]) {
+  for (const [id, initialUrl] of [
+    [2, ''],
+    [3, 'about:blank'],
+    [4, 'about:blank'],
+    [5, 'https://allowed.example/start'],
+    [6, 'about:blank'],
+    [7, 'about:blank'],
+  ]) {
     if (initialUrl) controller.popupTabUrls.set(id, initialUrl);
     await controller.attachPopupTab(id, 1, controller.session);
     assert.equal(controller.popupTabs.has(id), false);
     assert.equal(controller.attachedPopupTabs.has(id), false);
     assert.equal(controller.popupTabUrls.has(id), false);
   }
-  assert.deepEqual(removed, [2, 3, 4]);
-  assert.deepEqual(detached, [2, 3, 4]);
-  assert.equal(controller.session.mcpNavigation.blocked, 3);
+  assert.deepEqual(removed, [2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(detached, [2, 3, 4, 5, 6, 7]);
+  assert.equal(controller.session.mcpNavigation.blocked, 6);
   assert.equal(controller.session.mcpNavigation.owners.size, 0);
+});
+
+test('MCP popup attach rejects the popup when Fetch.enable or tabs.get fails', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const detached = [];
+  const removed = [];
+  const controller = new CdpController();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async ({ tabId }) => { detached.push(tabId); },
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+    },
+    tabs: {
+      get: async (tabId) => {
+        if (tabId === 9) throw new Error('tab lookup failed');
+        return { url: 'https://allowed.example/popup' };
+      },
+      remove: async (tabId) => { removed.push(tabId); },
+    },
+  };
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  controller.session.mcpNavigation = { hosts: ['allowed.example'], owners: new Map(), blocked: 0 };
+  const origSend = controller.sendCommand.bind(controller);
+  controller.sendCommand = async (target, method, ...rest) => {
+    if (method === 'Fetch.enable' && target.tabId === 8) throw new Error('fetch enable failed');
+    return origSend(target, method, ...rest);
+  };
+  await controller.attachPopupTab(8, 1, controller.session);
+  await controller.attachPopupTab(9, 1, controller.session);
+  assert.deepEqual(removed, [8, 9]);
+  assert.deepEqual(detached, [8, 9]);
+  assert.equal(controller.session.mcpNavigation.blocked, 2);
+  assert.equal(controller.session.mcpNavigation.owners.size, 0);
+  assert.equal(controller.popupTabs.size, 0);
+  assert.equal(controller.attachedPopupTabs.size, 0);
 });
 
 test('MCP popup attach detaches when popup tracking is dropped during tabs.get', async (t) => {
@@ -352,6 +403,66 @@ test('MCP activation clears unmatched popup notifications at the end of the acti
   await attached;
   assert.deepEqual(removed, [10]);
   assert.equal(controller.attachedPopupTabs.has(11), true);
+});
+
+test('MCP activation keeps pendingBlockedPopups until STOP guard cleanup finishes', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const removed = [];
+  let emit;
+  let created;
+  let notifyStopGuardStarted;
+  let releaseStopGuard;
+  const stopGuardStarted = new Promise((resolve) => { notifyStopGuardStarted = resolve; });
+  const stopGuardReleased = new Promise((resolve) => { releaseStopGuard = resolve; });
+  const controller = new CdpController();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      onEvent: { addListener: (listener) => { emit = listener; }, removeListener() {} },
+      sendCommand: (_target, method, _params, callback) => {
+        if (method === 'Page.getFrameTree') callback({ frameTree: { frame: { id: 'main' } } });
+        else if (method === 'Page.createIsolatedWorld') callback({ executionContextId: 1 });
+        else callback({});
+      },
+    },
+    tabs: {
+      get: async () => ({ url: 'https://allowed.example/popup' }),
+      remove: async (tabId) => { removed.push(tabId); },
+      onCreated: { addListener: (listener) => { created = listener; }, removeListener() {} },
+    },
+  };
+  t.after(async () => {
+    releaseStopGuard();
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  controller.evaluate = async () => true;
+  const origSend = controller.sendCommand.bind(controller);
+  controller.sendCommand = async (target, method, params, ...rest) => {
+    if (method === 'Runtime.evaluate') {
+      notifyStopGuardStarted();
+      await stopGuardReleased;
+      return { result: { value: false } };
+    }
+    return origSend(target, method, params, ...rest);
+  };
+  const running = controller.withMcpActivationPolicy(1, ['allowed.example'], () => {
+    emit({ tabId: 1 }, 'Page.windowOpen', { url: 'https://allowed.example/blocked' });
+    return { ok: true };
+  });
+  await stopGuardStarted;
+  assert.equal(controller.session.mcpNavigation.pendingBlockedPopups, 1);
+  created({ id: 12, openerTabId: 1, url: 'https://allowed.example/late-popup' });
+  assert.equal(controller.session.mcpNavigation.pendingBlockedPopups, 0);
+  releaseStopGuard();
+  const result = await running;
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(controller.session.mcpNavigation.pendingBlockedPopups, 0);
+  assert.deepEqual(removed, [12]);
+  assert.equal(controller.attachedPopupTabs.has(12), false);
 });
 
 test('session network, WebSocket, download and popup dialog results redact secrets before truncation', async (t) => {

@@ -59,13 +59,13 @@ export async function withMcpActivationPolicy(controller, tabId, hosts, work) {
     result = await work();
   } finally {
     delete session.mcpActivationScopes;
-    policy.pendingBlockedPopups = 0;
     await Promise.all(scopes.map(async ({ target: scopeTarget, contextId }) => {
       const response = await controller.sendCommand(scopeTarget, 'Runtime.evaluate', {
         expression: STOP_MCP_ACTIVATION_GUARD, contextId, returnByValue: true,
       }, Math.min(controller.commandTimeoutMs, 1000), { allowDuringDialog: true }).catch(logIgnored);
       if (response?.result?.value === true) blocked = true;
     }));
+    policy.pendingBlockedPopups = 0;
   }
   return blocked || policy.blocked !== startBlocked ? { ok: false, reason: 'mcp_host_not_allowed' } : result;
 }
