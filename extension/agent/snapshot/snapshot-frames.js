@@ -84,7 +84,7 @@ export function frameOwnerShown(frame, blockedBy) {
   return !frame.ownerDocument || !blockedBy(frame);
 }
 
-export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = MAX_FRAME_TEXTS } = {}) {
+export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = MAX_FRAME_TEXTS, blockedBy = createInteractionScope() } = {}) {
   const blocks = [];
   const skipped = [];
   let blankOrder = 0;
@@ -93,7 +93,6 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   let skippedFrame = false;
   let skippedShadow = false;
   let hitShadowLimit = false;
-  const blockedBy = createInteractionScope();
 
   function markSkippedShadow() {
     skippedShadow = true;

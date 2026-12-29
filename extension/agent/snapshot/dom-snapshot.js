@@ -195,7 +195,9 @@ function isSubmitControl(el) {
 }
 
 function formSubmitActionOf(submitter, form, base) {
-  const action = submitter?.hasAttribute('formaction') ? submitter.getAttribute('formaction') : domMethod(form, 'getAttribute')?.call(form, 'action');
+  const action = domMethod(submitter, 'hasAttribute')?.call(submitter, 'formaction')
+    ? domMethod(submitter, 'getAttribute')?.call(submitter, 'formaction')
+    : domMethod(form, 'getAttribute')?.call(form, 'action');
   try {
     return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
@@ -221,7 +223,9 @@ function linkTargetOf(el) {
 }
 
 function formTargetOf(submitter, form) {
-  return submitter?.getAttribute?.('formtarget') ?? domMethod(form, 'getAttribute')?.call(form, 'target') ?? baseTargetOf(submitter || form);
+  return domMethod(submitter, 'getAttribute')?.call(submitter, 'formtarget')
+    ?? domMethod(form, 'getAttribute')?.call(form, 'target')
+    ?? baseTargetOf(submitter || form);
 }
 
 function enterFormTargetOf(el) {
@@ -230,7 +234,7 @@ function enterFormTargetOf(el) {
   const root = domMethod(form, 'getRootNode')?.call(form) || form.ownerDocument;
   for (const candidate of root?.querySelectorAll('button, input[type="submit" i], input[type="image" i]') || []) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
-    return candidate.matches(':disabled') ? '' : formTargetOf(candidate, form);
+    return domMethod(candidate, 'matches')?.call(candidate, ':disabled') ? '' : formTargetOf(candidate, form);
   }
   return formTargetOf(null, form);
 }
@@ -243,7 +247,7 @@ function enterFormActionOf(el, cache) {
   let action;
   for (const candidate of root?.querySelectorAll('button, input[type="submit" i], input[type="image" i]') || []) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
-    action = candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
+    action = domMethod(candidate, 'matches')?.call(candidate, ':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
     break;
   }
   if (action === undefined) action = formSubmitActionOf(null, form, form);
@@ -1564,7 +1568,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     const visibleText = asText([
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT, roots: discoverDocRoots(document) }),
-      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT }),
+      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, blockedBy }),
     ].filter(Boolean).join('\n'));
 
     let captchaWidgets = [];

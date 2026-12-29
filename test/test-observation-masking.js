@@ -388,10 +388,14 @@ test('form destination helpers use inherited DOM methods when controls clobber t
     `${labelHelpersSource()}\n({ formSubmitActionOf, formTargetOf, enterFormActionOf, enterFormTargetOf })`, { URL },
   );
   const ownerDocument = { URL: 'https://example.com/' };
-  const submit = {
+  const submit = Object.assign(Object.create({
+    hasAttribute() { return false; },
+    getAttribute() { return null; },
+    matches() { return false; },
+  }), {
     tagName: 'BUTTON', type: 'submit', ownerDocument, baseURI: ownerDocument.URL,
-    hasAttribute: () => false, getAttribute: () => null, matches: () => false,
-  };
+    hasAttribute: { tagName: 'INPUT' }, getAttribute: { tagName: 'INPUT' }, matches: { tagName: 'INPUT' },
+  });
   const root = { querySelectorAll: () => [submit] };
   const form = Object.assign(Object.create({
     getAttribute(name) { return { action: '/submit', target: '_blank' }[name] || null; },
@@ -405,4 +409,14 @@ test('form destination helpers use inherited DOM methods when controls clobber t
   assert.equal(formTargetOf(submit, form), '_blank');
   assert.equal(enterFormActionOf(field), 'https://example.com/submit');
   assert.equal(enterFormTargetOf(field), '_blank');
+  const overrideSubmit = Object.assign(Object.create({
+    hasAttribute(name) { return name === 'formaction'; },
+    getAttribute(name) { return { formaction: '/override', formtarget: '_self' }[name] ?? null; },
+    matches() { return false; },
+  }), {
+    tagName: 'BUTTON', type: 'submit', form, ownerDocument, baseURI: ownerDocument.URL,
+    hasAttribute: { tagName: 'INPUT' }, getAttribute: { tagName: 'INPUT' }, matches: { tagName: 'INPUT' },
+  });
+  assert.equal(formSubmitActionOf(overrideSubmit, form, overrideSubmit), 'https://example.com/override');
+  assert.equal(formTargetOf(overrideSubmit, form), '_self');
 });

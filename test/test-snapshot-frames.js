@@ -113,12 +113,45 @@ test('frame text excludes hidden and inert frame owners', () => {
   const hidden = frame(doc([], 'hidden-frame-content'));
   const invisible = frame(doc([], 'invisible-frame-content'));
   const inert = frame(doc([], 'inert-frame-content'));
+  const collapsed = frame(doc([], 'collapsed-frame-content'));
+  collapsed.getBoundingClientRect = () => ({ width: 0, height: 0 });
   const visible = frame(doc([], 'visible-frame-content'));
-  const main = doc([hidden, invisible, inert, visible]);
+  const main = doc([hidden, invisible, inert, collapsed, visible]);
   main.defaultView = { getComputedStyle(node) {
     return { opacity: node === hidden ? '0' : '1', visibility: node === invisible ? 'hidden' : 'visible', display: 'block' };
   } };
-  for (const owner of [hidden, invisible, inert, visible]) Object.assign(owner, { ownerDocument: main });
+  for (const owner of [hidden, invisible, inert, collapsed, visible]) Object.assign(owner, { ownerDocument: main });
   inert.inert = true;
   assert.deepEqual(composeFrameTexts(main), ['[frame about:blank]\nvisible-frame-content']);
+});
+
+test('frame text excludes frames blocked by an open modal and reuses the provided blockedBy scope', () => {
+  const modal = {
+    tagName: 'DIALOG',
+    matches: (selector) => selector === 'dialog:modal',
+    hasAttribute: (name) => name === 'open',
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200 }),
+    checkVisibility: () => true,
+  };
+  const insideFrame = frame(doc([], 'modal-frame-content'));
+  const outsideFrame = frame(doc([], 'blocked-frame-content'));
+  insideFrame.parentElement = modal;
+  const main = doc([modal, insideFrame, outsideFrame]);
+  main.documentElement = { clientWidth: 200, clientHeight: 200 };
+  main.querySelectorAll = (selector) => {
+    if (selector === '*') return [modal, insideFrame, outsideFrame];
+    if (selector === 'dialog, [aria-modal="true"], :popover-open') return [modal];
+    return [];
+  };
+  for (const owner of [modal, insideFrame, outsideFrame]) Object.assign(owner, { ownerDocument: main });
+  assert.deepEqual(composeFrameTexts(main), ['[frame about:blank]\nmodal-frame-content']);
+
+  const seen = [];
+  const blockedBy = (node) => {
+    seen.push(node);
+    return node === insideFrame;
+  };
+  assert.deepEqual(composeFrameTexts(main, { blockedBy }), ['[frame about:blank]\nblocked-frame-content']);
+  assert.deepEqual(seen, [insideFrame, outsideFrame]);
 });
