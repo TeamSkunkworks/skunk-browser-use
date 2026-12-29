@@ -5,7 +5,7 @@
   "required": ["verdict", "summary", "findings"],
   "properties": {
     "verdict": { "type": "string", "enum": ["approve", "request-changes", "comment"] },
-    "summary": { "type": "string", "maxLength": 2000 },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
     "findings": {
       "type": "array",
       "maxItems": 20,
@@ -15,9 +15,9 @@
         "required": ["severity", "file", "message"],
         "properties": {
           "severity": { "type": "string", "enum": ["blocking", "warning", "nit"] },
-          "file": { "type": "string" },
+          "file": { "type": "string", "minLength": 1 },
           "line": { "type": "integer", "minimum": 1 },
-          "message": { "type": "string", "maxLength": 2000 }
+          "message": { "type": "string", "minLength": 1, "maxLength": 2000 }
         }
       }
     }

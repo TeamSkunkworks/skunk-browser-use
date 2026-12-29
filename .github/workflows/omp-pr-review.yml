@@ -137,12 +137,12 @@ jobs:
       - name: Run OMP review in isolated read-only mode
         id: omp
         env:
-          OMP_MAX_TIME: ${{ env.OMP_TIMEOUT_SECONDS }}
           STENCIL_API_KEY: ${{ secrets.STENCIL_API_KEY }}
           HOME: ${{ runner.temp }}/omp-home
         run: |
           set -euo pipefail
           export PI_CONFIG_DIR=omp-review
+          OMP_MAX_TIME="$OMP_TIMEOUT_SECONDS"
           workdir="${RUNNER_TEMP}/omp-review"
           prompt_file="$workdir/prompt.txt"
           printf '%s\n' \
@@ -171,7 +171,7 @@ jobs:
             --no-prewalk \
             --no-session \
             --model "$OMP_MODEL" \
-            --thinking "${{ env.OMP_THINKING }}" \
+            --thinking "$OMP_THINKING" \
             --approval-mode always-ask \
             --max-time "$OMP_MAX_TIME" \
             --cwd "$workdir" \
@@ -187,14 +187,30 @@ jobs:
           fi
           if [ "$rc" -ne 0 ]; then
             echo "::error::OMP review failed with exit status $rc" >&2
-            tail -c 2000 "$workdir/review.err" >&2 || true
+            stop_token="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::stop-commands::$stop_token"
+            tail -c 2000 "$workdir/review.err" || true
+            printf '\n::%s::\n' "$stop_token"
             exit "$rc"
           fi
           if [ ! -s "$workdir/review.json" ]; then
             echo "::error::OMP produced no review output" >&2
             exit 1
           fi
-          if ! jq -e '.verdict and .summary and (.findings | type == "array")' "$workdir/review.json" >/dev/null; then
+          if ! jq -es '
+            length == 1 and (.[0] |
+              keys == ["findings", "summary", "verdict"] and
+              (.verdict == "approve" or .verdict == "request-changes" or .verdict == "comment") and
+              (.summary | type == "string" and length > 0 and length <= 2000) and
+              (.findings | type == "array" and length <= 20 and all(.[];
+                (keys == ["file", "message", "severity"] or keys == ["file", "line", "message", "severity"]) and
+                (.severity == "blocking" or .severity == "warning" or .severity == "nit") and
+                (.file | type == "string" and length > 0) and
+                (.message | type == "string" and length > 0 and length <= 2000) and
+                ((has("line") | not) or (.line | type == "number" and . >= 1 and floor == .))
+              ))
+            )
+          ' "$workdir/review.json" >/dev/null; then
             echo "::error::OMP output is not the expected structured review result" >&2
             exit 1
           fi
