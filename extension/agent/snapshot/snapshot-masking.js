@@ -106,6 +106,7 @@ export function redactSensitiveBodyText(text) {
 
   const nonSecretWords = /^(?:required|optional|none|null|undefined|n\/a|na|hidden|masked|redacted|empty|unknown|invalid|valid|incorrect|correct|enabled|disabled|active|inactive|true|false|yes|no|필수|선택|없음)$/i;
   const isCardOrFormattedId = (val) => /^\d[\d -]{6,}\d$/.test(val);
+  const isCredentialLabel = (label) => /^(?:password|passwd|pwd|passcode|passphrase|secret|token|(?:api|access|auth|refresh|private|client|secret)[\s_-]*(?:key|token|secret)|비밀번호|패스워드|비번|암호|パスワード|密码|密碼)$/i.test(label);
 
   let out = text;
 
@@ -134,9 +135,8 @@ export function redactSensitiveBodyText(text) {
     if (value.length < 3 || nonSecretWords.test(value)) return full;
     const rest = whole.slice(offset + full.length).split(/\r?\n/)[0];
     const hasTrailingProse = /^\s+[a-z가-힣]/i.test(rest) && !/^\s*(?:[,;|]|$)/.test(rest);
-    const isCredentialLabel = /^(?:password|passwd|pwd|passcode|passphrase|secret|token|(?:api|access|auth|refresh|private|client|secret)[\s_-]*(?:key|token|secret))$/i.test(label);
     const startsInstruction = /^(?:must|should|cannot|needs?|requires?|please|enter|choose|use)$/i.test(value);
-    if (hasTrailingProse && !isSecretLikeToken(value) && (!isCredentialLabel || startsInstruction)) return full;
+    if (hasTrailingProse && !isSecretLikeToken(value) && (!isCredentialLabel(label) || startsInstruction)) return full;
     return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
   });
 
@@ -144,7 +144,7 @@ export function redactSensitiveBodyText(text) {
     if ((value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0])) {
       const inner = value.slice(1, -1);
       if (/^\{\{secret:[^{}]+\}\}$/.test(inner)) return full;
-      return (isSecretLikeToken(inner) || (/^(?:secret|token)$/i.test(label) && inner && !isAlreadyMasked(inner))) ? `${prefix}${label}${space}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
+      return (isSecretLikeToken(inner) || (isCredentialLabel(label) && inner && !isAlreadyMasked(inner))) ? `${prefix}${label}${space}${value[0]}${maskSensitiveText(inner)}${value[0]}` : full;
     }
     if (isAlreadyMasked(value) || /^\{\{secret:[^{}]+\}\}$/.test(value)) return full;
     if (isCardOrFormattedId(value) || isSecretLikeToken(value)) {

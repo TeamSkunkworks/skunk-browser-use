@@ -423,6 +423,10 @@ test('form destination helpers use inherited DOM methods when controls clobber t
 
 test('explicit credential labels and link URLs mask secrets while preserving references', () => {
   assert.equal(redactSensitiveBodyText('password: mysecret and more'), 'password: (filled, 8 chars) and more');
+  for (const label of ['password', 'passwd', 'pwd', 'passcode', 'passphrase', 'api_key', 'access_token', '비밀번호', '패스워드', '비번', '암호', 'パスワード', '密码', '密碼']) {
+    assert.equal(redactSensitiveBodyText(`${label} "mysecret"`), `${label} "(filled, 8 chars)"`);
+    assert.equal(redactSensitiveBodyText(`${label}: mysecret and more`), `${label}: (filled, 8 chars) and more`);
+  }
   assert.equal(redactSensitiveBodyText('secret: {{secret:other}}'), 'secret: {{secret:other}}');
   assert.equal(redactSensitiveBodyText('token: abcdef123456789'), 'token: (filled, 15 chars)');
   assert.equal(redactSensitiveBodyText('secret "mysecret"'), 'secret "(filled, 8 chars)"');
