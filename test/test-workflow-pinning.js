@@ -284,6 +284,65 @@ test('CI changes job does not hide git diff failures behind process substitution
   assert.ok(diffMatch.index < loopMatch.index, 'git diff must complete before the while loop reads its output');
 });
 
+function getStepBlock(content, jobName, stepName) {
+  const lines = content.split(/\r?\n/);
+  let inJob = false;
+  let inStep = false;
+  const block = [];
+  for (const line of lines) {
+    if (/^  [a-z0-9-]+:\s*$/.test(line)) {
+      if (inJob) break;
+      inJob = line.trim() === `${jobName}:`;
+      inStep = false;
+      continue;
+    }
+    if (!inJob) continue;
+    const stepMatch = line.match(/^      - name:\s*(.+?)\s*$/);
+    if (stepMatch) {
+      if (inStep) break;
+      inStep = stepMatch[1] === stepName;
+      continue;
+    }
+    if (inStep) block.push(line);
+  }
+  return block.join('\n');
+}
+
+test('OMP PR review passes no zero-cost cap and uses xhigh thinking', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'omp-pr-review.yml'), 'utf8');
+  assert.match(content, /OMP_THINKING: 'xhigh'/, 'OMP thinking must stay xhigh');
+  assert.match(content, /OMP_TIMEOUT_SECONDS: '900'/, 'OMP runtime must stay bounded');
+  const step = getStepBlock(content, 'review', 'Run OMP review in isolated read-only mode');
+  assert.ok(step, 'OMP review step must exist');
+  assert.match(step, /--thinking "\$\{\{ env\.OMP_THINKING \}\}"/, 'OMP must use the configured thinking level');
+  assert.match(step, /--max-time "\$OMP_MAX_TIME"/, 'OMP must be bounded by --max-time');
+  assert.doesNotMatch(step, /--max-cost/, 'OMP must not be given a cost cap: v19.8.15 rejects non-positive values');
+  assert.doesNotMatch(step, /OMP_MAX_COST/, 'OMP_MAX_COST must not be passed to the review step');
+  assert.match(step, /timeout "\$\{OMP_MAX_TIME\}"/, 'OMP must be bounded by an outer timeout');
+});
+
+test('OMP PR review renders the schema-validated yield result instead of posting raw stdout', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'omp-pr-review.yml'), 'utf8');
+  const step = getStepBlock(content, 'review', 'Run OMP review in isolated read-only mode');
+  assert.ok(step, 'OMP review step must exist');
+  assert.match(step, /> "\$workdir\/review\.json"/, 'schema output must be captured as JSON');
+  assert.match(step, /jq -e '\.verdict and \.summary and \(\.findings \| type == "array"\)'/, 'structured output must be validated before rendering');
+  assert.match(step, /jq -r/, 'structured output must be rendered into a comment');
+  assert.match(step, /> "\$workdir\/review\.md"/, 'rendered comment must go to the publish step');
+  assert.doesNotMatch(step, /--output-schema "\$workdir\/review-schema\.json" \\?\s*\n?\s*< "\$prompt_file" > "\$workdir\/review\.md"/, 'raw stdout must not be published directly');
+});
+
+test('OMP PR review isolates its config home from the runner home', () => {
+  const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'omp-pr-review.yml'), 'utf8');
+  const credential = getStepBlock(content, 'review', 'Require isolated OMP profile and Stencil credential');
+  assert.ok(credential, 'credential step must exist');
+  assert.match(credential, /HOME: \$\{\{ runner\.temp \}\}\/omp-home/, 'credential check must use an isolated HOME');
+  assert.match(credential, /export PI_CONFIG_DIR=omp-review/, 'credential check must use an isolated config dir');
+  const run = getStepBlock(content, 'review', 'Run OMP review in isolated read-only mode');
+  assert.match(run, /HOME: \$\{\{ runner\.temp \}\}\/omp-home/, 'review must use an isolated HOME');
+  assert.match(run, /export PI_CONFIG_DIR=omp-review/, 'review must use an isolated config dir');
+});
+
 test('CI follow-up steps in security, test, and test-windows use success() instead of !cancelled()', () => {
   const content = fs.readFileSync(path.join(WORKFLOW_DIR, 'ci.yml'), 'utf8');
   const expectedSteps = [
