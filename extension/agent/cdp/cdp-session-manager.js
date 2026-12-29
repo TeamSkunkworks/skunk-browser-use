@@ -1015,20 +1015,18 @@ export class CdpSessionManager {
         if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
         return;
       }
-      if (typeof chrome !== 'undefined' && typeof chrome.tabs?.get === 'function') {
-        const tab = await ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null);
-        if (this.session !== session || !this.popupTabs.has(popupTabId)) {
-          if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
-          return;
-        }
-        if (!tab) {
-          await rejectPopup();
-          return;
-        }
-        if (await rejectDisallowed([tab.url, tab.pendingUrl])) return;
-        const tabUrl = tab.pendingUrl || tab.url;
-        if (tabUrl) this.popupTabUrls?.set(popupTabId, tabUrl);
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null);
+      if (this.session !== session || !this.popupTabs.has(popupTabId)) {
+        if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+        return;
       }
+      if (!tab) {
+        await rejectPopup();
+        return;
+      }
+      if (await rejectDisallowed([tab.url, tab.pendingUrl])) return;
+      const tabUrl = tab.pendingUrl || tab.url;
+      if (tabUrl) this.popupTabUrls?.set(popupTabId, tabUrl);
     } else if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
         const tabUrl = tab?.url || tab?.pendingUrl || '';

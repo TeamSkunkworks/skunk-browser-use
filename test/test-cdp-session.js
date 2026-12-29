@@ -287,7 +287,7 @@ test('MCP rejects a popup that navigates outside its host scope while attaching'
   assert.equal(controller.session.mcpNavigation.owners.size, 0);
 });
 
-test('MCP popup attach rejects the popup when Fetch.enable or tabs.get fails', async (t) => {
+test('MCP popup attach rejects the popup when initial URL is disallowed or Fetch.enable or tabs.get fails', async (t) => {
   const previousChrome = globalThis.chrome;
   const detached = [];
   const removed = [];
@@ -314,15 +314,24 @@ test('MCP popup attach rejects the popup when Fetch.enable or tabs.get fails', a
   await controller.beginSession(1);
   controller.session.mcpNavigation = { hosts: ['allowed.example'], owners: new Map(), blocked: 0 };
   const origSend = controller.sendCommand.bind(controller);
+  const fetchEnabled = [];
   controller.sendCommand = async (target, method, ...rest) => {
-    if (method === 'Fetch.enable' && target.tabId === 8) throw new Error('fetch enable failed');
+    if (method === 'Fetch.enable') {
+      fetchEnabled.push(target.tabId);
+      if (target.tabId === 8) throw new Error('fetch enable failed');
+    }
     return origSend(target, method, ...rest);
   };
   await controller.attachPopupTab(8, 1, controller.session);
   await controller.attachPopupTab(9, 1, controller.session);
-  assert.deepEqual(removed, [8, 9]);
-  assert.deepEqual(detached, [8, 9]);
-  assert.equal(controller.session.mcpNavigation.blocked, 2);
+  controller.popupTabUrls.set(10, 'https://outside.example/phish');
+  await controller.attachPopupTab(10, 1, controller.session);
+  delete chrome.tabs.get;
+  await controller.attachPopupTab(11, 1, controller.session);
+  assert.deepEqual(fetchEnabled, [8, 9, 11]);
+  assert.deepEqual(removed, [8, 9, 10, 11]);
+  assert.deepEqual(detached, [8, 9, 10, 11]);
+  assert.equal(controller.session.mcpNavigation.blocked, 4);
   assert.equal(controller.session.mcpNavigation.owners.size, 0);
   assert.equal(controller.popupTabs.size, 0);
   assert.equal(controller.attachedPopupTabs.size, 0);
@@ -395,6 +404,11 @@ test('MCP activation clears unmatched popup notifications at the end of the acti
     return { ok: true };
   });
   assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(controller.session.mcpNavigation.pendingBlockedPopups, 0);
+  await assert.rejects(controller.withMcpActivationPolicy(1, ['allowed.example'], () => {
+    emit({ tabId: 1 }, 'Page.windowOpen', { url: 'https://allowed.example/blocked' });
+    throw new Error('activation failed');
+  }), /activation failed/);
   assert.equal(controller.session.mcpNavigation.pendingBlockedPopups, 0);
   let attached;
   const attachPopupTab = controller.attachPopupTab.bind(controller);
