@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { windowsPowerShellPath } from '../local/remote-share.js';
 
 const DEFAULT_TOKEN_FILE = path.resolve(import.meta.dirname, '..', 'secret.token');
 
@@ -22,90 +23,49 @@ export function getSharedTokenFile() {
   return path.normalize(configured);
 }
 
-function runIcacls(args) {
-  const result = spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true });
-  if (result.error || result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || result.error?.message || 'icacls failed').trim());
+const WINDOWS_TOKEN_ACL = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$file = $env:AGY_TOKEN_ACL_FILE
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$access = [System.Security.AccessControl.AccessControlSections]::Access
+function Get-DaclAces($descriptor) {
+  $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($descriptor.GetSecurityDescriptorBinaryForm(), 0)
+  $aces = foreach ($ace in $raw.DiscretionaryAcl) {
+    $bytes = New-Object byte[] $ace.BinaryLength
+    $ace.GetBinaryForm($bytes, 0)
+    [BitConverter]::ToString($bytes)
   }
-  return result.stdout || '';
+  return (@($aces | Sort-Object) -join ',')
 }
-
-function parseIcaclsEntries(stdout, file) {
-  const entries = [];
-  const fileKey = file.toLowerCase();
-  const quotedKey = `"${file}"`.toLowerCase();
-  for (const line of stdout.split(/\r?\n/)) {
-    let text = line.trim();
-    if (!text) continue;
-    const lower = text.toLowerCase();
-    if (lower.startsWith(quotedKey)) text = text.slice(quotedKey.length).trim();
-    else if (lower.startsWith(fileKey)) text = text.slice(file.length).trim();
-    const match = text.match(/^(.*):((?:\([^)]+\))+)$/);
-    if (!match) continue;
-    entries.push({
-      principal: match[1].trim(),
-      inherited: match[2].includes('(I)'),
-    });
-  }
-  return entries;
+$expected = New-Object System.Security.AccessControl.FileSecurity
+$rules = if ($sid.Value -eq 'S-1-5-18') { 'D:P(A;;FA;;;SY)' } else { "D:P(A;;FA;;;$($sid.Value))(A;;FA;;;SY)" }
+$expected.SetSecurityDescriptorSddlForm($rules, $access)
+$dacl = $expected.GetSecurityDescriptorSddlForm($access)
+$expectedRules = Get-DaclAces $expected
+$actual = [System.IO.File]::GetAccessControl($file)
+if (-not $actual.AreAccessRulesProtected -or (Get-DaclAces $actual) -ne $expectedRules) {
+  $actual.SetSecurityDescriptorSddlForm($dacl, $access)
+  [System.IO.File]::SetAccessControl($file, $actual)
+  $actual = [System.IO.File]::GetAccessControl($file)
 }
-
-function principalTail(principal) {
-  const parts = principal.split('\\');
-  return parts[parts.length - 1];
+if (-not $actual.AreAccessRulesProtected -or (Get-DaclAces $actual) -ne $expectedRules) {
+  throw 'token file ACL is not restricted to the current user and SYSTEM'
 }
-
-function principalsMatch(left, right) {
-  return left.localeCompare(right, undefined, { sensitivity: 'accent' }) === 0;
-}
-
-function isSystemPrincipal(principal) {
-  return principalsMatch(principalTail(principal), 'SYSTEM') || principalsMatch(principal, 'S-1-5-18');
-}
-
-function isCurrentUserPrincipal(principal, username, whoamiName) {
-  if (whoamiName) return principalsMatch(principal, whoamiName);
-  return principalsMatch(principalTail(principal), username);
-}
-
-function isAllowedTokenPrincipal(principal, username, whoamiName) {
-  return isSystemPrincipal(principal) || isCurrentUserPrincipal(principal, username, whoamiName);
-}
-
-function currentWindowsUser() {
-  const username = os.userInfo().username;
-  const result = spawnSync('whoami', [], { encoding: 'utf8', windowsHide: true });
-  const whoamiName = result.status === 0 ? (result.stdout || '').trim() : '';
-  return { username, whoamiName };
-}
-
-function windowsTokenAclIsRestricted(file, username, whoamiName) {
-  const entries = parseIcaclsEntries(runIcacls([file]), file);
-  if (entries.length === 0) return false;
-  if (entries.some((entry) => entry.inherited)) return false;
-  if (entries.some((entry) => !isAllowedTokenPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isCurrentUserPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isSystemPrincipal(entry.principal))) return false;
-  return true;
-}
+`;
 
 function restrictWindowsTokenFile(file) {
-  const { username, whoamiName } = currentWindowsUser();
-  const grantUser = whoamiName || username;
-  if (windowsTokenAclIsRestricted(file, username, whoamiName)) {
-    return true;
-  }
-  runIcacls([file, '/inheritance:r', '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
-  const extras = [...new Set(
-    parseIcaclsEntries(runIcacls([file]), file)
-      .map((entry) => entry.principal)
-      .filter((principal) => !isAllowedTokenPrincipal(principal, username, whoamiName)),
-  )];
-  if (extras.length > 0) {
-    runIcacls([file, ...extras.flatMap((principal) => ['/remove', principal])]);
-  }
-  if (!windowsTokenAclIsRestricted(file, username, whoamiName)) {
-    throw new Error('token file ACL still grants another principal');
+  const powershell = windowsPowerShellPath();
+  const command = Buffer.from(WINDOWS_TOKEN_ACL, 'utf16le').toString('base64');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 10_000,
+    env: { ...process.env, AGY_TOKEN_ACL_FILE: file },
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || result.error?.message || 'Windows token ACL check failed').trim());
   }
   return true;
 }
@@ -150,7 +110,7 @@ function removeFileQuietly(file) {
   }
 }
 
-export function readSharedToken(file, { retry = true, retryMissing = false, maxWaitMs = null } = {}) {
+export function readSharedToken(file, { retry = true, retryMissing = false, retryShort = true, maxWaitMs = null } = {}) {
   const useDeadline = retry && typeof maxWaitMs === 'number' && maxWaitMs > 0;
   const maxAttempts = retry ? TOKEN_RETRY_ATTEMPTS : 1;
   const deadline = useDeadline ? Date.now() + maxWaitMs : 0;
@@ -162,6 +122,7 @@ export function readSharedToken(file, { retry = true, retryMissing = false, maxW
       if (saved.length >= TOKEN_MIN_LENGTH && !/^agy-[0-9a-f]{12,47}$/.test(saved)) {
         return { state: 'valid', token: saved };
       }
+      if (!retryShort) return { state: 'short' };
       pendingError = null;
       wasMissing = false;
     } catch (err) {
@@ -224,8 +185,8 @@ function removeStaleTokenTemps(file) {
   }
 }
 
-function readTokenForUpdate(file, retry) {
-  const current = readSharedToken(file, { retry });
+function readTokenForUpdate(file, options) {
+  const current = readSharedToken(file, options);
   if (current.state === 'error') throw new Error(`Could not read shared token file ${file}.`);
   return current;
 }
@@ -256,7 +217,7 @@ function publishTokenFile(file, restrict, state) {
       throw persistError(err);
     }
 
-    const latest = readTokenForUpdate(file, false);
+    const latest = readTokenForUpdate(file, { retryShort: false });
     if (latest.state === 'valid') return useExistingToken(file, latest.token, restrict);
 
     for (let attempt = 0; ; attempt += 1) {
@@ -264,7 +225,7 @@ function publishTokenFile(file, restrict, state) {
         fs.renameSync(temp, file);
         break;
       } catch (err) {
-        const settled = readTokenForUpdate(file, false);
+        const settled = readTokenForUpdate(file, { retryShort: false });
         if (settled.state === 'valid') return useExistingToken(file, settled.token, restrict);
         const transient = process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY');
         if (!transient || attempt >= 5) throw persistError(err);
@@ -293,7 +254,7 @@ function formatLockOwner(lockPath) {
 
 export function loadSharedToken(file, options = {}) {
   const restrict = options.restrict || restrictTokenFile;
-  const existing = readTokenForUpdate(file, true);
+  const existing = readTokenForUpdate(file);
   if (existing.state === 'valid') return useExistingToken(file, existing.token, restrict);
 
   const lockPath = `${file}.lock`;
@@ -312,7 +273,7 @@ export function loadSharedToken(file, options = {}) {
         throw new Error(`Could not lock shared token file ${file}.${detail}`, { cause: err });
       }
     }
-    const raced = readTokenForUpdate(file, false);
+    const raced = readTokenForUpdate(file, { retryShort: false, maxWaitMs: Math.max(1, deadline - Date.now()) });
     if (raced.state === 'valid') return useExistingToken(file, raced.token, restrict);
     if (Date.now() >= deadline) {
       const ownerInfo = formatLockOwner(lockPath);
@@ -322,7 +283,7 @@ export function loadSharedToken(file, options = {}) {
   }
 
   try {
-    const current = readTokenForUpdate(file, false);
+    const current = readTokenForUpdate(file, { retryShort: false });
     if (current.state === 'valid') return useExistingToken(file, current.token, restrict);
     return publishTokenFile(file, restrict, current.state);
   } finally {

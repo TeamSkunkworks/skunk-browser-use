@@ -119,7 +119,7 @@ async function refreshExternalStatus(backend, cached, force) {
       }
       return { ...base, ...checked };
     } catch (err) {
-      if (err?.code === 'cliCleanupFailed' || statusShuttingDown) statusCleanupError = err;
+      if (err?.code === 'cliCleanupFailed' || (statusShuttingDown && err !== scope.signal.reason)) statusCleanupError = err;
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
     }
   })().then((value) => {
@@ -312,7 +312,8 @@ export class CliSession extends AgentSession {
       }
       this.dead = (!paused && !waitingForExit) || startupFailed;
       let error;
-      if (signal?.aborted) error = this.userAbortError(signal);
+      if (err?.code === 'cliCleanupFailed') error = new AgentSessionError(err.message, 'AGENT_CLEANUP_FAILED');
+      else if (signal?.aborted) error = this.userAbortError(signal);
       else if (controller.signal.aborted) error = controller.signal.reason;
       else if (waitingForExit) error = new AgentSessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
       else error = new AgentSessionError(err.message, classifyBackendTurnError(err), { errorKey: err.errorKey, errorParams: err.errorParams });

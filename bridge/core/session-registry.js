@@ -179,14 +179,19 @@ function isLiveSession(session) {
 export function canReuseSession(ws, session, msg) {
   if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
   if (!isLiveSession(session) || (session.backend || 'agy') !== resolveAgentBackend(msg.backend)) return false;
-  const defaultEffort = session.backend && session.backend !== 'agy' ? undefined : 'low';
-  return session.scope === normalizeExecScope(msg.scope)
-    && (session.model || '') === (msg.model || '')
-    && (session.effort || defaultEffort) === (msg.effort || defaultEffort)
-    && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
+  return matchesSessionSettings(session, msg)
     && !session.viewsImages
     && runImagesFor(ws, msg.runId).length === 0
     && !msg.screenToModel;
+}
+
+function matchesSessionSettings(session, msg) {
+  const defaultEffort = session.backend && session.backend !== 'agy' ? undefined : 'low';
+  return normalizeExecScope(session.scope) === normalizeExecScope(msg.scope)
+    && (session.model || '') === (msg.model || '')
+    && (session.effort || defaultEffort) === (msg.effort || defaultEffort)
+    && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
+    && Boolean(session.screenToModel) === Boolean(msg.screenToModel);
 }
 
 function standbyProfile(ws, msg) {
@@ -527,9 +532,10 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     const sessionStartedAt = Date.now();
     let started = null;
     let fromStandby = false;
-    const continues = Boolean(session) && (session.backend || 'agy') === backend
+    const continues = Boolean(session && msg.runId) && (session.backend || 'agy') === backend
       && session.mcpAllowedHosts === msg.mcpAllowedHosts
-      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
+      && ((session.runId === msg.runId && matchesSessionSettings(session, msg))
+        || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
     const reanchor = continues && shouldReanchor(session, msg);
     if (!continues || reanchor) {
       if (reanchor) {

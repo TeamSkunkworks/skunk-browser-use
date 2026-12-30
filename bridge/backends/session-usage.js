@@ -6,7 +6,7 @@ const USAGE_FIELDS = [
 ];
 const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'uncachedInputTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
 
-const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0;
+export const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -16,7 +16,9 @@ export function normalizeUsage(raw) {
   }
   const total = isTokenCount(raw.total_tokens)
     ? raw.total_tokens
-    : usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+    : (isTokenCount(usage.inputTokens) && isTokenCount(usage.outputTokens) && isTokenCount(usage.thinkingTokens)
+      ? usage.inputTokens + usage.outputTokens + usage.thinkingTokens
+      : undefined);
   if (isTokenCount(total)) usage.totalTokens = total;
   return Object.keys(usage).length ? usage : null;
 }
