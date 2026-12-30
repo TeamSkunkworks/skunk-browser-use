@@ -1199,9 +1199,17 @@ async function assertDebuggerAccess(httpUrl) {
       try {
         const navigate = await loop.executeAction({ action: 'navigate', url }, null);
         const opened = await loop.executeAction({ action: 'new_tab', url }, null);
+        const deadline = Date.now() + 10000;
+        while (true) {
+          const tab = await chrome.tabs.get(loop.targetTabId);
+          if (tab.url === url && tab.status === 'complete') break;
+          if (Date.now() >= deadline) throw new Error(`Local HTML did not load: ${tab.url} (${tab.status})`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
         await ctl.beginSession(loop.targetTabId);
         const snapshot = await ctl.takeSnapshot(loop.targetTabId);
         const button = snapshot.interactiveElements.find((item) => item.text === 'Local button');
+        if (!button) throw new Error(`Local button missing from snapshot: ${JSON.stringify(snapshot.interactiveElements)}`);
         const clicked = await ctl.click(loop.targetTabId, { ref: button.ref });
         const value = await ctl.evaluate({ tabId: loop.targetTabId }, 'document.body.dataset.clicked');
         return { navigate, opened, text: snapshot.visibleText, clicked, value };
@@ -7332,6 +7340,17 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     }, page.url());
 
     const iframeBody = page.locator('iframe').contentFrame().locator('body');
+    const waitForIframeConsole = (marker) => waitUntil(async () => {
+      await iframeBody.evaluate((_, message) => console.log(message), marker);
+      return extensionPage.evaluate((message) => globalThis.oopifConsole.ctl.consoleDetail().includes(`log: ${message}`), marker);
+    }, 'OOPIF 콘솔 세션이 준비되지 않았습니다', 10000).catch(async (error) => {
+      const state = await extensionPage.evaluate(() => {
+        const { ctl } = globalThis.oopifConsole;
+        return { loaderId: ctl.mainDocumentLoaderId, children: [...ctl.childSessions.values()], contexts: [...ctl.executionContextOrigins.keys()], logs: ctl.consoleDetail() };
+      });
+      throw new Error(`${error.message}: ${JSON.stringify(state)}`, { cause: error });
+    });
+    await waitForIframeConsole('OOPIF_READY_A');
     await iframeBody.evaluate(() => {
       console.log('OOPIF_IMMEDIATE');
       setTimeout(() => {
@@ -7347,6 +7366,7 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다', 10000);
 
     await page.goto(base + '/iframe-cross-host?document=b');
+    await waitForIframeConsole('OOPIF_READY_B');
     await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
     await waitUntil(() => extensionPage.evaluate(() => globalThis.oopifConsole.ctl.consoleDetail().includes('log: OOPIF_CURRENT')),
       '현재 OOPIF의 콘솔 로그를 받지 못했습니다');
@@ -9218,7 +9238,7 @@ run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
-  }));
+  }), { serial: true });
 
 run('업로드: 존재하지 않는 파일이나 디렉터리를 일반 file input에 올리면 file_not_found를 반환하고 입력을 비운다', () =>
   withController('/quiet', async ({ page, ctl }) => {
