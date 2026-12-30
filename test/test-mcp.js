@@ -2728,7 +2728,7 @@ test('stdio MCP proxies initialize to the running bridge', async () => {
     }
     const response = JSON.parse(stdout.split('\n')[0]);
     assert.equal(response.id, 1);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.match(response.result.instructions, /run_shortcut/);
     assert.equal(response.result.capabilities.prompts.listChanged, false);
     assert.equal(response.result.capabilities.tools.listChanged, false);
@@ -4376,7 +4376,7 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     assert.ok(stdout.includes('\n'), `stdout: ${stdout}\nstderr: ${stderr}`);
     const response = JSON.parse(stdout.split('\n')[0]);
     assert.equal(response.id, 1);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(typeof response.result.protocolVersion, 'string');
     assert.equal(stdout.includes(bridge.token), false);
   } finally {
@@ -5238,7 +5238,7 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
     const response = JSON.parse(mcpStdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.error, undefined);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {
@@ -5353,7 +5353,7 @@ test('simultaneous bridge and stdio MCP startup recovers a truncated token file'
     const response = JSON.parse(mcpStdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.error, undefined);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {
@@ -5438,7 +5438,7 @@ test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS wh
     const response = JSON.parse(mcpStdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.error, undefined);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {

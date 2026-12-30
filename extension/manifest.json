@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "agy-browser-use",
+  "name": "skunk-browser-use",
   "version": "1.0.0",
   "default_locale": "ko",
   "minimum_chrome_version": "125",
@@ -24,7 +24,7 @@
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "agy-browser-use",
+    "default_title": "skunk-browser-use",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
