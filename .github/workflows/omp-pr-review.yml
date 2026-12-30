@@ -56,7 +56,9 @@ jobs:
             }
             const targets = prs.filter((pr) => pr.state === 'open' && !pr.draft)
               .map((pr) => ({ number: pr.number, head: pr.head.sha }));
-            if (!targets.length) core.notice('No open, ready PR matches this CI run and commit.');
+            if (!targets.length) core.notice(context.eventName === 'workflow_dispatch'
+              ? 'The requested PR is not open and ready for review.'
+              : 'No open, ready PR matches this CI run and commit.');
             return targets;
 
   review:

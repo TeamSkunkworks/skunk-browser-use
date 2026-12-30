@@ -56,6 +56,28 @@ test('CI 실행의 출처가 불명확하면 실패한다', async () => {
   await assert.rejects(resolve(env.context, env.github, env.core), /missing head repository/);
 });
 
+test('CI 헤드 브랜치나 커밋이 없으면 실패한다', async () => {
+  for (const field of ['head_branch', 'head_sha']) {
+    const env = setup([]);
+    delete env.context.payload.workflow_run[field];
+    await assert.rejects(resolve(env.context, env.github, env.core), /missing head repository/);
+  }
+});
+
+test('소유자 로그인이 없어도 전체 저장소 이름으로 포크 PR을 찾는다', async () => {
+  const env = setup([pr(1)]);
+  delete env.context.payload.workflow_run.head_repository.owner;
+  assert.deepEqual(await resolve(env.context, env.github, env.core), [{ number: 1, head: 'abc' }]);
+});
+
+test('수동 실행에서 닫혔거나 드래프트인 PR을 건너뛴다', async () => {
+  for (const options of [{ state: 'closed' }, { draft: true }]) {
+    const env = setup([pr(7, 'current', options)], 'workflow_dispatch');
+    assert.deepEqual(await resolve(env.context, env.github, env.core), []);
+    assert.match(env.notices[0], /requested PR/);
+  }
+});
+
 const publishBlock = workflow.match(/      - name: Publish review as a single PR comment\n[\s\S]*?          script: \|\n([\s\S]*)$/);
 assert.ok(publishBlock);
 const publishScript = publishBlock[1].trimEnd().split('\n').map((line) => line.slice(12)).join('\n');
