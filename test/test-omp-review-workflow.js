@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const workflow = readFileSync('.github/workflows/omp-pr-review.yml', 'utf8');
+const block = workflow.match(/      - name: Resolve PRs for the completed CI run\n[\s\S]*?          script: \|\n([\s\S]*?)\n\n  review:/);
+assert.ok(block);
+const script = block[1].split('\n').map((line) => line.slice(12)).join('\n');
+const resolve = new (Object.getPrototypeOf(async function () {}).constructor)('context', 'github', 'core', script);
+
+function pr(number, sha = 'abc', options = {}) {
+  return { number, state: options.state ?? 'open', draft: options.draft ?? false, head: { sha, repo: { full_name: options.repo ?? 'fork/project' } } };
+}
+
+function setup(prs, eventName = 'workflow_run') {
+  const notices = [];
+  const context = {
+    eventName,
+    repo: { owner: 'upstream', repo: 'project' },
+    payload: {
+      workflow_run: { head_sha: 'abc', head_branch: 'feature', head_repository: { full_name: 'fork/project', owner: { login: 'fork' } }, pull_requests: [] },
+      inputs: { pr_number: '7' },
+    },
+  };
+  const github = {
+    rest: { pulls: { list() {}, get: async () => ({ data: prs[0] }) } },
+    paginate: async (_method, params) => {
+      assert.equal(params.head, 'fork:feature');
+      return prs;
+    },
+  };
+  return { context, github, core: { notice: (message) => notices.push(message) }, notices };
+}
+
+test('포크 CI의 PR 연결이 비어도 저장소와 커밋이 일치하는 모든 PR을 찾는다', async () => {
+  const env = setup([pr(1), pr(2), pr(3, 'old'), pr(4, 'abc', { repo: 'other/project' }), pr(5, 'abc', { draft: true })]);
+  assert.deepEqual(await resolve(env.context, env.github, env.core), [{ number: 1, head: 'abc' }, { number: 2, head: 'abc' }]);
+});
+
+test('오래된 커밋이나 드래프트만 남으면 알림을 남기고 건너뛴다', async () => {
+  const env = setup([pr(1, 'new'), pr(2, 'abc', { draft: true })]);
+  assert.deepEqual(await resolve(env.context, env.github, env.core), []);
+  assert.equal(env.notices.length, 1);
+});
+
+test('수동 실행은 현재 열린 PR의 커밋을 고정한다', async () => {
+  const env = setup([pr(7, 'current')], 'workflow_dispatch');
+  assert.deepEqual(await resolve(env.context, env.github, env.core), [{ number: 7, head: 'current' }]);
+  env.context.payload.inputs.pr_number = '7x';
+  await assert.rejects(resolve(env.context, env.github, env.core), /positive integer/);
+});
+
+test('CI 실행의 출처가 불명확하면 실패한다', async () => {
+  const env = setup([]);
+  delete env.context.payload.workflow_run.head_repository;
+  await assert.rejects(resolve(env.context, env.github, env.core), /missing head repository/);
+});

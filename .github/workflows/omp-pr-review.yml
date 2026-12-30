@@ -14,10 +14,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: omp-pr-review-${{ github.event.workflow_run.pull_requests[0].number || inputs.pr_number || github.run_id }}-${{ github.event.workflow_run.pull_requests[0].head.sha || github.run_id }}
-  cancel-in-progress: true
-
 env:
   OMP_MODEL: stencil/meta/muse-glimmer-1.5
   OMP_VERSION: '19.8.15'
@@ -27,8 +23,52 @@ env:
   OMP_TIMEOUT_SECONDS: '900'
 
 jobs:
+  resolve:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled') }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      targets: ${{ steps.targets.outputs.result }}
+    steps:
+      - name: Resolve PRs for the completed CI run
+        id: targets
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            let prs;
+            if (context.eventName === 'workflow_dispatch') {
+              const number = context.payload.inputs.pr_number;
+              if (!/^[1-9][0-9]*$/.test(number)) throw new Error('pr_number must be a positive integer');
+              const response = await github.rest.pulls.get({ ...context.repo, pull_number: Number(number) });
+              prs = [response.data];
+            } else {
+              const repository = run.head_repository?.full_name;
+              const owner = run.head_repository?.owner?.login ?? repository?.split('/')[0];
+              if (!repository || !owner || !run.head_branch || !run.head_sha) {
+                throw new Error('CI run is missing head repository, branch or commit');
+              }
+              prs = await github.paginate(github.rest.pulls.list, {
+                ...context.repo, state: 'open', head: `${owner}:${run.head_branch}`, per_page: 100,
+              });
+              prs = prs.filter((pr) => pr.head.repo?.full_name === repository && pr.head.sha === run.head_sha);
+            }
+            const targets = prs.filter((pr) => pr.state === 'open' && !pr.draft)
+              .map((pr) => ({ number: pr.number, head: pr.head.sha }));
+            if (!targets.length) core.notice('No open, ready PR matches this CI run and commit.');
+            return targets;
+
   review:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.pull_requests[0].number != null) }}
+    needs: resolve
+    if: ${{ needs.resolve.outputs.targets != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.resolve.outputs.targets) }}
+    concurrency:
+      group: omp-pr-review-${{ matrix.pr.number }}-${{ matrix.pr.head }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -42,43 +82,33 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Validate PR number
-        id: pr
-        env:
-          PR_NUMBER: ${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number }}
-        run: |
-          set -euo pipefail
-          case "$PR_NUMBER" in
-            ''|*[!0-9]*) echo "::error::pr_number must be digits only" >&2; exit 1 ;;
-          esac
-          echo "pr=$PR_NUMBER" >> "$GITHUB_OUTPUT"
-
       - name: Fetch PR metadata and diff as data
         id: diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ steps.pr.outputs.pr }}
-          EXPECTED_HEAD: ${{ github.event.workflow_run.pull_requests[0].head.sha }}
+          PR_NUMBER: ${{ matrix.pr.number }}
+          EXPECTED_HEAD: ${{ matrix.pr.head }}
         run: |
           set -euo pipefail
           workdir="${RUNNER_TEMP}/omp-review"
           mkdir -p "$workdir"
-          base_sha="$(gh pr view "$PR_NUMBER" --json baseRefOid --jq .baseRefOid)"
-          head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)"
-          if [ -n "$EXPECTED_HEAD" ] && [ "$EXPECTED_HEAD" != "$head_sha" ]; then
-            echo "::error::PR head changed since CI started; a newer run must review it" >&2
-            exit 1
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/$PR_NUMBER" > "$workdir/pr-full.json"
+          head_sha="$(jq -r .head.sha "$workdir/pr-full.json")"
+          if ! jq -e '.state == "open" and .draft == false' "$workdir/pr-full.json" >/dev/null || [ "$EXPECTED_HEAD" != "$head_sha" ]; then
+            echo "::notice::PR changed or is no longer open and ready; skipping review"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          echo "base=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -r .base.sha "$workdir/pr-full.json")" >> "$GITHUB_OUTPUT"
           echo "head=$head_sha" >> "$GITHUB_OUTPUT"
-          echo "state=$(gh pr view "$PR_NUMBER" --json state --jq .state)" >> "$GITHUB_OUTPUT"
           gh pr diff "$PR_NUMBER" --color=never > "$workdir/diff.patch"
-          gh api "repos/${GITHUB_REPOSITORY}/pulls/$PR_NUMBER" \
-            --jq '{title, body, user: .user.login, head: .head.sha, base: .base.sha}' \
-            > "$workdir/pr.json"
+          jq '{title, body, user: .user.login, head: .head.sha, base: .base.sha}' "$workdir/pr-full.json" > "$workdir/pr.json"
+          rm "$workdir/pr-full.json"
           wc -c < "$workdir/diff.patch" > "$workdir/diff.bytes"
 
       - name: Guard against oversized diffs
+        if: ${{ steps.diff.outputs.ready == 'true' }}
         env:
           DIFF_BYTES_FILE: ${{ runner.temp }}/omp-review/diff.bytes
         run: |
@@ -90,6 +120,7 @@ jobs:
           fi
 
       - name: Install pinned OMP binary (verified)
+        if: ${{ steps.diff.outputs.ready == 'true' }}
         env:
           PI_INSTALL_DIR: ${{ runner.temp }}/omp
         run: |
@@ -118,6 +149,7 @@ jobs:
           echo "$PI_INSTALL_DIR" >> "$GITHUB_PATH"
 
       - name: Require isolated OMP profile and Stencil credential
+        if: ${{ steps.diff.outputs.ready == 'true' }}
         env:
           STENCIL_API_KEY: ${{ secrets.STENCIL_API_KEY }}
           HOME: ${{ runner.temp }}/omp-home
@@ -137,10 +169,12 @@ jobs:
           unset STENCIL_API_KEY
 
       - name: Prepare review output schema
+        if: ${{ steps.diff.outputs.ready == 'true' }}
         run: |
           set -euo pipefail
           cp .github/workflows/omp-review-schema.json "${RUNNER_TEMP}/omp-review/review-schema.json"
       - name: Run OMP review in isolated read-only mode
+        if: ${{ steps.diff.outputs.ready == 'true' }}
         id: omp
         env:
           STENCIL_API_KEY: ${{ secrets.STENCIL_API_KEY }}
@@ -231,7 +265,7 @@ jobs:
         if: ${{ !cancelled() && steps.omp.outcome == 'success' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          PR_NUMBER: ${{ matrix.pr.number }}
           REVIEW_FILE: ${{ runner.temp }}/omp-review/review.md
           REVIEWED_HEAD: ${{ steps.diff.outputs.head }}
           REVIEWED_BASE: ${{ steps.diff.outputs.base }}
@@ -247,7 +281,8 @@ jobs:
             const issue = { ...context.repo, issue_number: Number(process.env.PR_NUMBER) };
             const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: issue.issue_number });
             if (pr.state !== 'open' || pr.draft || pr.head.sha !== process.env.REVIEWED_HEAD || pr.base.sha !== process.env.REVIEWED_BASE) {
-              throw new Error('PR changed or is no longer open and ready for review');
+              core.notice('PR changed or is no longer open and ready; skipping review publication');
+              return;
             }
             const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
             const existing = comments.find((comment) =>
