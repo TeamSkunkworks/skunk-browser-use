@@ -192,7 +192,7 @@ test('Windows pause reports cleanup failure and closes stdio even without a chil
         ? assert.rejects(result, (err) => err === PAUSE_ABORT_REASON)
         : assert.rejects(result, { code: 'cliCleanupFailed' });
       controller.abort(PAUSE_ABORT_REASON);
-      if (mode === 'deadline') mock.timers.tick(5000);
+      if (mode === 'deadline') mock.timers.tick(25000);
       else completeCleanup(mode === 'confirmed');
       await streamClosed;
       assert.equal(proc.stdin.destroyed && proc.stdout.destroyed && proc.stderr.destroyed, true);
@@ -1052,6 +1052,15 @@ test('GET /status returns HTTP 400 for an invalid backend query parameter', asyn
 
     const unauthorized = await requestStatus('/status?backend=invalid');
     assert.equal(unauthorized.status, 403);
+
+    const publicStatus = await requestStatus('/status?backend=codex', {
+      Origin: 'chrome-extension://nefibgmnajbbgfafiohbgiekcdfocaci',
+    });
+    assert.equal(publicStatus.status, 200);
+    const agent = JSON.parse(publicStatus.body).agent;
+    for (const key of ['cliPath', 'configuredPath', 'pathError', 'statusParams', 'error', 'errorParams']) {
+      assert.equal(Object.hasOwn(agent, key), false);
+    }
 
     void shutdownBridge();
   `, { timeout: 5000 });

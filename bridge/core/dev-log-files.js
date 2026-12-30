@@ -30,7 +30,7 @@ export function foldPath(file) {
 }
 
 function stripWinExtended(file) {
-  if (/^\\\\\?\\unc\\/i.test(file)) return `\\\\${file.slice(8)}`;
+  if (/^\\\\[?.]\\unc\\/i.test(file)) return `\\\\${file.slice(8)}`;
   if (file.startsWith('\\\\?\\') || file.startsWith('\\\\.\\')) return file.slice(4);
   return file;
 }
@@ -48,7 +48,13 @@ function followLinks(file) {
     } catch {
       return current;
     }
-    if (!stat.isSymbolicLink()) return current;
+    if (!stat.isSymbolicLink()) {
+      try {
+        return fs.realpathSync.native(current);
+      } catch {
+        return current;
+      }
+    }
     let target;
     try {
       target = fs.readlinkSync(current);

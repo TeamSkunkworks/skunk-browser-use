@@ -717,16 +717,19 @@ export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailur
           } catch (err) {
             if (err?.attachmentsMissing !== true) resetDesktop(ws, msg.runId);
             untrackQuery(ws, abortCtrl);
-            const aborted = abortCtrl.signal.aborted;
+            const cleanupFailed = err?.code === 'AGENT_CLEANUP_FAILED';
+            const aborted = abortCtrl.signal.aborted && !cleanupFailed;
             const abortReason = abortCtrl.signal.reason;
             const waitingForExit = !aborted && err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING';
-            const paused = waitingForExit || abortReason === PAUSE_ABORT_REASON;
+            const paused = waitingForExit || (!cleanupFailed && abortReason === PAUSE_ABORT_REASON);
             if (!paused) {
               forgetRunImages(ws, msg.runId);
             }
             const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
             let error;
-            if (waitingForExit) {
+            if (cleanupFailed) {
+              error = err.message;
+            } else if (waitingForExit) {
               error = tForLocale(requestLocale, 'bridge.session.previousProcessPending');
             } else if (paused) {
               error = tForLocale(requestLocale, 'bridge.session.paused');
