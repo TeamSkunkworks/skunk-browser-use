@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: omp-pr-review-${{ github.event.workflow_run.pull_requests[0].number || inputs.pr_number || github.run_id }}
+  group: omp-pr-review-${{ github.event.workflow_run.pull_requests[0].number || inputs.pr_number || github.run_id }}-${{ github.event.workflow_run.pull_requests[0].head.sha || github.run_id }}
   cancel-in-progress: true
 
 env:
