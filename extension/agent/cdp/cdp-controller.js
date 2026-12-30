@@ -184,7 +184,7 @@ export class CdpController extends CdpSessionManager {
       const frames = flattenFrameTree(tree?.frameTree);
       if (frames.length) {
         await Promise.all(frames.map((frame) => ignoreErrorAsync(async () => {
-          const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agy-browser-use' });
+          const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'skunk-browser-use' });
           if (world?.executionContextId) {
             cleaned = true;
             await this.evaluate(target, expression, { contextId: world.executionContextId });
@@ -362,7 +362,7 @@ export class CdpController extends CdpSessionManager {
       try {
         const world = await this.sendCommand(cand.target, 'Page.createIsolatedWorld', {
           frameId: cand.frame.id,
-          worldName: 'agy-browser-use',
+          worldName: 'skunk-browser-use',
         }, this.commandTimeoutMs, commandOptions);
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
@@ -1434,7 +1434,7 @@ export class CdpController extends CdpSessionManager {
     try {
       const targetFrameId = frameId || (await this.sendCommand(scopedTarget, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
       if (!targetFrameId) throw new Error('missing frame id');
-      const world = await this.sendCommand(scopedTarget, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' }, this.commandTimeoutMs, { deadline, signal });
+      const world = await this.sendCommand(scopedTarget, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'skunk-browser-use' }, this.commandTimeoutMs, { deadline, signal });
       if (!world?.executionContextId) throw new Error('missing isolated world context');
       return { target: scopedTarget, contextId: world.executionContextId, local };
     } catch (err) {

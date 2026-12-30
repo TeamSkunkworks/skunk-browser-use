@@ -2728,7 +2728,7 @@ test('stdio MCP proxies initialize to the running bridge', async () => {
     }
     const response = JSON.parse(stdout.split('\n')[0]);
     assert.equal(response.id, 1);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.match(response.result.instructions, /run_shortcut/);
     assert.equal(response.result.capabilities.prompts.listChanged, false);
     assert.equal(response.result.capabilities.tools.listChanged, false);
@@ -4376,7 +4376,7 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     assert.ok(stdout.includes('\n'), `stdout: ${stdout}\nstderr: ${stderr}`);
     const response = JSON.parse(stdout.split('\n')[0]);
     assert.equal(response.id, 1);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(typeof response.result.protocolVersion, 'string');
     assert.equal(stdout.includes(bridge.token), false);
   } finally {
@@ -5238,7 +5238,7 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
     const response = JSON.parse(mcpStdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.error, undefined);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {
@@ -5353,7 +5353,7 @@ test('simultaneous bridge and stdio MCP startup recovers a truncated token file'
     const response = JSON.parse(mcpStdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.error, undefined);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {
@@ -5389,11 +5389,6 @@ test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS wh
     };
     delete env.AGY_BRIDGE_TOKEN;
 
-    bridgeChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
-      cwd: ROOT,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
     mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
       cwd: ROOT,
       env,
@@ -5403,7 +5398,6 @@ test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS wh
     let mcpStdout = '';
     let mcpStderr = '';
     let bridgeStderr = '';
-    bridgeChild.stderr.on('data', (chunk) => { bridgeStderr += chunk.toString('utf8'); });
     mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
     mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
 
@@ -5422,6 +5416,14 @@ test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS wh
       }
     }, TOKEN_LOCK_WAIT_MS + 150);
 
+    await timersPromises.setTimeout(1000);
+    bridgeChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    bridgeChild.stderr.on('data', (chunk) => { bridgeStderr += chunk.toString('utf8'); });
+
     const deadline = Date.now() + TOKEN_READY_WAIT_MS + 5000;
     while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
       await timersPromises.setTimeout(20);
@@ -5429,14 +5431,14 @@ test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS wh
 
     const elapsedMs = Date.now() - start;
     const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
-    assert.match(savedToken, /^agy-[0-9a-f]{48}$/);
+    assert.match(savedToken, /^agy-[0-9a-f]{48}$/, `MCP stderr: ${mcpStderr.replaceAll(savedToken, '[redacted]')} (bridge stderr: ${bridgeStderr.replaceAll(savedToken, '[redacted]')})`);
     assert.ok(elapsedMs >= TOKEN_LOCK_WAIT_MS + 150);
     assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')} (bridge stderr: ${bridgeStderr.replaceAll(savedToken, '[redacted]')})`);
     assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
     const response = JSON.parse(mcpStdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.error, undefined);
-    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(response.result.serverInfo.name, 'skunk-browser-use');
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {

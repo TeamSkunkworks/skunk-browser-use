@@ -110,7 +110,7 @@ async function testManifest() {
 
   const content = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.strictEqual(content.manifest_version, 3, 'Must be Manifest V3');
-  assert.strictEqual(content.name, 'agy-browser-use', 'Extension name must be agy-browser-use');
+  assert.strictEqual(content.name, 'skunk-browser-use', 'Extension name must be skunk-browser-use');
   assert.strictEqual(content.minimum_chrome_version, '125', 'Flat debugger sessions for cross-site iframes need Chrome 125+');
 
   // Strict permission requirement:
@@ -9061,7 +9061,7 @@ async function testObservationGaps() {
   assert.strictEqual(mainScope.contextId, 9);
   assert.strictEqual(mainScope.local, false);
   assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.getFrameTree'));
-  assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'root' && call.params.worldName === 'agy-browser-use'));
+  assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'root' && call.params.worldName === 'skunk-browser-use'));
 
   const originalEvaluate = cdp.evaluate.bind(cdp);
   let evalAttempts = 0;
@@ -20335,12 +20335,12 @@ async function testAgentTabGroupReusesWindowGroup() {
     assert.strictEqual(await first.tabs.ensureAgentTabGroup(1), 100);
     assert.deepStrictEqual(
       groups.map(({ id, windowId, title, color }) => ({ id, windowId, title, color })),
-      [{ id: 100, windowId: 7, title: 'agy-browser-use', color: 'purple' }],
+      [{ id: 100, windowId: 7, title: 'skunk-browser-use', color: 'purple' }],
     );
 
     const second = new AgentLoop({});
     assert.strictEqual(await second.tabs.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
-    assert.strictEqual(groups.length, 1, 'No second agy-browser-use group is created for the same window');
+    assert.strictEqual(groups.length, 1, 'No second skunk-browser-use group is created for the same window');
     assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [2], groupId: 100 });
 
     const otherWindow = new AgentLoop({});
@@ -20738,7 +20738,7 @@ async function testAgentRunGroupsInitialTabUnlessInUserGroup() {
     const createdId = await manager.ensureAgentTabGroup(1, { preserveExistingGroup: true });
     assert.strictEqual(createdId, 300);
     assert.strictEqual(tabById.get(1).groupId, 300);
-    assert.strictEqual(groups.find((item) => item.id === 300).title, 'agy-browser-use');
+    assert.strictEqual(groups.find((item) => item.id === 300).title, 'skunk-browser-use');
 
     const freshManager = new AgentLoop({}).tabs;
     assert.strictEqual(await freshManager.ensureAgentTabGroup(1, { preserveExistingGroup: true }), 300);

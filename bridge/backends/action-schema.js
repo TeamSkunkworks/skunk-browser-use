@@ -114,13 +114,18 @@ export function batchActionsFor(scope) {
   return new Set([...BATCH_ACTIONS, ...batchLocalActionsFor(scope)]);
 }
 
-function batchItemPropertiesFor(scope) {
+function batchItemPropertiesFor(scope, includeDescriptions = true) {
   const properties = {
     ...ACTION_PROPERTIES,
     action: { ...ACTION_PROPERTIES.action, enum: [...batchActionsFor(scope)] },
+    ...(batchLocalActionsFor(scope).length ? LOCAL_PROPERTIES : {}),
   };
-  if (batchLocalActionsFor(scope).length === 0) return properties;
-  return { ...properties, ...LOCAL_PROPERTIES };
+  if (includeDescriptions) return properties;
+  return Object.fromEntries(Object.entries(properties).map(([key, property]) => {
+    const compact = { ...property };
+    delete compact.description;
+    return [key, compact];
+  }));
 }
 
 function mcpUrlPattern(allowedHosts, includeHosts) {
@@ -144,7 +149,7 @@ function restrictMcpProperties(properties, allowedHosts) {
   return allowed;
 }
 
-export function actionSchemaFor(scope, mcpAllowedHosts, { includeHosts = true } = {}) {
+export function actionSchemaFor(scope, mcpAllowedHosts, { includeHosts = true, includeBatchDescriptions = true } = {}) {
   const properties = {
     ...(mcpAllowedHosts ? restrictMcpProperties(actionPropertiesFor(scope), mcpAllowedHosts) : actionPropertiesFor(scope)),
     goalSummary: { type: 'string' },
@@ -157,7 +162,7 @@ export function actionSchemaFor(scope, mcpAllowedHosts, { includeHosts = true } 
       maxItems: MAX_BATCH_ACTIONS,
       items: {
         type: 'object',
-        properties: mcpAllowedHosts ? restrictMcpProperties(batchItemPropertiesFor(scope), mcpAllowedHosts) : batchItemPropertiesFor(scope),
+        properties: mcpAllowedHosts ? restrictMcpProperties(batchItemPropertiesFor(scope, includeBatchDescriptions), mcpAllowedHosts) : batchItemPropertiesFor(scope, includeBatchDescriptions),
         required: ['action'],
       },
     };
