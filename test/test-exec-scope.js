@@ -686,9 +686,9 @@ async function testLocalActionExecutor() {
 
     const lateNulFile = path.join(dir, 'late-nul.txt');
     fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
-    assert.strictEqual(
-      await runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
-      `${'a'.repeat(100)}\n[truncated: 301001 bytes total, next cursor 100]`,
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
+      /looks binary/,
     );
 
     const binaryFrontFile = path.join(dir, 'binary-front.dat');
@@ -1526,6 +1526,8 @@ async function testBridgeRejectsWiderQueryScope() {
   setSessionFactory((msg) => {
     startedScopes.push(msg.scope);
     return {
+      runId: msg.runId,
+      scope: msg.scope,
       turns: 0,
       async start() {},
       async ask() {
@@ -1571,6 +1573,7 @@ async function testBridgeRejectsWiderQueryScope() {
 
     const narrowed = await query({ id: 'q-br-narrow', runId: 'browser-run', scope: 'read-only', step: 2 });
     assert.strictEqual(narrowed.success, true);
+    assert.deepStrictEqual(startedScopes, ['read-only', 'browser', 'read-only']);
   } finally {
     resetSessionFactory();
     ws.close();

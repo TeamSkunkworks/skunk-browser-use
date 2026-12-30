@@ -1,5 +1,5 @@
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
-import { createReasoningBuffer } from './cli-output-limits.js';
+import { createReasoningBuffer, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
 import { addUsage } from './session-usage.js';
@@ -195,6 +195,9 @@ function createTransport({ cli, cwd, model, effort }) {
             const chunk = typeof part?.text === 'string' ? part.text : typeof event.text === 'string' ? event.text : '';
             if (chunk) {
               acceptPrompt();
+              if (text.length + chunk.length > STREAM_LINE_LIMIT) {
+                throw Object.assign(new Error('CLI turn text exceeded the output limit'), { code: 'outputLimitExceeded' });
+              }
               text += chunk;
             }
           }
