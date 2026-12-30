@@ -110,7 +110,7 @@ async function testManifest() {
 
   const content = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.strictEqual(content.manifest_version, 3, 'Must be Manifest V3');
-  assert.strictEqual(content.name, 'agy-browser-use', 'Extension name must be agy-browser-use');
+  assert.strictEqual(content.name, 'skunk-browser-use', 'Extension name must be skunk-browser-use');
   assert.strictEqual(content.minimum_chrome_version, '125', 'Flat debugger sessions for cross-site iframes need Chrome 125+');
 
   // Strict permission requirement:
@@ -254,6 +254,7 @@ function testPublicPageUrl() {
   assert.strictEqual(publicPageUrl('http://localhost:8080/reset?token=SECRET#frag'), 'http://localhost:8080/reset');
   assert.strictEqual(publicPageUrl('https://example.com/?code=SECRET'), 'https://example.com/');
   assert.strictEqual(publicPageUrl('example.com/cb?code=SECRET'), 'example.com/cb');
+  assert.strictEqual(publicPageUrl('//user:pass@example.com/search'), '//example.com/search');
   assert.strictEqual(publicPageUrl('about:blank'), 'about:blank');
   assert.strictEqual(publicPageUrl('about:blank?foo=1#bar'), 'about:blank');
   assert.strictEqual(publicPageUrl('file:///C:/Users/Admin/test.html?foo=1#bar'), 'file:///C:/Users/Admin/test.html');
@@ -6908,6 +6909,23 @@ async function testPageReading() {
   );
   assert.strictEqual(htmlExtract.ok, true);
   assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
+  const secretExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript(undefined, { storedSecretValues: ['Ann  Lee'] })}`)(
+    tableDocument([htmlTable]), {}, () => ({ display: 'table-row' }),
+  );
+  assert.equal(secretExtract.table.rows[0][0], '(filled, 8 chars)');
+  const puaSecretTable = {
+    tagName: 'TABLE',
+    parentElement: tableBody,
+    getAttribute: () => null,
+    rows: [
+      tableRow([tableCell('Name', 'TH'), tableCell('Score', 'TH')]),
+      tableRow([tableCell('Ann\uE000  Lee'), tableCell('10')]),
+    ],
+  };
+  const puaSecretExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript(undefined, { storedSecretValues: ['Ann  Lee'] })}`)(
+    tableDocument([puaSecretTable]), {}, () => ({ display: 'table-row' }),
+  );
+  assert.equal(puaSecretExtract.table.rows[0][0], '(filled, 8 chars)');
 
   const shadowHost = { tagName: 'DIV', parentElement: tableBody };
   const modal = {
@@ -7663,6 +7681,13 @@ async function testPageReading() {
     getBoundingClientRect: search.getBoundingClientRect,
     ...props,
   });
+  const unsafeLink = searchNode('A', { href: 'https://user:pass@example.com/search?q=1#access_token=TOKEN', 'data-agy-ref': '99' }, { innerText: 'Search Bearer abcdefghijklmnopqrstuvwxyz123456' });
+  const tokenPathLink = searchNode('A', { href: 'https://example.com/search/sk_live_1234567890abcdef?q=1#frag', 'data-agy-ref': '100' }, { innerText: 'Token Search' });
+  const safeSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`)({ querySelectorAll: () => [unsafeLink, tokenPathLink] }, { ...searchWindow, location: { href: 'https://user:pass@example.com/search/sk_live_1234567890abcdef?q=test#access_token=TOKEN' } });
+  assert.equal(safeSearch.template, 'https://example.com/search/(filled, 24 chars)?q={query}');
+  assert.equal(safeSearch.links[0].href, 'https://example.com/search');
+  assert.equal(safeSearch.links[0].text, 'Search Bearer (filled, 32 chars)');
+  assert.equal(safeSearch.links[1].href, 'https://example.com/search/(filled, 24 chars)');
   const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
   const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
   const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });
@@ -8062,6 +8087,8 @@ async function testPageReading() {
   };
   const areaRead = new Function('document', `return ${buildReadTextScript(4)}`)(controlDoc(area));
   assert.strictEqual(areaRead.text, 'line');
+  area.value = 'IBAN GB82WEST12345698765432';
+  assert.equal(new Function('document', `return ${buildReadTextScript(4)}`)(controlDoc(area)).text, 'IBAN (filled, 22 chars)');
   const select = {
     tagName: 'SELECT',
     value: 'kr',
@@ -8310,6 +8337,9 @@ async function testPageReading() {
   };
   const buttonRead = new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button));
   assert.strictEqual(buttonRead.text, 'Save', 'non-control reads stay on visible text');
+  button.innerText = '';
+  button.textContent = 'hidden-token';
+  assert.equal(new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button)).text, '');
   const pwdInput = {
     tagName: 'INPUT',
     value: 'secret1234',
@@ -8538,6 +8568,7 @@ async function testObservationGaps() {
   const frame = {
     tagName: 'IFRAME',
     src: 'https://example.com/widget',
+    getBoundingClientRect: () => ({ width: 100, height: 100 }),
     getAttribute: () => '/widget',
     get contentDocument() { throw new Error('sandbox'); },
   };
@@ -9064,7 +9095,7 @@ async function testObservationGaps() {
   assert.strictEqual(mainScope.contextId, 9);
   assert.strictEqual(mainScope.local, false);
   assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.getFrameTree'));
-  assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'root' && call.params.worldName === 'agy-browser-use'));
+  assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'root' && call.params.worldName === 'skunk-browser-use'));
 
   const originalEvaluate = cdp.evaluate.bind(cdp);
   let evalAttempts = 0;
@@ -14335,6 +14366,7 @@ async function testStopAbortsInFlightWait() {
 
   const real = new CdpController();
   real.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  real.scopeFor = async (target) => ({ target, contextId: 1 });
   let evaluations = 0;
   real.evaluate = () => {
     evaluations += 1;
@@ -20286,12 +20318,12 @@ async function testAgentTabGroupReusesWindowGroup() {
     assert.strictEqual(await first.tabs.ensureAgentTabGroup(1), 100);
     assert.deepStrictEqual(
       groups.map(({ id, windowId, title, color }) => ({ id, windowId, title, color })),
-      [{ id: 100, windowId: 7, title: 'agy-browser-use', color: 'purple' }],
+      [{ id: 100, windowId: 7, title: 'skunk-browser-use', color: 'purple' }],
     );
 
     const second = new AgentLoop({});
     assert.strictEqual(await second.tabs.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
-    assert.strictEqual(groups.length, 1, 'No second agy-browser-use group is created for the same window');
+    assert.strictEqual(groups.length, 1, 'No second skunk-browser-use group is created for the same window');
     assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [2], groupId: 100 });
 
     const otherWindow = new AgentLoop({});
@@ -20689,7 +20721,7 @@ async function testAgentRunGroupsInitialTabUnlessInUserGroup() {
     const createdId = await manager.ensureAgentTabGroup(1, { preserveExistingGroup: true });
     assert.strictEqual(createdId, 300);
     assert.strictEqual(tabById.get(1).groupId, 300);
-    assert.strictEqual(groups.find((item) => item.id === 300).title, 'agy-browser-use');
+    assert.strictEqual(groups.find((item) => item.id === 300).title, 'skunk-browser-use');
 
     const freshManager = new AgentLoop({}).tabs;
     assert.strictEqual(await freshManager.ensureAgentTabGroup(1, { preserveExistingGroup: true }), 300);
@@ -24395,7 +24427,7 @@ async function testSavePdfAction() {
 
     const abort = new AbortController();
     onRead = () => abort.abort();
-    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
+    await assert.rejects(cdp.savePdf(42, { signal: abort.signal }), { message: 'CDP command aborted', isAborted: true });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.strictEqual(blobs.length, 1);
