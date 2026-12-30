@@ -64,8 +64,9 @@ test('find_search advertises a GET template only when it matches a real submit',
         const submitted = await clickSubmit(page, '#find button');
         assert.equal(simple.templateFrom, 'form');
         assert.equal(simple.fields[0].ref, 3);
-        assert.equal(simple.template, submitted.pageUrl.replaceAll(probe, '{query}'));
-        assert.equal(simple.template, 'https://cdn.example/shop/find?q={query}#section');
+        assert.equal(submitted.pageUrl, 'https://cdn.example/shop/find?q=probevalue#section');
+        assert.equal(simple.template, submitted.requestUrl.replaceAll(probe, '{query}'));
+        assert.equal(simple.template, 'https://cdn.example/shop/find?q={query}');
         assert.equal(submitted.requestUrl, 'https://cdn.example/shop/find?q=probevalue');
       },
       async (queried) => {
@@ -78,8 +79,9 @@ test('find_search advertises a GET template only when it matches a real submit',
         const replaced = await findSearch(queried);
         await queried.locator('#find [name="q"]').fill(probe);
         const replacedSubmit = await clickSubmit(queried, '#find button');
-        assert.equal(replaced.template, replacedSubmit.pageUrl.replaceAll(probe, '{query}'));
-        assert.equal(replaced.template, 'https://cdn.example/search?q={query}#results');
+        assert.equal(replacedSubmit.pageUrl, 'https://cdn.example/search?q=probevalue#results');
+        assert.equal(replaced.template, replacedSubmit.requestUrl.replaceAll(probe, '{query}'));
+        assert.equal(replaced.template, 'https://cdn.example/search?q={query}');
         assert.doesNotMatch(replaced.template, /category=/);
       },
       async (extra) => {
@@ -433,7 +435,7 @@ test('find_search advertises a GET template only when it matches a real submit',
   }
 });
 
-test('find_search omits hidden links and strips raw URL queries', async () => {
+test('find_search omits hidden links and strips raw URL queries and fragments', async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     await withPage(browser, async (page) => {
@@ -454,12 +456,12 @@ test('find_search omits hidden links and strips raw URL queries', async () => {
 
       const result = await findSearch(page);
       assert.deepEqual(result.links, [
-        { ref: 4, text: 'Search Catalog', href: 'search#results' },
+        { ref: 4, text: 'Search Catalog', href: 'search' },
         { ref: 5, text: 'Search Books', href: 'https://example.test/search' },
-        { ref: 6, text: 'Search Results', href: '/search#results?tab=books' },
+        { ref: 6, text: 'Search Results', href: '/search' },
       ]);
       assert.equal(result.templateFrom, 'address');
-      assert.equal(result.template, 'https://example.test/find?q={query}#results');
+      assert.equal(result.template, 'https://example.test/find?q={query}');
     });
   } finally {
     await browser.close();

@@ -280,7 +280,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     }
     for (const el of nodes) {
       const r = el.getBoundingClientRect();
-      const clipKey = [clippingKey(el), el.getAttribute('type'), el.getAttribute('formaction'), el.form?.getAttribute('action'), el.baseURI, el.form?.baseURI];
+      const clipKey = [clippingKey(el), el.getAttribute('type'), el.getAttribute('formaction'), domMethod(el.form, 'getAttribute')?.call(el.form, 'action'), el.baseURI, el.form?.baseURI];
       if (identities) {
         clipKey.push(identity(el), el.getAttribute('aria-valuetext'), el.getAttribute('aria-valuenow'),
           el.getAttribute('aria-valuemin'), el.getAttribute('aria-valuemax'), el.min, el.max);
