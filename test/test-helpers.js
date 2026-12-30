@@ -50,7 +50,7 @@ async function acquireDirectoryLock(lockDir, { timeoutMs, pollMs = 25 }) {
       try {
         entries = fs.readdirSync(lockDir);
       } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
+        if (!['ENOENT', 'EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
       }
       const entry = entries?.[0];
       const pid = Number(entry?.match(/^(\d+)-[a-f0-9]{16}$/)?.[1]);

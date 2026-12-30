@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { frameTextBlock, labelHelpersSource, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
+import { formatObservationLine, frameTextBlock, labelHelpersSource, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 import { findChrome, startChrome } from './observation-chrome.js';
+import { accessibleName, flatTextOf, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText } from '../extension/agent/snapshot/snapshot-masking.js';
+import { zeroAreaClip } from '../extension/agent/snapshot/snapshot-page-text.js';
 
 function observedElements(snapshot) {
   const observation = buildObservation({
@@ -315,4 +317,121 @@ test('quoted and backslashed names keep their escapes through the bridge observa
   });
   assert.match(elements, /\[1\] button "Say \\"hello\\" now"/);
   assert.match(elements, /\[2\] button "C:\\\\path \\"x\\""/);
+});
+
+
+test('numeric prefixes do not expose the rest of a labeled secret', () => {
+  for (const [prefix, value] of [['password: ', '12345678mySecret!'], ['api_key: ', '12345678-9abc-def0-1234-56789abcdef0'], ['access_token: ', '20260401_secretToken'], ['secret ', '98765432-mysecret']]) {
+    assert.equal(redactSensitiveBodyText(prefix + value), `${prefix}(filled, ${value.length} chars)`);
+  }
+  for (const value of ['123mySecret!', '123-abc456', '12345678ABCDEF', '12/1234xyz']) {
+    assert.equal(maskSensitivePlainText(`password: ${value}`), `password: (filled, ${value.length} chars)`);
+  }
+});
+
+test('selected values and labels mask standalone credentials and formatted payment numbers', () => {
+  for (const value of ['sk_live_1234567890abcdef', 'Bearer abcdefghijklmnopqrstuvwxyz123456', 'api_key: 12345678mySecret!']) {
+    assert.notEqual(maskSelectValue(value), value);
+    assert.notEqual(maskSelectOptionLabel(value), value);
+  }
+  assert.equal(redactSensitiveBodyText('3782 822463 10005'), '(filled, 17 chars)');
+});
+
+test('zero-area rounded inset is hidden without hiding a smaller inset', () => {
+  assert.equal(zeroAreaClip({ clipPath: 'inset(100% round 4px)' }), true);
+  assert.equal(zeroAreaClip({ clipPath: 'inset(10% round 4px)' }), false);
+});
+
+test('embedded value labels skip the field itself and check hidden slot ancestors', () => {
+  const attrs = { 'aria-labelledby': 'row' };
+  const input = { nodeType: 1, tagName: 'INPUT', childNodes: [], value: '482910', type: 'text', getAttribute: (name) => attrs[name] || null };
+  const row = { nodeType: 1, tagName: 'DIV', childNodes: [{ nodeType: 3, textContent: 'OTP ' }, input], getAttribute: () => null, cloneNode() {} };
+  input.parentElement = row;
+  input.getRootNode = () => ({ getElementById: () => row });
+  const hidden = { nodeType: 1, tagName: 'DIV', hasAttribute: (name) => name === 'hidden' };
+  assert.equal(accessibleName(input, '', true), 'OTP');
+  input.assignedSlot = { nodeType: 1, tagName: 'SLOT', parentElement: hidden };
+  assert.equal(flatTextOf(input, false, true, 'all', true), '');
+});
+
+
+test('quoted, JSON, URL and environment-variable credentials are masked', () => {
+  const mask = (text) => maskSensitivePlainText(redactSensitiveBodyText(text));
+  assert.equal(redactSensitiveBodyText('{"password":"myplainpassword"}'), '{"password":"(filled, 15 chars)"}');
+  assert.equal(redactSensitiveBodyText('{"api_key":"mycustomapikey123"}'), '{"api_key":"(filled, 17 chars)"}');
+  assert.equal(redactSensitiveBodyText('{"access_token":"abcdef123456"}'), '{"access_token":"(filled, 12 chars)"}');
+  assert.equal(redactSensitiveBodyText('{"secret":"topsecret123"}'), '{"secret":"(filled, 12 chars)"}');
+  assert.equal(redactSensitiveBodyText('{password:"myplainpassword"}'), '{password:"(filled, 15 chars)"}');
+  assert.equal(redactSensitiveBodyText('Go {{secret:other}}'), 'Go {{secret:other}}');
+  assert.equal(mask('{"password":"myplainpassword"}'), '{"password":"(filled, 15 chars)"}');
+  assert.equal(mask('password: "myplainpassword"'), 'password: "(filled, 15 chars)"');
+  assert.equal(mask('https://example.com/cb?api_key=mycustomapikey123'), 'https://example.com/cb?api_key=(filled, 17 chars)');
+  assert.equal(mask('DB_PASSWORD=myplainpassword'), 'DB_PASSWORD=(filled, 15 chars)');
+  assert.equal(mask('foo,expiry: 12/28'), 'foo,expiry: (filled, 5 chars)');
+  assert.equal(mask(mask('password: "myplainpassword"')), 'password: "(filled, 15 chars)"');
+  assert.equal(mask('Go {{secret:other}}'), 'Go {{secret:other}}');
+});
+
+test('formatObservationLine compares masked value against masked name to avoid duplicate output', () => {
+  assert.equal(
+    formatObservationLine({ role: 'textbox', text: 'password: mysecret', value: 'password: mysecret' }),
+    'textbox "password: (filled, 8 chars)"',
+  );
+  assert.equal(
+    formatObservationLine({ role: 'textbox', text: 'password: mysecret', value: 'password: othersecret' }),
+    'textbox "password: (filled, 8 chars)" value="password: (filled, 11 chars)"',
+  );
+});
+
+test('form destination helpers use inherited DOM methods when controls clobber them', () => {
+  const { formSubmitActionOf, formTargetOf, enterFormActionOf, enterFormTargetOf } = runInNewContext(
+    `${labelHelpersSource()}\n({ formSubmitActionOf, formTargetOf, enterFormActionOf, enterFormTargetOf })`, { URL },
+  );
+  const ownerDocument = { URL: 'https://example.com/' };
+  const submit = Object.assign(Object.create({
+    hasAttribute() { return false; },
+    getAttribute() { return null; },
+    matches() { return false; },
+  }), {
+    tagName: 'BUTTON', type: 'submit', ownerDocument, baseURI: ownerDocument.URL,
+    hasAttribute: { tagName: 'INPUT' }, getAttribute: { tagName: 'INPUT' }, matches: { tagName: 'INPUT' },
+  });
+  const root = { querySelectorAll: () => [submit] };
+  const form = Object.assign(Object.create({
+    getAttribute(name) { return { action: '/submit', target: '_blank' }[name] || null; },
+    getRootNode() { return root; },
+  }), {
+    getAttribute: { tagName: 'INPUT' }, getRootNode: { tagName: 'INPUT' }, ownerDocument, baseURI: ownerDocument.URL,
+  });
+  submit.form = form;
+  const field = { tagName: 'INPUT', form };
+  assert.equal(formSubmitActionOf(submit, form, form), 'https://example.com/submit');
+  assert.equal(formTargetOf(submit, form), '_blank');
+  assert.equal(enterFormActionOf(field), 'https://example.com/submit');
+  assert.equal(enterFormTargetOf(field), '_blank');
+  const overrideSubmit = Object.assign(Object.create({
+    hasAttribute(name) { return name === 'formaction'; },
+    getAttribute(name) { return { formaction: '/override', formtarget: '_self' }[name] ?? null; },
+    matches() { return false; },
+  }), {
+    tagName: 'BUTTON', type: 'submit', form, ownerDocument, baseURI: ownerDocument.URL,
+    hasAttribute: { tagName: 'INPUT' }, getAttribute: { tagName: 'INPUT' }, matches: { tagName: 'INPUT' },
+  });
+  assert.equal(formSubmitActionOf(overrideSubmit, form, overrideSubmit), 'https://example.com/override');
+  assert.equal(formTargetOf(overrideSubmit, form), '_self');
+});
+
+test('explicit credential labels and link URLs mask secrets while preserving references', () => {
+  assert.equal(redactSensitiveBodyText('password: mysecret and more'), 'password: (filled, 8 chars) and more');
+  for (const label of ['password', 'passwd', 'pwd', 'passcode', 'passphrase', 'api_key', 'access_token', '비밀번호', '패스워드', '비번', '암호', 'パスワード', '密码', '密碼']) {
+    assert.equal(redactSensitiveBodyText(`${label} "mysecret"`), `${label} "(filled, 8 chars)"`);
+    assert.equal(redactSensitiveBodyText(`${label}: mysecret and more`), `${label}: (filled, 8 chars) and more`);
+  }
+  assert.equal(redactSensitiveBodyText('secret: {{secret:other}}'), 'secret: {{secret:other}}');
+  assert.equal(redactSensitiveBodyText('token: abcdef123456789'), 'token: (filled, 15 chars)');
+  assert.equal(redactSensitiveBodyText('secret "mysecret"'), 'secret "(filled, 8 chars)"');
+  assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: {{secret:other}}')), 'password: {{secret:other}}');
+  assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: {{secret:ABC123}}, next')), 'password: {{secret:ABC123}}, next');
+  assert.equal(maskSensitivePlainText(redactSensitiveBodyText('password: "{{secret:ABC123}}"')), 'password: "{{secret:ABC123}}"');
+  assert.match(formatObservationLine({ role: 'link', text: 'Search', showHref: true, href: 'https://example.com/?api_key=mycustomapikey123' }), /api_key=\(filled, 17 chars\)/);
 });

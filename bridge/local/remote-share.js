@@ -85,6 +85,7 @@ export const DRIVE_TYPE_UNCONFIRMED_ERROR = 'drive type could not be confirmed; 
 export const POSIX_FS_UNCONFIRMED_ERROR = 'filesystem type could not be confirmed; local lookup does not access the path. Use the full scope to read it.';
 
 const DRIVE_TYPE_COMMAND = [
+  "$ErrorActionPreference = 'Stop'",
   "$code = '[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] public static extern uint GetDriveType(string lpRootPathName);'",
   'Add-Type -Namespace AgLocalLookup -Name Native -MemberDefinition $code',
   '65..90 | ForEach-Object {',
@@ -209,7 +210,7 @@ export function createDriveTypeLookup(loadTypes = loadDriveTypes) {
     if (!/^[A-Z]$/.test(key)) return null;
     if (!pending) {
       pending = Promise.resolve().then(loadTypes).then(
-        (value) => (value instanceof Map ? value : null),
+        (value) => (value instanceof Map && value.size > 0 ? value : null),
         () => null,
       );
     }
@@ -307,13 +308,14 @@ function rootedOnParentDrive(link, parent) {
   if (!letter) return null;
   const extended = normalizedWin32(parent).match(/^(?:\\\\[?.]\\|\\{1,2}\?\?\\)/i);
   const prefix = extended ? extended[0] : '';
-  return path.win32.normalize(`${prefix}${letter}:${normalizedWin32(link)}`);
+  return `${prefix}${letter}:${normalizedWin32(link)}`;
 }
 
 function resolveLinkTarget(link, parent) {
   if (hasFixedRoot(link)) return normalizedWin32(link);
   if (isRootedWithoutDrive(link)) return rootedOnParentDrive(link, parent);
-  return path.win32.resolve(parent, link);
+  if (driveLetter(link)) return null;
+  return `${parent.replace(/\\$/, '')}\\${normalizedWin32(link)}`;
 }
 
 async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
@@ -369,7 +371,7 @@ async function pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen) {
       if (rest.length === 0) return false;
       const resolved = resolveLinkTarget(link, parent);
       if (resolved == null) return true;
-      return targetIsRemote(path.win32.join(resolved, ...rest), parent, driveTypeOf, depth + 1, seen);
+      return targetIsRemote(`${resolved.replace(/\\$/, '')}\\${rest.join('\\')}`, parent, driveTypeOf, depth + 1, seen);
     }
     current = next;
   }
@@ -472,13 +474,22 @@ async function readPosixMounts(loadMounts = loadPosixMounts) {
 function findPosixMount(targetPath, mounts) {
   if (!Array.isArray(mounts) || mounts.length === 0) return null;
   let best = null;
+  let bestExact = false;
+  const comparable = (value) => process.platform === 'darwin' ? value.toLowerCase() : value;
+  const target = comparable(targetPath);
   for (const entry of mounts) {
     if (!entry || typeof entry.mountPoint !== 'string') continue;
     const mp = normalizePosixMountPoint(entry.mountPoint);
     if (!mp.startsWith('/')) continue;
-    if (mp === '/' || targetPath === mp || targetPath.startsWith(`${mp}/`)) {
-      if (!best || mp.length >= best.mountPoint.length) {
+    const candidate = comparable(mp);
+    if (mp === '/' || target === candidate || target.startsWith(`${candidate}/`)) {
+      const exact = mp === '/' || targetPath === mp || targetPath.startsWith(`${mp}/`);
+      const preferredTie = best && mp.length === best.mountPoint.length
+        && ((exact && !bestExact) || (exact === bestExact
+          && (mp === best.mountPoint || posixMountEntryAccess(entry) !== 'local')));
+      if (!best || mp.length > best.mountPoint.length || preferredTie) {
         best = { ...entry, mountPoint: mp };
+        bestExact = exact;
       }
     }
   }
@@ -548,9 +559,7 @@ async function posixComponentsError(value, mounts, depth, seen) {
       const rest = parts.slice(index + 1);
       if (rest.length === 0) return null;
       if (hasRemoteSharePrefix(link)) return REMOTE_SHARE_ERROR;
-      const resolved = path.posix.resolve(parent, link);
-      if (isInvalidPosixPath(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
-      return posixTargetError(rest.join('/'), resolved, mounts, depth + 1, seen);
+      return posixTargetError(`${link}/${rest.join('/')}`, parent, mounts, depth + 1, seen);
     }
     current = next;
   }

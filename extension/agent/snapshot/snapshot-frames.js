@@ -1,7 +1,8 @@
 import { clipText, redactNetUrl } from '../page-tools.js';
 import { frameDocument, isFrameElement } from './dom-traversal.js';
-import { redactSensitiveBodyText } from './snapshot-masking.js';
-import { composePageText } from './snapshot-page-text.js';
+import { computedStyleOf, hasLayoutBox, hiddenStyle, insideClosedDetails, parentNodeOf, redactSensitiveBodyText } from './snapshot-masking.js';
+import { composePageText, zeroAreaClip } from './snapshot-page-text.js';
+import { createInteractionScope } from './interaction-scope.js';
 
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
@@ -71,7 +72,26 @@ export function isNonEmptyFrameDoc(doc, onSkippedShadow) {
   return false;
 }
 
-export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = MAX_FRAME_TEXTS } = {}) {
+export function frameOwnerShown(frame) {
+  const box = frame.getBoundingClientRect();
+  if (!hasLayoutBox(frame, box) || insideClosedDetails(frame)) return false;
+  for (let node = frame; node; node = parentNodeOf(node)) {
+    if (typeof node.hasAttribute === 'function' && node.hasAttribute('hidden')) return false;
+    const style = computedStyleOf(node);
+    if ((style && hiddenStyle(style)) || style?.opacity === '0' || zeroAreaClip(style)) return false;
+  }
+  return true;
+}
+
+function frameTextShown(frame, blockedBy) {
+  if (!frameOwnerShown(frame)) return false;
+  for (let node = frame; node; node = parentNodeOf(node)) {
+    if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return false;
+  }
+  return !frame.ownerDocument || !blockedBy(frame);
+}
+
+export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = MAX_FRAME_TEXTS, blockedBy = createInteractionScope() } = {}) {
   const blocks = [];
   const skipped = [];
   let blankOrder = 0;
@@ -105,12 +125,11 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
         return;
       }
       remainingFrames -= 1;
+      if (!frameTextShown(node, blockedBy)) continue;
       const inner = frameDocument(node);
       if (!inner) continue;
       const blank = inner.URL === 'about:blank';
       if (blank) blankOrder += 1;
-      const box = node.getBoundingClientRect();
-      if (!(box.width >= 1 && box.height >= 1)) continue;
       if (blocks.length < max) {
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
@@ -134,7 +153,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
 export function frameTextHelpersSource() {
   return [
     frameLabelHelpersSource(),
-    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
+    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, frameOwnerShown, frameTextShown, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
     `const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};`,
     `const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};`,
     `const MAX_FRAME_VISITS = ${MAX_FRAME_VISITS};`,
