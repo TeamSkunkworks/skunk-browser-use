@@ -304,7 +304,8 @@ export function loadSharedToken(file, options = {}) {
       fs.writeFileSync(lockPath, owner, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       break;
     } catch (err) {
-      if (err.code !== 'EEXIST') {
+      const transientWindowsLock = process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES');
+      if (err.code !== 'EEXIST' && (!transientWindowsLock || Date.now() >= deadline)) {
         const parentDir = path.dirname(file);
         const detail = err.code === 'ENOENT'
           ? ` Parent directory ${parentDir} does not exist. Create it or check AGY_BRIDGE_TOKEN_FILE.`
