@@ -55,3 +55,38 @@ test('CI 실행의 출처가 불명확하면 실패한다', async () => {
   delete env.context.payload.workflow_run.head_repository;
   await assert.rejects(resolve(env.context, env.github, env.core), /missing head repository/);
 });
+
+const publishBlock = workflow.match(/      - name: Publish review as a single PR comment\n[\s\S]*?          script: \|\n([\s\S]*)$/);
+assert.ok(publishBlock);
+const publishScript = publishBlock[1].trimEnd().split('\n').map((line) => line.slice(12)).join('\n');
+const publish = new (Object.getPrototypeOf(async function () {}).constructor)('context', 'github', 'core', 'process', 'require', publishScript);
+
+async function publishWith(current) {
+  const actions = [];
+  const context = { repo: { owner: 'upstream', repo: 'project' } };
+  const github = {
+    rest: {
+      pulls: { get: async () => ({ data: current }) },
+      issues: { listComments() {}, updateComment: async () => actions.push('update'), createComment: async () => actions.push('create') },
+    },
+    paginate: async () => [],
+  };
+  const core = { notice: () => actions.push('skip') };
+  const process = { env: { REVIEW_FILE: 'review.md', PR_NUMBER: '7', REVIEWED_HEAD: 'head', REVIEWED_BASE: 'base' } };
+  const require = () => ({ readFileSync: () => 'review' });
+  await publish(context, github, core, process, require);
+  return actions;
+}
+
+test('게시 직전에 PR이 바뀌거나 닫히면 댓글을 남기지 않는다', async () => {
+  for (const current of [
+    { state: 'open', draft: false, head: { sha: 'new' }, base: { sha: 'base' } },
+    { state: 'closed', draft: false, head: { sha: 'head' }, base: { sha: 'base' } },
+    { state: 'open', draft: true, head: { sha: 'head' }, base: { sha: 'base' } },
+    { state: 'open', draft: false, head: { sha: 'head' }, base: { sha: 'new' } },
+  ]) assert.deepEqual(await publishWith(current), ['skip']);
+});
+
+test('게시 직전 PR이 일치하면 리뷰 댓글을 남긴다', async () => {
+  assert.deepEqual(await publishWith({ state: 'open', draft: false, head: { sha: 'head' }, base: { sha: 'base' } }), ['create']);
+});
