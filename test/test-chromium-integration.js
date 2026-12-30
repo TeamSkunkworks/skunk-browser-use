@@ -7332,13 +7332,17 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     }, page.url());
 
     const iframeBody = page.locator('iframe').contentFrame().locator('body');
-    const waitForIframeConsole = () => waitUntil(() => extensionPage.evaluate(() => {
-      const { ctl } = globalThis.oopifConsole;
-      return [...ctl.childSessions.values()].some((child) => child.type === 'iframe' &&
-        child.documentLoaderId === ctl.mainDocumentLoaderId &&
-        [...ctl.executionContextOrigins.keys()].some((key) => key.startsWith(`${child.sessionId}\0`)));
-    }), 'OOPIF 콘솔 세션이 준비되지 않았습니다');
-    await waitForIframeConsole();
+    const waitForIframeConsole = (marker) => waitUntil(async () => {
+      await iframeBody.evaluate((_, message) => console.log(message), marker);
+      return extensionPage.evaluate((message) => globalThis.oopifConsole.ctl.consoleDetail().includes(`log: ${message}`), marker);
+    }, 'OOPIF 콘솔 세션이 준비되지 않았습니다', 10000).catch(async (error) => {
+      const state = await extensionPage.evaluate(() => {
+        const { ctl } = globalThis.oopifConsole;
+        return { loaderId: ctl.mainDocumentLoaderId, children: [...ctl.childSessions.values()], contexts: [...ctl.executionContextOrigins.keys()], logs: ctl.consoleDetail() };
+      });
+      throw new Error(`${error.message}: ${JSON.stringify(state)}`, { cause: error });
+    });
+    await waitForIframeConsole('OOPIF_READY_A');
     await iframeBody.evaluate(() => {
       console.log('OOPIF_IMMEDIATE');
       setTimeout(() => {
@@ -7354,7 +7358,7 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
     }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다', 10000);
 
     await page.goto(base + '/iframe-cross-host?document=b');
-    await waitForIframeConsole();
+    await waitForIframeConsole('OOPIF_READY_B');
     await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
     await waitUntil(() => extensionPage.evaluate(() => globalThis.oopifConsole.ctl.consoleDetail().includes('log: OOPIF_CURRENT')),
       '현재 OOPIF의 콘솔 로그를 받지 못했습니다');
