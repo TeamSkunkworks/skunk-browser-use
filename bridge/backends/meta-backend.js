@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
-import { addUsage, normalizeUsage } from './session-usage.js';
+import { addUsage, isTokenCount, normalizeUsage } from './session-usage.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|missing meta credentials|unauthorized|invalid api key|missing api key|authentication failed)\b/i;
 const MISSING_SESSION = /session\s+not found|session id\s+not found|no (?:saved )?session found/i;
@@ -89,7 +89,8 @@ function runUsage(models) {
   if (!Array.isArray(models)) return usage;
   for (const model of models) {
     if (!model) continue;
-    const total = model.input_tokens + model.output_tokens;
+    const total = isTokenCount(model.input_tokens) && isTokenCount(model.output_tokens)
+      ? model.input_tokens + model.output_tokens : undefined;
     const entry = normalizeUsage({
       input_tokens: model.input_tokens,
       output_tokens: model.output_tokens,
@@ -97,8 +98,14 @@ function runUsage(models) {
       cache_read_tokens: model.cached_tokens,
       total_tokens: total,
     });
-    if (!entry) continue;
-    if (entry.totalTokens === undefined) entry.incomplete = true;
+    if (!entry) {
+      usage = addUsage(usage, { incomplete: true });
+      continue;
+    }
+    if (entry.totalTokens === undefined || !isTokenCount(total)) {
+      delete entry.totalTokens;
+      entry.incomplete = true;
+    }
     usage = addUsage(usage, entry);
   }
   return usage;
@@ -162,7 +169,7 @@ async function createTransport({ cli, cwd = os.tmpdir(), model }) {
             } else if (type === 'run.terminal.completed') {
               completion = payload?.text;
             } else if (type?.startsWith('run.terminal.')) {
-              failure = typeof payload?.reason === 'string' ? payload.reason : 'Muse Code turn failed.';
+              failure = typeof payload?.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : 'Muse Code turn failed.';
             }
           },
         });

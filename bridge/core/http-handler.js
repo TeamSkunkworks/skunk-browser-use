@@ -240,7 +240,8 @@ export function createHttpHandler({ host, listeningPort, isShuttingDown, bridgeI
     }
 
     if (url.pathname === '/status') {
-      if (!isAllowedExtensionOrigin(req.headers.origin || '') && !tokensMatch(extractHttpToken(req))) {
+      const authenticated = tokensMatch(extractHttpToken(req));
+      if (!isAllowedExtensionOrigin(req.headers.origin || '') && !authenticated) {
         res.writeHead(403, { 'Content-Type': 'text/plain' });
         return res.end('Forbidden');
       }
@@ -255,6 +256,13 @@ export function createHttpHandler({ host, listeningPort, isShuttingDown, bridgeI
         const publicStatus = status && typeof status === 'object' ? { ...status } : status;
         if (publicStatus && typeof publicStatus === 'object') {
           delete publicStatus.cliPath;
+          if (!authenticated) {
+            delete publicStatus.configuredPath;
+            delete publicStatus.pathError;
+            delete publicStatus.statusParams;
+            delete publicStatus.error;
+            delete publicStatus.errorParams;
+          }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
