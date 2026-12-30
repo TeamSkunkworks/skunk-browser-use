@@ -75,46 +75,6 @@ function oneLine(text, max = 0) {
   return flat;
 }
 
-function collapseQuotedWhitespace(text) {
-  const src = String(text ?? '');
-  let out = '';
-  let inQuote = false;
-  let span = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const char = src[i];
-    if (inQuote && char === '\\' && i + 1 < src.length) {
-      span += `${char}${src[i + 1]}`;
-      i += 1;
-      continue;
-    }
-    if (char === '"') {
-      if (inQuote) {
-        out += `"${span.replace(/\s+/g, ' ')}"`;
-        span = '';
-        inQuote = false;
-      } else {
-        inQuote = true;
-      }
-      continue;
-    }
-    if (inQuote && (char === '\n' || char === '\r')) {
-      let next = i + 1;
-      if (char === '\r' && src[next] === '\n') next += 1;
-      if (src[next] === '[') {
-        out += `"${span.replace(/\s+/g, ' ')}\n`;
-        span = '';
-        inQuote = false;
-        i = next - 1;
-        continue;
-      }
-    }
-    if (inQuote) span += char;
-    else out += char;
-  }
-  if (inQuote) out += `"${span.replace(/\s+/g, ' ')}`;
-  return out;
-}
-
 function capFirstQuotedName(line) {
   const open = line.indexOf('"');
   if (open < 0) return line;
@@ -126,16 +86,16 @@ function capFirstQuotedName(line) {
   return `${line.slice(0, open + 1)}${capped}${line.slice(close)}`;
 }
 
-function normalizeElementBlock(text) {
-  return collapseQuotedWhitespace(text)
-    .split('\n')
-    .map((line) => capFirstQuotedName(line.replace(/\s+/g, ' ').trim()))
-    .filter((line) => line.length > 0)
-    .join('\n');
+function normalizeElementLine(line) {
+  return capFirstQuotedName(String(line ?? '').replace(/\s+/g, ' ').trim());
 }
 
 export function observationElementsBlock(entries) {
-  return normalizeElementBlock(formatObservationEntries(entries));
+  return formatObservationEntries(entries.map((entry) => ({
+    ...entry,
+    line: normalizeElementLine(entry.line),
+    region: normalizeElementLine(entry.region || ''),
+  }))).split('\n').filter(Boolean).join('\n');
 }
 
 function elementsBlock(items) {
@@ -143,7 +103,7 @@ function elementsBlock(items) {
 }
 
 export function elementDeltaBlock(delta) {
-  return normalizeElementBlock(elementDeltaText(delta));
+  return elementDeltaText({ ...delta, changed: delta.changed.map(normalizeElementLine) });
 }
 
 function elementSection(text, delta) {

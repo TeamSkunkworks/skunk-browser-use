@@ -615,7 +615,7 @@ test('support log drains in order after slow rotation and reports dropped lines'
     await rotationStarted.promise;
     logOversized();
     logOversized();
-    for (let step = 2; step <= 130; step += 1) log(step, '100000', unreadBody);
+    for (let step = 2; step <= 1030; step += 1) log(step, '1000000', unreadBody);
     let flushed = false;
     const flush = flushDevLog().then(() => { flushed = true; });
     await new Promise((resolve) => setImmediate(resolve));
@@ -626,10 +626,10 @@ test('support log drains in order after slow rotation and reports dropped lines'
     const entries = (name) => fs.readFileSync(name, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(entries(`${file}.1`).map(({ step }) => step), [0]);
     const current = entries(file);
-    assert.deepEqual(current.map(({ step }) => step), Array.from({ length: 128 }, (_, index) => index + 1));
+    assert.deepEqual(current.map(({ step }) => step), Array.from({ length: 1024 }, (_, index) => index + 1));
     assert.ok(current.every((entry) => !('hash' in entry) && !('text' in entry)));
     assert.deepEqual(warnings.mock.calls.slice(1).map(({ arguments: args }) => args[0]), [
-      '[Bridge][dev] Dropped 2 support log lines (queue full or write failed)',
+      '[Bridge][dev] Dropped 6 support log lines (queue full or write failed)',
       '[Bridge][dev] Dropped 2 support log lines (write queue byte limit)',
     ]);
   } finally {

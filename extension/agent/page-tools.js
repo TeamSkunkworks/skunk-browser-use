@@ -279,23 +279,23 @@ function unreadSearchNote(result) {
   return notes.join('\n');
 }
 
-export function formatSearchDetail(result) {
+export function formatSearchDetail(result, scrub = (value) => value) {
   const note = unreadSearchNote(result);
   if (!result?.searchable) {
     if (note) return note;
     return 'searchable=false. This page has no search box, search link, or search URL.';
   }
   const lines = ['searchable=true'];
-  if (result.frame) lines.push(`frame sessionId=${result.frame.sessionId || '-'} frameId=${result.frame.frameId || '-'} url=${publicPageUrl(result.frame.url)}`);
-  if (result.template) lines.push(`template (${result.templateFrom || 'url'}): ${result.template}`);
+  if (result.frame) lines.push(`frame sessionId=${result.frame.sessionId || '-'} frameId=${result.frame.frameId || '-'} url=${scrub(publicPageUrl(result.frame.url))}`);
+  if (result.template) lines.push(`template (${result.templateFrom || 'url'}): ${scrub(result.template)}`);
   for (const field of result.fields || []) {
-    lines.push(`field ref=${field.ref || '-'} hidden=${Boolean(field.hidden)} "${field.label || ''}"`);
+    lines.push(`field ref=${field.ref || '-'} hidden=${Boolean(field.hidden)} "${scrub(field.label || '')}"`);
   }
   for (const toggle of result.toggles || []) {
-    lines.push(`toggle ref=${toggle.ref || '-'} "${toggle.text || ''}"`);
+    lines.push(`toggle ref=${toggle.ref || '-'} "${scrub(toggle.text || '')}"`);
   }
   for (const link of result.links || []) {
-    lines.push(`link ref=${link.ref || '-'} "${link.text || ''}" ${link.href || ''}`);
+    lines.push(`link ref=${link.ref || '-'} "${scrub(link.text || '')}" ${scrub(link.href || '')}`);
   }
   if (note) lines.push(note);
   return lines.join('\n');
@@ -312,7 +312,7 @@ export function formatToolsDetail(result) {
 
 export function publicPageUrl(url) {
   const bare = String(url ?? '').split(/[?#]/)[0];
-  return bare.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/]*@/i, '$1');
+  return bare.replace(/^((?:[a-z][a-z\d+.-]*:)?\/\/)[^/]*@/i, '$1');
 }
 
 export function redactNetUrl(url, redact = (text) => text) {

@@ -1,7 +1,7 @@
 import { interactionScopeSource } from './interaction-scope.js';
 import { clipText, textHelpersSource } from '../page-tools.js';
-import { deepActiveElement, domRoots, frameDocument, isFrameElement } from './dom-traversal.js';
-import { composeFrameTexts, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
+import { deepActiveElement, domMethod, domRoots, frameDocument, isFrameElement } from './dom-traversal.js';
+import { composeFrameTexts, frameOwnerShown, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
 import {
   accessibleName, asText, computedStyleOf, flatTextOf, hasLayoutBox, hiddenElement, insideClosedDetails, isDesignModeEditor,
   isSensitiveValue, isValueControl, labelScope, maskingHelpersSource, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText,
@@ -195,7 +195,9 @@ function isSubmitControl(el) {
 }
 
 function formSubmitActionOf(submitter, form, base) {
-  const action = submitter?.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
+  const action = domMethod(submitter, 'hasAttribute')?.call(submitter, 'formaction')
+    ? domMethod(submitter, 'getAttribute')?.call(submitter, 'formaction')
+    : domMethod(form, 'getAttribute')?.call(form, 'action');
   try {
     return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
@@ -221,16 +223,18 @@ function linkTargetOf(el) {
 }
 
 function formTargetOf(submitter, form) {
-  return submitter?.getAttribute?.('formtarget') ?? form?.getAttribute?.('target') ?? baseTargetOf(submitter || form);
+  return domMethod(submitter, 'getAttribute')?.call(submitter, 'formtarget')
+    ?? domMethod(form, 'getAttribute')?.call(form, 'target')
+    ?? baseTargetOf(submitter || form);
 }
 
 function enterFormTargetOf(el) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
-  const root = form.getRootNode();
-  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+  const root = domMethod(form, 'getRootNode')?.call(form) || form.ownerDocument;
+  for (const candidate of root?.querySelectorAll('button, input[type="submit" i], input[type="image" i]') || []) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
-    return candidate.matches(':disabled') ? '' : formTargetOf(candidate, form);
+    return domMethod(candidate, 'matches')?.call(candidate, ':disabled') ? '' : formTargetOf(candidate, form);
   }
   return formTargetOf(null, form);
 }
@@ -239,11 +243,11 @@ function enterFormActionOf(el, cache) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
   if (cache && cache.has(form)) return cache.get(form);
-  const root = form.getRootNode();
+  const root = domMethod(form, 'getRootNode')?.call(form) || form.ownerDocument;
   let action;
-  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+  for (const candidate of root?.querySelectorAll('button, input[type="submit" i], input[type="image" i]') || []) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
-    action = candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
+    action = domMethod(candidate, 'matches')?.call(candidate, ':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
     break;
   }
   if (action === undefined) action = formSubmitActionOf(null, form, form);
@@ -348,7 +352,7 @@ export function areaLayoutHelpersSource() {
 
 export function labelHelpersSource(secretValues = []) {
   const fns = [
-    collapseObservationLineBreaks, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf,
+    domMethod, collapseObservationLineBreaks, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf,
     isAllowedNavigationTarget, baseTargetOf, linkTargetOf, formTargetOf, enterFormTargetOf, enterFormActionOf,
     imageMapHostOf, areaRectOf, elementRectOf,
   ];
@@ -358,18 +362,19 @@ export function labelHelpersSource(secretValues = []) {
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = collapseObservationLineBreaks(item?.role || item?.tag || 'element');
-  const name = clipText(flatObservationField(item?.ariaLabel || item?.placeholder || item?.text || item?.name || ''), 80);
+  const rawName = item?.ariaLabel || item?.placeholder || item?.text || item?.name || '';
+  const name = clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(rawName))), 80);
   const parts = [`${ref}${role} ${quoteObservationText(name)}`];
   if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(collapseObservationLineBreaks(item.context.text))}`);
   const rawValue = item?.value;
   const isSensitive = isSensitiveValue(item?.flags) || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
   const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
-  if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
-    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(rawValue), 80);
-    if (shown) parts.push(`value=${quoteObservationText(shown)}`);
+  if (rawValue && !(isToggle && rawValue === 'on')) {
+    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(String(rawValue)))), 80);
+    if (shown && (shown !== name || item?.tag === 'select' || isRange)) parts.push(`value=${quoteObservationText(shown)}`);
   }
-  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(item.href), 120))}`);
+  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(maskSensitivePlainText(redactSensitiveBodyText(item.href))), 120))}`);
   if (item?.min !== undefined) parts.push(`min=${quoteObservationText(clipText(flatObservationField(item.min), 80))}`);
   if (item?.max !== undefined) parts.push(`max=${quoteObservationText(clipText(flatObservationField(item.max), 80))}`);
   if (item?.type === 'file') parts.push('file-input');
@@ -599,8 +604,9 @@ function createAncestorClipping(styleOf) {
     const paddingBottom = contentBox ? (parseFloat(style?.paddingBottom) || 0) * scaleY : 0;
     const left = (rect.left ?? rect.x ?? 0) + (el.clientLeft || 0) * scaleX + paddingLeft;
     const top = (rect.top ?? rect.y ?? 0) + (el.clientTop || 0) * scaleY + paddingTop;
-    const width = (el.clientWidth ?? rect.width) * scaleX - paddingLeft - paddingRight;
-    const height = (el.clientHeight ?? rect.height) * scaleY - paddingTop - paddingBottom;
+    const svg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+    const width = (svg && !el.clientWidth ? rect.width : (el.clientWidth ?? rect.width) * scaleX) - paddingLeft - paddingRight;
+    const height = (svg && !el.clientHeight ? rect.height : (el.clientHeight ?? rect.height) * scaleY) - paddingTop - paddingBottom;
     return {
       left: clipX ? left : -Infinity,
       right: clipX ? left + width : Infinity,
@@ -963,11 +969,15 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const raw = type === 'checkbox' || type === 'radio' ? '' : el.value || '';
         text = flags.isSecret ? raw : asText(raw);
       } else if (tag !== 'select') {
-        text = ownFlags.isSecret ? el.textContent || '' : asText(clipText(flatTextOf(el).trim(), 80));
+        text = ownFlags.isSecret ? el.textContent || '' : asText(flatTextOf(el).trim());
+        if (!isValueControl(el)) text = clipText(text, 80);
       }
 
       if (sensitive && text) {
         text = '(filled, ' + text.length + ' chars)';
+      } else if (tag === 'input' || tag === 'textarea' || isValueControl(el)) {
+        text = maskSensitivePlainText(redactSensitiveBodyText(text));
+        if (tag !== 'input' && tag !== 'textarea') text = clipText(text, 80);
       }
 
       let iconAlt = asText(iconAltTextOf(el, ancestorClipOf));
@@ -1014,6 +1024,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const nativeValue = (tag === 'input' || nativeMeter || (nativeProgress && el.hasAttribute('value'))) ? String(el.value) : '';
         value = asText(el.getAttribute('aria-valuetext') || nativeValue || el.getAttribute('aria-valuenow') || '');
         if (sensitive && value) value = '(filled, ' + value.length + ' chars)';
+        else value = maskSensitivePlainText(redactSensitiveBodyText(value));
       }
 
       return {
@@ -1379,7 +1390,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         for (const frame of frames) {
           if (!isFrameElement(frame)) continue;
-          if (insideClosedDetails(frame)) {
+          if (!frameOwnerShown(frame)) {
             const hiddenInner = frameDocument(frame);
             if (hiddenInner) {
               for (const hiddenRoot of domRoots(hiddenInner, frameDocument)) recordSnapshotRoot(hiddenRoot);
@@ -1400,11 +1411,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
                 scaleX * box.scaleX,
                 scaleY * box.scaleY,
               );
-            } else {
+            } else if (!frame.ownerDocument || !blockedBy(frame)) {
               crossOriginFrames.push(frameLabel(frame));
             }
           } catch {
-            crossOriginFrames.push(frameLabel(frame));
+            if (!frame.ownerDocument || !blockedBy(frame)) crossOriginFrames.push(frameLabel(frame));
           }
         }
       }
@@ -1557,7 +1568,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     const visibleText = asText([
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT, roots: discoverDocRoots(document) }),
-      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT }),
+      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, blockedBy }),
     ].filter(Boolean).join('\n'));
 
     let captchaWidgets = [];

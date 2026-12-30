@@ -437,6 +437,9 @@ for (const { label, exitCode, diagnostic, code } of [
     child.close();
     await failure;
     await assert.rejects(session.sendTurn(LARGE_PARTS, undefined, undefined, META), expected);
+    await assert.rejects(session.turn({ step: 1 }), expected);
+    await assert.rejects(session.retry({ step: 1 }), expected);
+    await assert.rejects(session.ask({ step: 1 }), expected);
   });
 }
 

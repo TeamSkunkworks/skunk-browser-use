@@ -1199,9 +1199,17 @@ async function assertDebuggerAccess(httpUrl) {
       try {
         const navigate = await loop.executeAction({ action: 'navigate', url }, null);
         const opened = await loop.executeAction({ action: 'new_tab', url }, null);
+        const deadline = Date.now() + 10000;
+        while (true) {
+          const tab = await chrome.tabs.get(loop.targetTabId);
+          if (tab.url === url && tab.status === 'complete') break;
+          if (Date.now() >= deadline) throw new Error(`Local HTML did not load: ${tab.url} (${tab.status})`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
         await ctl.beginSession(loop.targetTabId);
         const snapshot = await ctl.takeSnapshot(loop.targetTabId);
         const button = snapshot.interactiveElements.find((item) => item.text === 'Local button');
+        if (!button) throw new Error(`Local button missing from snapshot: ${JSON.stringify(snapshot.interactiveElements)}`);
         const clicked = await ctl.click(loop.targetTabId, { ref: button.ref });
         const value = await ctl.evaluate({ tabId: loop.targetTabId }, 'document.body.dataset.clicked');
         return { navigate, opened, text: snapshot.visibleText, clicked, value };

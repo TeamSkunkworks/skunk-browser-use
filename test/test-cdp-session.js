@@ -1335,13 +1335,13 @@ test('savePdf returns before the print response on abort and closes the late str
   assert.equal(typeof replyToPrint, 'function');
   abort.abort();
   try {
-    assert.deepEqual(await Promise.race([
+    await assert.rejects(Promise.race([
       result,
       new Promise((resolve) => setImmediate(resolve, 'still waiting for PDF')),
-    ]), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
+    ]), { message: 'CDP command aborted', isAborted: true });
   } finally {
     replyToPrint({ stream: 'late-pdf-stream' });
-    await result;
+    await assert.rejects(result, { isAborted: true });
   }
   assert.deepEqual(calls, [
     { target, method: 'Page.printToPDF', params: { transferMode: 'ReturnAsStream' } },
@@ -1369,12 +1369,46 @@ test('savePdf returns on read abort without waiting for the stream close respons
     },
   };
 
-  assert.deepEqual(await Promise.race([
+  await assert.rejects(Promise.race([
     controller.savePdf(target.tabId, { signal: abort.signal }),
     new Promise((resolve) => setImmediate(resolve, 'still waiting for stream close')),
-  ]), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
+  ]), { message: 'CDP command aborted', isAborted: true });
   assert.deepEqual(closeRequests, [{ target, params: { handle: 'pdf-stream' } }]);
 });
+
+test('savePdf propagates abort while waiting for target info through the attached session', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const controller = new CdpController();
+  const target = { tabId: 42 };
+  controller.session = { target, tabId: target.tabId };
+  const abort = new AbortController();
+  const calls = [];
+  let replyToInfo;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, _params, cb) => {
+        calls.push(method);
+        if (method === 'Page.printToPDF') cb({ stream: 'pdf-stream' });
+        else if (method === 'IO.read') cb({ data: '%PDF', eof: true });
+        else if (method === 'Target.getTargetInfo') {
+          replyToInfo = cb;
+          abort.abort();
+        } else cb({});
+      },
+    },
+  };
+  const result = controller.savePdf(target.tabId, { signal: abort.signal });
+  await assert.rejects(Promise.race([
+    result,
+    new Promise((resolve) => setImmediate(resolve, 'still waiting for target info')),
+  ]), { message: 'CDP command aborted', isAborted: true });
+  replyToInfo({ targetInfo: { url: 'https://example.com/', title: 'Example' } });
+  assert.deepEqual(calls, ['Page.printToPDF', 'IO.read', 'IO.close', 'Target.getTargetInfo']);
+  assert.deepEqual(controller.downloads, []);
+});
+
 test('child-frame timeouts stop scheduling at the shared deadline and concurrency cap', async (t) => {
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });
@@ -3114,4 +3148,68 @@ test('cdp-controller.js export surface excludes removed dead re-exports', () => 
     'shouldReadChildFrame',
     'splitKeyCombo',
   ]);
+});
+
+test('extractTable and findSearch inject stored secrets only in isolated worlds and still mask main-world results', async () => {
+  const secret = 'vault-isolated-only-secret-98765';
+  const shortSecret = 'ab12x';
+  for (const contextId of [1, undefined]) {
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    const scripts = [];
+    controller.withSession = async (_tabId, work) => work(target);
+    controller.storedSecretsByTab.set(1, new Map([[secret, 'secret']]));
+    controller.storedSecretValuesForTab = () => [secret, shortSecret];
+    controller.scopeFor = async () => ({ target, ...(contextId ? { contextId } : {}) });
+    controller.frameUrlForScope = async () => 'https://example.com/';
+    controller.findInChildFrames = async () => null;
+
+    controller.evaluateScoped = async (_target, _options, script, scope) => {
+      scripts.push(typeof script === 'function' ? await script(scope, 'https://example.com/') : script);
+      return {
+        ok: true,
+        source: 'page',
+        paging: { total: 1, digest: '00000000' },
+        table: {
+          headers: ['Name'],
+          rows: [[`user ${secret}`]],
+          bounded: true,
+          coverage: {
+            declaredRows: 5,
+            declaredColumns: 1,
+            rowIndices: [2],
+            renderedOnly: true,
+            missingColumns: false,
+            missingRows: true,
+          },
+        },
+      };
+    };
+    const tableResult = await controller.extractTable(1, { format: 'tsv' });
+    assert.equal(tableResult.ok, true);
+    assert.ok(!tableResult.detail.includes(secret));
+    assert.ok(tableResult.detail.includes('(filled, 32 chars)'));
+    assert.ok(tableResult.detail.includes('declared_rows=5 rowindex=2-2 declared_columns=1 coverage=rendered_only warning=rendered_rows_only clipped=cells'));
+    assert.equal(scripts[0].includes(secret), Boolean(contextId));
+
+    scripts.length = 0;
+    controller.evaluateScoped = async (_target, _options, script, scope) => {
+      scripts.push(typeof script === 'function' ? await script(scope, 'https://example.com/') : script);
+      return {
+        ok: true,
+        searchable: true,
+        template: `https://example.com/search/${secret}/prefix${shortSecret}suffix?q={query}`,
+        templateFrom: 'form',
+        fields: [],
+        toggles: [],
+        links: [{ ref: 1, text: `Search ${secret} prefix${shortSecret}suffix`, href: `https://example.com/${secret}` }],
+      };
+    };
+    const searchResult = await controller.findSearch(1);
+    assert.equal(searchResult.ok, true);
+    assert.ok(!searchResult.detail.includes(secret));
+    assert.ok(!searchResult.detail.includes(shortSecret));
+    assert.ok(searchResult.detail.includes('(filled, 32 chars)'));
+    assert.equal(scripts[0].includes(secret), Boolean(contextId));
+  }
 });
