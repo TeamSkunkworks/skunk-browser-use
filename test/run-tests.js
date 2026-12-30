@@ -24421,7 +24421,7 @@ async function testSavePdfAction() {
 
     const abort = new AbortController();
     onRead = () => abort.abort();
-    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
+    await assert.rejects(cdp.savePdf(42, { signal: abort.signal }), { message: 'CDP command aborted', isAborted: true });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.strictEqual(blobs.length, 1);
