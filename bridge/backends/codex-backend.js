@@ -219,7 +219,7 @@ async function readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineA
     ], {
       cli: probeCli, cwd: os.tmpdir(), keepStdinOpen: true, signal, timeoutMs,
       input: rpcLine({
-        id: 0, method: 'initialize', params: { clientInfo: { name: 'agy_browser_use', version: '1.0.0' } },
+        id: 0, method: 'initialize', params: { clientInfo: { name: 'skunk_browser_use', version: '1.0.0' } },
       }),
       onLine(line, stdin) {
         let reply;

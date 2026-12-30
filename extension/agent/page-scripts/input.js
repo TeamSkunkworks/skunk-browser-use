@@ -95,6 +95,8 @@ function expectedStoredValueSource() {
     function expectedStoredValue(el, text, typed = false) {
       if (!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') || el.type === 'file') return text;
       const clipped = typed ? clipInputText(el, text) : (el.maxLength >= 0 ? clipText(text, el.maxLength) : text);
+      if (el.type === 'color' && !/^#[0-9a-f]{6}$/i.test(clipped)) return null;
+      if (el.type === 'range' && (!/^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?$/i.test(clipped) || !Number.isFinite(Number(clipped)))) return null;
       const probe = document.createElement(el.tagName.toLowerCase());
       if (el.tagName === 'INPUT') {
         probe.type = el.type;

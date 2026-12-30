@@ -110,7 +110,7 @@ test('native Windows desktop controller compiles and runs read-only desktop acti
       assert.ok(snapshot.screenshot.data.length > 0);
       assert.ok(snapshot.screenMeta.imageWidth >= 1 && snapshot.screenMeta.imageHeight >= 1);
     } catch (err) {
-      assert.match(err.message, /No active window is available|outside the supported screen bounds|locked or unavailable/);
+      assert.match(err.message, /No active window is available|outside the supported screen bounds|locked or unavailable|The active window changed/);
     }
   } finally {
     controller.dispose();

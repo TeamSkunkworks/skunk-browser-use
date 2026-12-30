@@ -141,9 +141,9 @@ export class AgySession extends AgentSession {
     const { model, effort } = resolveModelAndEffort(cachedAvailableModels, this.model, this.effort);
     this.resolvedModelAndEffort = { model, effort };
     const includeHosts = process.platform !== 'win32';
-    let schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts }));
+    let schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts, includeBatchDescriptions: includeHosts }));
     if (includeHosts && Buffer.byteLength(schema) > SCHEMA_ARG_LIMIT) {
-      schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: false }));
+      schema = JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts, { includeHosts: false, includeBatchDescriptions: false }));
     }
     const args = [
       '--input-format', 'stream-json',
@@ -437,12 +437,14 @@ export class AgySession extends AgentSession {
     });
   }
 
+  transportUnavailableError() {
+    if (this.#spawnError) return this.#spawnError;
+    const proc = this.proc ?? this.#exitedProc;
+    return this.processFailure('agy session ended', isNonZeroExitCode(proc?.exitCode));
+  }
+
   async sendTurn(parts, signal, onWritten, meta) {
-    if (this.dead) {
-      if (this.#spawnError) throw this.#spawnError;
-      const proc = this.proc ?? this.#exitedProc;
-      throw this.processFailure('agy session ended', isNonZeroExitCode(proc?.exitCode));
-    }
+    if (this.dead) throw this.transportUnavailableError();
     return this.waitForResult(signal, meta, () =>
       this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta)
         .then(() => onWritten?.()));
