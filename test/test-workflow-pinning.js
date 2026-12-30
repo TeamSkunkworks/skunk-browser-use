@@ -105,7 +105,6 @@ function hasPinnedSha256Verification(blockText, pinnedSha256EnvVars) {
   const computesSha256 = /\bhashlib\.sha256\b|\bsha256sum\b|\bshasum\s+-a\s+256\b/.test(blockText);
   const comparesDigest = /\bif\s+not\s+hmac\.compare_digest\s*\(|\bsha256sum\s+-c\b/.test(blockText);
   if (!computesSha256 || !comparesDigest) return false;
-  if (/\b[0-9a-f]{64}\b/i.test(blockText)) return true;
   const referencedVars = new Set(
     Array.from(
       blockText.matchAll(/\$(?:\{([A-Z][A-Z0-9_]*)\}|([A-Z][A-Z0-9_]*)\b)/g),
@@ -301,6 +300,8 @@ jobs:
   assert.ok(findRemoteDownloads(toLines(otherJobHash)).length > 0);
   const overriddenHash = verified.replace('  review:', '  review:\n    env:\n      OMP_RELEASE_SHA256: ${{ vars.EXPECTED }}');
   assert.ok(findRemoteDownloads(toLines(overriddenHash)).length > 0);
+  const inlineDigest = missingShaEnv.replaceAll('"$OMP_RELEASE_SHA256"', `"${digest}"`);
+  assert.ok(findRemoteDownloads(toLines(inlineDigest)).length > 0);
   assert.ok(findRemoteDownloads(toLines(missingShaEnv)).length > 0);
   assert.ok(findRemoteDownloads(toLines(missingHashCheck)).length > 0);
 });
