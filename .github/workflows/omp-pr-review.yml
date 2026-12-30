@@ -1,8 +1,9 @@
 name: OMP PR Review
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -14,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: omp-pr-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  group: omp-pr-review-${{ github.event.workflow_run.pull_requests[0].number || inputs.pr_number || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -27,7 +28,7 @@ env:
 
 jobs:
   review:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.draft == false && github.event.pull_request.state == 'open') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.pull_requests[0].number != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -37,14 +38,14 @@ jobs:
       - name: Checkout trusted base only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Validate PR number
         id: pr
         env:
-          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number }}
         run: |
           set -euo pipefail
           case "$PR_NUMBER" in
@@ -57,12 +58,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          EXPECTED_HEAD: ${{ github.event.workflow_run.pull_requests[0].head.sha }}
         run: |
           set -euo pipefail
           workdir="${RUNNER_TEMP}/omp-review"
           mkdir -p "$workdir"
           base_sha="$(gh pr view "$PR_NUMBER" --json baseRefOid --jq .baseRefOid)"
           head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)"
+          if [ -n "$EXPECTED_HEAD" ] && [ "$EXPECTED_HEAD" != "$head_sha" ]; then
+            echo "::error::PR head changed since CI started; a newer run must review it" >&2
+            exit 1
+          fi
           echo "base=$base_sha" >> "$GITHUB_OUTPUT"
           echo "head=$head_sha" >> "$GITHUB_OUTPUT"
           echo "state=$(gh pr view "$PR_NUMBER" --json state --jq .state)" >> "$GITHUB_OUTPUT"
@@ -227,6 +233,8 @@ jobs:
         env:
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
           REVIEW_FILE: ${{ runner.temp }}/omp-review/review.md
+          REVIEWED_HEAD: ${{ steps.diff.outputs.head }}
+          REVIEWED_BASE: ${{ steps.diff.outputs.base }}
         with:
           script: |
             const fs = require('node:fs');
@@ -237,6 +245,10 @@ jobs:
             const marker = '<!-- omp-review -->';
             const body = `${marker}\n\n${review}`;
             const issue = { ...context.repo, issue_number: Number(process.env.PR_NUMBER) };
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: issue.issue_number });
+            if (pr.state !== 'open' || pr.draft || pr.head.sha !== process.env.REVIEWED_HEAD || pr.base.sha !== process.env.REVIEWED_BASE) {
+              throw new Error('PR changed or is no longer open and ready for review');
+            }
             const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
             const existing = comments.find((comment) =>
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));

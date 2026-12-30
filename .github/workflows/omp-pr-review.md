@@ -1,14 +1,15 @@
 # OMP PR Review
 
-`pull_request_target` (opened / synchronize / reopened) 로 PR 생성·업데이트 시 자동으로 실행됩니다.
+`CI` 워크플로가 PR 검사를 마치면 자동으로 실행됩니다. 취소된 CI 실행은 제외합니다.
 `workflow_dispatch` 로도 수동 실행할 수 있습니다.
 
 ## 동작
 
-- 트리거는 `pull_request_target`이라, 워크플로는 **base 브랜치**의 복사본으로 실행됩니다.
+- `workflow_run` 트리거는 기본 브랜치의 워크플로로 실행됩니다.
   포크 PR의 워크플로 변경은 실행되지 않으며, `STENCIL_API_KEY`와 `pull-requests: write` 토큰이
   비신뢰 코드에 닿지 않습니다.
-- 체크아웃은 base 브랜치만 합니다. PR 헤드는 체크아웃하지 않고 `gh pr diff`로 가져온
+- CI 실행에 연결된 PR이 없는 경우 자동 리뷰를 건너뜁니다. 리뷰 전후로 PR 커밋을 확인해 오래된 결과 게시를 막습니다.
+- 체크아웃은 기본 브랜치만 합니다. PR 헤드는 체크아웃하지 않고 `gh pr diff`로 가져온
   diff 텍스트만 모델에 넘깁니다.
 - `omp`는 `--untrusted-project --no-tools --no-pty --no-extensions --no-skills --no-rules
   --no-context-files --no-lsp --no-session --approval-mode always-ask` 로 격리합니다.
