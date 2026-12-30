@@ -8565,6 +8565,7 @@ async function testObservationGaps() {
   const frame = {
     tagName: 'IFRAME',
     src: 'https://example.com/widget',
+    getBoundingClientRect: () => ({ width: 100, height: 100 }),
     getAttribute: () => '/widget',
     get contentDocument() { throw new Error('sandbox'); },
   };
@@ -14362,6 +14363,7 @@ async function testStopAbortsInFlightWait() {
 
   const real = new CdpController();
   real.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  real.scopeFor = async (target) => ({ target, contextId: 1 });
   let evaluations = 0;
   real.evaluate = () => {
     evaluations += 1;
