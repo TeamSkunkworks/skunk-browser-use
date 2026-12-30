@@ -8565,6 +8565,7 @@ async function testObservationGaps() {
   const frame = {
     tagName: 'IFRAME',
     src: 'https://example.com/widget',
+    getBoundingClientRect: () => ({ width: 100, height: 100 }),
     getAttribute: () => '/widget',
     get contentDocument() { throw new Error('sandbox'); },
   };
@@ -14362,6 +14363,7 @@ async function testStopAbortsInFlightWait() {
 
   const real = new CdpController();
   real.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  real.scopeFor = async (target) => ({ target, contextId: 1 });
   let evaluations = 0;
   real.evaluate = () => {
     evaluations += 1;
@@ -24421,7 +24423,7 @@ async function testSavePdfAction() {
 
     const abort = new AbortController();
     onRead = () => abort.abort();
-    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
+    await assert.rejects(cdp.savePdf(42, { signal: abort.signal }), { message: 'CDP command aborted', isAborted: true });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.strictEqual(blobs.length, 1);

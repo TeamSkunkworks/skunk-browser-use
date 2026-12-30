@@ -1,4 +1,4 @@
-import { RunStoppedError, RunTimeLimitError, urlsEqualIgnoreHash } from './agent-loop-utils.js';
+import { isRunTermination, urlsEqualIgnoreHash } from './agent-loop-utils.js';
 import { ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, utf8ByteLength } from '../page-tools.js';
 
@@ -276,7 +276,7 @@ export class AgentDownload {
               sessionId,
             });
         } catch (error) {
-          if (error instanceof RunTimeLimitError || error instanceof RunStoppedError) throw error;
+          if (isRunTermination(error)) throw error;
           return failure('extraction_failed');
         }
 

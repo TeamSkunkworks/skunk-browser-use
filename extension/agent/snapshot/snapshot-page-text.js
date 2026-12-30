@@ -3,7 +3,7 @@ import { ariaModalNode, deepElementFromPoint, domMethod, domRoots, hasAriaModal,
 import { childNodesOf, closedDetailsSummary, hasInheritedSensitiveAncestor, hiddenStyle, insideClosedDetails, isActionControl, isEditableElement, isSensitiveValueControl, maskSensitivePlainText, parentNodeOf, redactSensitiveBodyText, skippedTag, visibleChildNodesOf } from './snapshot-masking.js';
 
 export function zeroAreaClip(style) {
-  const path = /^inset\(([^)]*)\)$/.exec(String(style?.clipPath || '').trim().replace(/\s*round\b.*$/, ''));
+  const path = /^inset\(([^)]*)\)$/.exec(String(style?.clipPath || '').trim().replace(/\s+round\b.*\)$/, ')'));
   if (path) {
     const sides = path[1].trim().split(/\s+/).map((side) => (side.endsWith('%') ? parseFloat(side) : NaN));
     if (sides.every(Number.isFinite)) {
@@ -327,6 +327,8 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
           for (const child of childrenOf(parent)) {
             if (stopped) return;
             if (child.nodeType !== 1) continue;
+            const childStyle = styleOf(child);
+            if (hiddenTextStyle(childStyle) || zeroAreaClip(childStyle)) continue;
             if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) {
               push('\n');
               visit(child, ancestorInert);

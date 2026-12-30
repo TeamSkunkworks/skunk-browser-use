@@ -44,6 +44,8 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
           if (isEditableElement(node)) return '';
           const actionsOf = (parent, ancestorInert) => Array.from(visibleChildNodesOf(parent), (child) => {
             if (child.nodeType !== 1) return '';
+            const childStyle = getComputedStyle(child);
+            if (hiddenStyle(childStyle) || childStyle.opacity === '0' || zeroAreaClip(childStyle)) return '';
             if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible', ancestorInert);
             const childInert = inertNode(child) || (ancestorInert && !nativeModalNode(child));
             return actionsOf(child, childInert);
