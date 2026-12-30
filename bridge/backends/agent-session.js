@@ -262,9 +262,13 @@ export class AgentSession {
       : new AgentSessionError('Operation aborted by user', 'ABORTED');
   }
 
+  transportUnavailableError() {
+    return new AgentSessionError(`${this.backend} session ended`);
+  }
+
   async turn(params, signal, meta, { bypassReuse: forceFullObservation = false } = {}) {
     if (signal?.aborted) throw this.userAbortError(signal);
-    if (!this.transportIdentity || this.dead) throw new AgentSessionError(`${this.backend} session ended`);
+    if (!this.transportIdentity || this.dead) throw this.transportUnavailableError();
     if (typeof params?.resultSchemaPreviousAnswer === 'string') {
       return this.exchange(
         [{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }],
@@ -287,7 +291,7 @@ export class AgentSession {
       if (newFrame && !this.inlineImages) {
         await fs.promises.writeFile(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
         if (signal?.aborted) throw this.userAbortError(signal);
-        if (!this.transportIdentity || this.dead) throw new AgentSessionError(`${this.backend} session ended`);
+        if (!this.transportIdentity || this.dead) throw this.transportUnavailableError();
       }
     }
     const historyAction = Array.isArray(params?.history) && params.history.length > 0
@@ -325,7 +329,7 @@ export class AgentSession {
       if (this.activeSiteNoteHost && this.activeSiteNoteHost !== (currentSiteNote?.host || '')) {
         droppedSiteNoteHost = this.activeSiteNoteHost;
       }
-      if (currentSiteNote && (currentSiteNote.host !== this.activeSiteNoteHost || currentSiteNote.note !== this.activeSiteNoteText)) {
+      if (currentSiteNote && (bypassReuse || currentSiteNote.host !== this.activeSiteNoteHost || currentSiteNote.note !== this.activeSiteNoteText)) {
         observationSiteNote = currentSiteNote;
       }
     }
@@ -377,7 +381,7 @@ export class AgentSession {
     }
     let abandoned = false;
     try {
-      return await this.exchange(parts, signal, () => {
+      const result = await this.exchange(parts, signal, () => {
         this.introduced = true;
         if (newFrame) {
           this.screenFrames += 1;
@@ -391,8 +395,6 @@ export class AgentSession {
         }
         this.seenStep = latestHistoryStep(params?.history);
         this.lastUrl = params?.url || '';
-        this.activeSiteNoteHost = currentSiteNote?.host || '';
-        this.activeSiteNoteText = currentSiteNote?.note || '';
         if (commitReadResultArchive) {
           this.sentReadResultArchive = readResultArchiveSignature;
           this.sentReadResultArchiveStep = params?.step;
@@ -427,6 +429,9 @@ export class AgentSession {
             ? { imagePaths: [...attachmentFiles, ...(screenFile ? [screenFile] : [])].map((file) => path.join(this.dir, file)) }
             : undefined,
       });
+      this.activeSiteNoteHost = currentSiteNote?.host || '';
+      this.activeSiteNoteText = currentSiteNote?.note || '';
+      return result;
     } catch (err) {
       abandoned = true;
       if (err?.upstreamError) {
@@ -451,7 +456,7 @@ export class AgentSession {
   async retry(params, signal, meta) {
     const { previousError, planOnly = false, correctionOnly = false } = params;
     if (signal?.aborted) throw this.userAbortError(signal);
-    if (!this.transportIdentity || this.dead) throw new AgentSessionError(`${this.backend} session ended`);
+    if (!this.transportIdentity || this.dead) throw this.transportUnavailableError();
     return this.exchange(
       [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly, correctionOnly, compactOutput: this.backend === 'grok' }) }],
       signal,
