@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { assertLocalLookupPath, windowsPowerShellPath } from './remote-share.js';
+import { killProcessTree } from '../backends/process-tree.js';
 import { DESKTOP_ACTIONS } from '../../extension/shared/exec-scope.js';
 
 const INPUT_ACTIONS = new Set(['desktop_click', 'desktop_drag', 'desktop_scroll', 'desktop_type', 'desktop_key']);
@@ -65,7 +66,8 @@ function validateAction(action, target) {
     }
     if (name === 'desktop_type') request.text = boundedText(action.text, 4096, 'text');
     if (name === 'desktop_key') {
-      request.key = boundedText(action.key, 24, 'key');
+      request.key = boundedText(action.key, 24, 'key').trim();
+      if (!request.key) throw new Error('Invalid desktop key');
       request.modifiers = action.modifiers ?? [];
       if (!Array.isArray(request.modifiers) || request.modifiers.length > 4 || request.modifiers.some((key) => !['ctrl', 'alt', 'shift', 'meta'].includes(key))) throw new Error('Invalid desktop key modifiers');
     }
@@ -84,21 +86,25 @@ function runNativeProcess(scriptFile, request, signal) {
     let stderr = '';
     let failure;
     let cancelTimer = null;
+    let termination;
+    const kill = () => {
+      termination ??= Promise.resolve(killProcessTree(child)).catch(() => {});
+    };
     const fail = (error) => {
       failure ??= error;
-      child.kill();
+      kill();
     };
     const cancel = () => {
       failure ??= new Error(ABORT_MESSAGE);
       if (INPUT_ACTIONS.has(request.action) || request.action === 'desktop_focus' || request.action === 'desktop_launch') {
         try {
           writeFileSync(path.join(path.dirname(scriptFile), 'cancel'), '');
-          cancelTimer ??= setTimeout(() => child.kill(), CANCEL_KILL_GRACE_MS);
+          cancelTimer ??= setTimeout(kill, CANCEL_KILL_GRACE_MS);
         } catch {
-          child.kill();
+          kill();
         }
       } else {
-        child.kill();
+        kill();
       }
     };
     const timer = setTimeout(() => fail(new Error('Desktop action timed out')), 15000);
@@ -115,10 +121,11 @@ function runNativeProcess(scriptFile, request, signal) {
     });
     child.stdin.on('error', () => {});
     child.on('error', (error) => { failure ??= error; });
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       clearTimeout(timer);
       clearTimeout(cancelTimer);
       signal?.removeEventListener('abort', cancel);
+      await termination;
       if (failure) return reject(failure);
       if (code !== 0) return reject(new Error(stderr.trim() || 'Windows desktop action failed'));
       try {
@@ -137,12 +144,18 @@ async function executeNative(request, signal) {
   if (signal?.aborted) throw new Error(ABORT_MESSAGE);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-desktop-'));
   const scriptFile = path.join(directory, 'desktop.ps1');
+  let failed = false;
   try {
     await fs.writeFile(scriptFile, NATIVE_SCRIPT, 'utf8');
     if (signal?.aborted) throw new Error(ABORT_MESSAGE);
     return await runNativeProcess(scriptFile, request, signal);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await fs.rm(directory, { recursive: true, force: true });
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch((error) => {
+      if (!failed) throw error;
+    });
   }
 }
 
@@ -304,8 +317,8 @@ namespace AgyDesktop {
     }
     static IntPtr Handle(string id) { return new IntPtr(Int64.Parse(id)); }
     static Rectangle VirtualScreen() { return new Rectangle(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)); }
-    static Target CurrentTarget() {
-      IntPtr hwnd = GetForegroundWindow();
+    static Target CurrentTarget() { return WindowTarget(GetForegroundWindow()); }
+    static Target WindowTarget(IntPtr hwnd) {
       RECT frame;
       if (hwnd == IntPtr.Zero || IsIconic(hwnd) || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, out frame))
         throw new InvalidOperationException("No active window is available.");
@@ -325,7 +338,9 @@ namespace AgyDesktop {
       };
     }
     static void CheckTarget(Target expected) {
-      Target current = CurrentTarget();
+      CheckTarget(expected, CurrentTarget());
+    }
+    static void CheckTarget(Target expected, Target current) {
       if (expected == null || current.windowId != expected.windowId || current.processId != expected.processId || current.title != expected.title ||
           current.frameLeft != expected.frameLeft || current.frameTop != expected.frameTop || current.frameRight != expected.frameRight || current.frameBottom != expected.frameBottom ||
           current.left != expected.left || current.top != expected.top || current.width != expected.width || current.height != expected.height ||
@@ -351,7 +366,7 @@ namespace AgyDesktop {
           try {
             AutomationElement.AutomationElementInformation info = node.Current;
             System.Windows.Rect bounds = info.BoundingRectangle;
-            if (!info.IsOffscreen && !bounds.IsEmpty && bounds.Right > target.left && bounds.Left < target.left + target.width && bounds.Bottom > target.top && bounds.Top < target.top + target.height) {
+            if (!info.IsOffscreen && !bounds.IsEmpty && bounds.Width > 0 && bounds.Height > 0 && bounds.Right > target.left && bounds.Left < target.left + target.width && bounds.Bottom > target.top && bounds.Top < target.top + target.height) {
               string name = info.IsPassword ? "[password field]" : TextLine(info.Name, 160);
               if (name.Length > 0 || info.IsKeyboardFocusable) {
                 int x=(int)Math.Max(0, Math.Floor((bounds.Left-target.left)*target.imageWidth/target.width));
@@ -441,6 +456,7 @@ namespace AgyDesktop {
       IntPtr hwnd = Handle(expected.windowId);
       if (GetForegroundWindow() == hwnd) return;
       if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetAncestor(hwnd, 2) != hwnd) return;
+      CheckTarget(expected, WindowTarget(hwnd));
       TryFocusWindow(hwnd, cancelPath);
     }
     static object Focus(string id, string cancelPath) {
@@ -458,6 +474,9 @@ namespace AgyDesktop {
         string name = app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? app : app + ".exe";
         string root = name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : Environment.SystemDirectory;
         executable = Path.Combine(root, name);
+        if (!File.Exists(executable) && name.Equals("mspaint.exe", StringComparison.OrdinalIgnoreCase)) {
+          executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", name);
+        }
       }
       if (!File.Exists(executable)) throw new InvalidOperationException("Application executable was not found.");
       CheckCancel(cancelPath);
