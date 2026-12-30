@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
+import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndValidateAction, extractAndValidatePlan, formatLastActionResult } from '../bridge/backends/agy-client.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
@@ -147,8 +147,8 @@ test('empty optional integers and enums stay absent, and spaced integers are tri
   assert.equal(extractAndValidateAction({ action: 'close_tab', tabId: '' }).action, 'close_tab');
   assert.equal(extractAndValidateAction({ action: 'click', ref: 3, toRef: '' }).toRef, '');
   assert.equal(extractAndValidateAction({ action: 'wait', text: 'hello', timeoutMs: '' }).timeoutMs, '');
-  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '' }).direction, '');
-  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '   ' }).direction, '   ');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '' }).direction, undefined);
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '   ' }).direction, undefined);
   assert.equal(extractAndValidateAction({ action: 'click', ref: ' 3 ' }).ref, '3');
   assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount: ' 12 ' }).amount, '12');
   assert.throws(() => extractAndValidateAction({ action: 'click', ref: ' 3px ' }), /"ref" to be a non-negative integer/);
@@ -323,4 +323,37 @@ test('retry prompts explain the specific format rejected by the parser', () => {
       return true;
     });
   }
+});
+
+
+test('desktop input rejects whitespace keys and drops empty optional fields', () => {
+  assert.throws(() => extractAndValidateAction({ action: 'desktop_key', key: ' ' }, 'computer'), /needs a "key"/);
+  assert.equal(extractAndValidateAction({ action: 'desktop_key', key: ' ', args: { key: 'Enter' } }, 'computer').key, 'Enter');
+  assert.equal(extractAndValidateAction({ action: 'desktop_key', key: 'A', modifiers: ' ' }, 'computer').modifiers, undefined);
+  const click = extractAndValidateAction({ action: 'desktop_click', x: 1, y: 2, button: '', count: ' ' }, 'computer');
+  assert.equal(click.button, undefined);
+  assert.equal(click.count, undefined);
+});
+
+test('call_tool rejects invalid argument objects and done requires readable text', () => {
+  for (const args of ['{bad', [], 123]) {
+    assert.throws(() => extractAndValidateAction({ action: 'call_tool', tool: 'lookup', args }), /"args" to be an object/);
+  }
+  for (const message of [123, {}, []]) {
+    assert.throws(() => extractAndValidateAction({ action: 'done', message }), /non-empty "message"/);
+  }
+  assert.equal(extractAndValidateAction({ action: 'done', message: ' ', answer: 'answer' }).message, 'answer');
+  assert.equal(extractAndValidateAction({ action: 'done', message: {}, answer: 'answer' }).message, 'answer');
+  assert.equal(extractAndValidateAction({ action: 'done', message: [], answer: 'answer' }).message, 'answer');
+  assert.deepEqual(extractAndValidateAction({ action: 'done', message: ['answer'] }).message, ['answer']);
+  assert.deepEqual(extractAndValidateAction({ action: 'done', message: { summary: '완료' } }).message, { summary: '완료' });
+});
+
+
+test('action parsing preserves explicit empty text and rejects invalid refs and wait or upload values', () => {
+  assert.equal(extractAndValidateAction({ action: 'type', ref: 1, text: '', args: { text: 'overwrite' } }).text, '');
+  assert.throws(() => extractAndValidateAction({ action: 'click', ref: 0 }), /positive integer/);
+  assert.throws(() => extractAndValidateAction({ action: 'upload', ref: 1, files: [''] }), /filename string array/);
+  assert.throws(() => extractAndValidateAction({ action: 'wait', text: {} }), /"text" to be a string/);
+  assert.throws(() => extractAndValidatePlan({ action: 'plan', goalSummary: {} }), /non-empty "goalSummary"/);
 });

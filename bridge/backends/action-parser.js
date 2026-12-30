@@ -63,9 +63,10 @@ function hoistArgsFields(action) {
   let moved = false;
   for (const key of HOISTABLE_ARG_FIELDS) {
     if (!Object.hasOwn(nested, key)) continue;
-    const present = (action.action === 'press_key' || action.action === 'desktop_key') && key === 'key'
+    const preservesText = key === 'text' && ['type', 'form_input'].includes(action.action) && typeof action.text === 'string';
+    const present = preservesText || (action.action === 'press_key' && key === 'key'
       ? hasKeyArg(action[key])
-      : !actionFieldIsEmpty(action[key]);
+      : !actionFieldIsEmpty(action[key]));
     if (present || nested[key] == null) continue;
     action[key] = nested[key];
     delete nested[key];
@@ -164,7 +165,8 @@ function normalizePlan(parsed) {
       ? `Plan response must use action "plan", but received "${actionName}"`
       : 'Plan response must use action "plan"');
   }
-  const goalSummary = String(parsed.goalSummary || parsed.goal || '').trim();
+  const rawGoalSummary = parsed.goalSummary || parsed.goal;
+  const goalSummary = typeof rawGoalSummary === 'string' ? rawGoalSummary.trim() : '';
   if (!goalSummary) throw new Error('Plan needs a non-empty "goalSummary"');
   const hostSource = Array.isArray(parsed.expectedHosts)
     ? parsed.expectedHosts
@@ -266,6 +268,9 @@ function requireLocalFields(action, actionName) {
 
 const isPresent = (value) => !actionFieldIsEmpty(value);
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !== '';
+const isDoneMessage = (value) => isNonEmptyString(value) || (
+  value !== null && typeof value === 'object' && (Array.isArray(value) ? value.length > 0 : Object.keys(value).length > 0)
+);
 const isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
 const hasTarget = (action) => isPresent(action.ref) || (isPresent(action.x) && isPresent(action.y));
 const hasDestination = (action) => isPresent(action.toRef) || (isPresent(action.toX) && isPresent(action.toY));
@@ -299,8 +304,8 @@ const REQUIRED_ARG_RULES = {
   desktop_drag: { ok: (a) => hasDesktopPoint(a) && isPresent(a.toX) && isPresent(a.toY), need: '"x", "y", "toX" and "toY"' },
   desktop_scroll: { ok: (a) => isPresent(a.direction) && isPresent(a.amount), need: 'a "direction" and an "amount"' },
   desktop_type: { ok: (a) => typeof a.text === 'string' && a.text.length > 0 && a.text.length <= 4096, need: 'a "text" string of 1–4096 characters' },
-  desktop_key: { ok: (a) => typeof a.key === 'string' && hasKeyArg(a.key), need: 'a "key" string' },
-  done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
+  desktop_key: { ok: (a) => isNonEmptyString(a.key), need: 'a "key" string' },
+  done: { ok: (a) => isDoneMessage(a.message), need: 'a non-empty "message"' },
 };
 
 const isNonNegativeIntegerArg = (value) => {
@@ -320,15 +325,15 @@ const desktopPointArgs = { x: desktopCoordinateArg, y: desktopCoordinateArg };
 
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
-  upload: { path: stringArg, text: stringArg, files: { ok: isStringArray, need: 'a string array' } },
+  upload: { path: stringArg, text: stringArg, files: { ok: (value) => Array.isArray(value) && value.every(isNonEmptyString), need: 'a non-empty filename string array' } },
   find: { query: stringArg },
   javascript: { code: stringArg },
-  call_tool: { tool: stringArg },
+  call_tool: { tool: stringArg, args: { ok: (value) => typeof value === 'object' && !Array.isArray(value), need: 'an object' } },
   scroll: {
     amount: { ok: isNonNegativeIntegerArg, integer: true, need: 'a non-negative integer' },
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
-  wait: { state: oneOfArg(['visible', 'hidden']), url: stringArg },
+  wait: { state: oneOfArg(['visible', 'hidden']), url: stringArg, text: stringArg },
   history: { go: oneOfArg(['back', 'forward', 'reload']) },
   extract_table: {
     format: {
@@ -390,12 +395,18 @@ function requireActionArgs(action, actionName) {
     if (!isNonNegativeIntegerArg(normalized)) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
     }
+    if (['ref', 'toRef'].includes(field) && Number(normalized) === 0) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be a positive integer`);
+    }
     if (normalized !== value) action[field] = normalized;
   }
   for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
     const value = action[field];
     if (value == null) continue;
-    if (rule.normalize && actionFieldIsEmpty(value)) continue;
+    if (rule.normalize && actionFieldIsEmpty(value)) {
+      delete action[field];
+      continue;
+    }
     const normalized = rule.integer && typeof value === 'string' ? value.trim() : value;
     if (!rule.ok(normalized)) {
       throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
@@ -470,11 +481,8 @@ function normalizeAction(parsed, scope = 'browser') {
   if (actionName === 'batch') return normalizeBatch(parsed, scope);
 
   if (actionName === 'done') {
-    if (!parsed.message) {
-      if (parsed.answer) parsed.message = parsed.answer;
-      else if (parsed.text) parsed.message = parsed.text;
-      else if (parsed.result) parsed.message = parsed.result;
-      else if (parsed.summary) parsed.message = parsed.summary;
+    if (actionFieldIsEmpty(parsed.message) || (parsed.message && typeof parsed.message === 'object' && !isDoneMessage(parsed.message))) {
+      parsed.message = [parsed.answer, parsed.text, parsed.result, parsed.summary].find(isDoneMessage);
     }
     parsed.followups = normalizeFollowups(parsed.followups);
     if (!parsed.followups) delete parsed.followups;

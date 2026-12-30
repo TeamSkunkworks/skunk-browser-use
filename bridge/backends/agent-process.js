@@ -9,6 +9,7 @@ const OUTPUT_LIMIT = 1024 * 1024;
 
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
 const EXIT_TIMEOUT_MS = 5_000;
+const WINDOWS_PAUSE_TIMEOUT_MS = 25_000;
 
 const BACKEND_ENV = {
   codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
@@ -264,7 +265,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       signal?.removeEventListener('abort', abort);
       if (error) {
         if (!closed) stop();
-        if (groupExit) termination.then(() => reject(error), reject);
+        if (groupExit || (!pausing && WINDOWS && proc.pid && termination)) termination.then(() => reject(error), reject);
         else reject(error);
       } else {
         resolve({ code, stdout, stderr });
@@ -287,7 +288,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
         } else {
           finish(PAUSE_ABORT_REASON);
         }
-      }, EXIT_TIMEOUT_MS);
+      }, WINDOWS && proc.pid ? WINDOWS_PAUSE_TIMEOUT_MS : EXIT_TIMEOUT_MS);
       stop();
     };
     signal?.addEventListener('abort', abort, { once: true });

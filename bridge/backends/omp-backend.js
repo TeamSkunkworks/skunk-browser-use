@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
-import { createReasoningBuffer } from './cli-output-limits.js';
+import { createReasoningBuffer, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 import { classifyCliStatusError, cliNotInstalledStatus } from './cli-status-error.js';
 import { addUsage } from './session-usage.js';
@@ -274,6 +274,9 @@ async function createTransport({ cli, cwd = os.tmpdir(), model, effort }) {
                 let wroteFallbackThinking = false;
                 for (const block of message.content) {
                   if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
+                    if (text.length + block.text.length > STREAM_LINE_LIMIT) {
+                      throw Object.assign(new Error('CLI turn text exceeded the output limit'), { code: 'outputLimitExceeded' });
+                    }
                     text += block.text;
                   } else if (!sawThinkingDelta && block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking) {
                     if (wroteFallbackThinking) reasoning.push('\n');
