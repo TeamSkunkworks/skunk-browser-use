@@ -83,6 +83,7 @@
     "test/test-model-screen.js",
     "test/test-issue-1546-chromium125.js",
     "test/test-workflow-pinning.js",
+    "test/test-omp-review-workflow.js",
     "test/test-check-docs.js",
     "test/test-site-notes.js",
     "test/test-issue-1537-cli-output-limits.js",
@@ -141,7 +142,8 @@
   "separate": {
     "docs": [
       "test/test-check-docs.js",
-      "test/test-workflow-pinning.js"
+      "test/test-workflow-pinning.js",
+      "test/test-omp-review-workflow.js"
     ],
     "tooling": [
       "test/test-lint.js",
