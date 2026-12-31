@@ -20,6 +20,8 @@ concurrency:
 env:
   OMP_MODEL: stencil/meta/muse-glimmer-1.5
   OMP_VERSION: '19.8.15'
+  OMP_RELEASE_ASSET: 'omp-linux-x64'
+  OMP_RELEASE_SHA256: '22128f20eaf1b28b6970877548485120ce33061d40ef842622f4d532785d0b4e'
   OMP_REVIEW_MAX_DIFF_BYTES: '200000'
   OMP_REVIEW_MAX_FILE_BYTES: '50000'
   OMP_THINKING: 'xhigh'
@@ -88,24 +90,50 @@ jobs:
           PI_INSTALL_DIR: ${{ runner.temp }}/omp
         run: |
           set -euo pipefail
-          if ! command -v openssl >/dev/null 2>&1; then
-            echo "::error::openssl is required by the OMP installer to verify the signed release manifest"
+          if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
+            echo "::error::pinned OMP binary ${OMP_RELEASE_ASSET} requires Linux x86_64"
             exit 1
           fi
-          export PI_INSTALL_DIR
-          install_url="https://raw.githubusercontent.com/can1357/oh-my-pi/v${OMP_VERSION}/scripts/install.sh"
-          install_file="${RUNNER_TEMP}/omp-install.sh"
-          python3 - "$install_url" "$install_file" <<'PYEOF'
-          import sys, urllib.request
-          with urllib.request.urlopen(sys.argv[1], timeout=120) as r:
-              data = r.read()
-          if len(data) > 1048576 or not data.startswith(b"#!/bin/sh"):
-              raise SystemExit("unexpected installer payload")
-          open(sys.argv[2], "wb").write(data)
+          mkdir -p "$PI_INSTALL_DIR"
+          release_url="https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/${OMP_RELEASE_ASSET}"
+          tmp_bin="${PI_INSTALL_DIR}/.omp.download.$$"
+          trap 'rm -f "$tmp_bin"' EXIT
+          python3 - "$release_url" "$tmp_bin" "$OMP_RELEASE_SHA256" <<'PYEOF'
+          import hashlib, hmac, os, re, sys, urllib.request
+
+          url, dest, expected = sys.argv[1], sys.argv[2], sys.argv[3].lower()
+          if not re.fullmatch(r"[0-9a-f]{64}", expected):
+              raise SystemExit(f"invalid expected SHA-256 digest: {expected!r}")
+
+          max_bytes = 600 * 1024 * 1024
+          total = 0
+          digest = hashlib.sha256()
+          try:
+              with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as out:
+                  while True:
+                      chunk = r.read(1048576)
+                      if not chunk:
+                          break
+                      total += len(chunk)
+                      if total > max_bytes:
+                          raise SystemExit(f"release binary exceeds {max_bytes} byte limit")
+                      digest.update(chunk)
+                      out.write(chunk)
+          except BaseException:
+              if os.path.exists(dest):
+                  os.remove(dest)
+              raise
+
+          actual = digest.hexdigest()
+          if not hmac.compare_digest(actual, expected):
+              os.remove(dest)
+              raise SystemExit(f"SHA-256 mismatch: expected {expected}, got {actual}")
           PYEOF
-          sh "$install_file" --binary --ref "v${OMP_VERSION}"
-          "${PI_INSTALL_DIR}/omp" --version
-          if ! "${PI_INSTALL_DIR}/omp" --version | grep -Eq "^omp/${OMP_VERSION}$"; then
+          chmod +x "$tmp_bin"
+          mv -f "$tmp_bin" "${PI_INSTALL_DIR}/omp"
+          installed_version="$("${PI_INSTALL_DIR}/omp" --version)"
+          printf '%s\n' "$installed_version"
+          if ! printf '%s\n' "$installed_version" | grep -Eq "^omp/${OMP_VERSION}$"; then
             echo "::error::installed omp version does not match pinned $OMP_VERSION"
             exit 1
           fi
