@@ -58,18 +58,20 @@ export async function clearFileInput(controller, target, { nodeId, objectId }) {
   });
 }
 
-export async function uploadToDropTarget(controller, scoped, targetObjectId, clean) {
+export async function uploadToDropTarget(controller, scoped, targetObjectId, clean, signal) {
   let tempInputObjectId = '';
   let mainTargetObjectId = '';
   try {
+    if (signal?.aborted) return { ok: false, reason: 'aborted' };
     if (scoped.contextId) {
-      const described = await controller.sendCommand(scoped.target, 'DOM.describeNode', { objectId: targetObjectId }).catch(logIgnored);
+      const described = await controller.sendCommand(scoped.target, 'DOM.describeNode', { objectId: targetObjectId }, undefined, { signal }).catch(logIgnored);
       const backendNodeId = described?.node?.backendNodeId;
       if (backendNodeId) {
-        const resolved = await controller.sendCommand(scoped.target, 'DOM.resolveNode', { backendNodeId }).catch(logIgnored);
+        const resolved = await controller.sendCommand(scoped.target, 'DOM.resolveNode', { backendNodeId }, undefined, { signal }).catch(logIgnored);
         mainTargetObjectId = resolved?.object?.objectId || '';
       }
     }
+    if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const effectiveTargetObjectId = mainTargetObjectId || targetObjectId;
     const prep = await controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
       objectId: effectiveTargetObjectId,
@@ -83,45 +85,45 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
           return input;
         }`,
       returnByValue: false,
-    }).catch((err) => {
+    }, undefined, { signal }).catch((err) => {
       if (err?.isDialogOpened) throw err;
       return null;
     });
-    if (prep?.result?.value === 'disabled') return { ok: false, reason: 'disabled' };
     tempInputObjectId = prep?.result?.objectId || '';
+    if (signal?.aborted) return { ok: false, reason: 'aborted' };
+    if (prep?.result?.value === 'disabled') return { ok: false, reason: 'disabled' };
     if (!tempInputObjectId || prep?.result?.subtype === 'null') return { ok: false, reason: 'upload_not_applied' };
     try {
-      await controller.sendCommand(scoped.target, 'DOM.setFileInputFiles', { objectId: tempInputObjectId, files: clean });
+      await controller.sendCommand(scoped.target, 'DOM.setFileInputFiles', { objectId: tempInputObjectId, files: clean }, undefined, { signal });
     } catch (err) {
+      if (signal?.aborted) return { ok: false, reason: 'aborted' };
       if (err?.isDialogOpened) throw err;
       return { ok: false, reason: 'upload_not_applied' };
     }
+    if (signal?.aborted) return { ok: false, reason: 'aborted' };
+    const checked = await controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+      objectId: tempInputObjectId,
+      functionDeclaration: `async function() {
+        ${uploadFilesReadable.toString()}
+        const files = this.files;
+        return { count: files.length, allReadable: await uploadFilesReadable(files) };
+      }`,
+      returnByValue: true,
+      awaitPromise: true,
+    }, undefined, { signal }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      return null;
+    });
+    if (signal?.aborted) return { ok: false, reason: 'aborted' };
+    const verified = checked?.result?.value;
+    if (verified?.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
+    if (!verified.allReadable) return { ok: false, reason: 'file_not_found' };
     const dropped = await controller.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
       objectId: effectiveTargetObjectId,
       arguments: [{ objectId: tempInputObjectId }],
-      functionDeclaration: `async function(tempInput) {
+      functionDeclaration: `function(tempInput) {
           const attached = Array.from((tempInput && tempInput.files) || []);
           if (attached.length !== ${clean.length}) return { accepted: false, count: attached.length };
-          let allReadable = attached.length > 0;
-          for (const file of attached) {
-            if (typeof file?.stream !== 'function') {
-              allReadable = false;
-              break;
-            }
-            let reader = null;
-            try {
-              reader = file.stream().getReader();
-              await reader.read();
-            } catch (_) {
-              allReadable = false;
-              break;
-            } finally {
-              if (reader) {
-                try { await reader.cancel(); } catch (_) {}
-              }
-            }
-          }
-          if (!allReadable) return { allReadable: false };
           const doc = this.ownerDocument || document;
           const win = doc.defaultView || window;
           ${frameOffsetSource()}
@@ -241,8 +243,7 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
           };
         }`,
       returnByValue: true,
-      awaitPromise: true,
-    }).catch((err) => {
+    }, undefined, { signal }).catch((err) => {
       if (err?.isDialogOpened) throw err;
       return null;
     });
@@ -254,7 +255,6 @@ export async function uploadToDropTarget(controller, scoped, targetObjectId, cle
         detail: 'drop dispatch result could not be read; the page may already have processed the files, check the screen before retrying',
       };
     }
-    if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
     if (result.blocked) return { ok: false, reason: result.blocked };
     if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
     if (!result.accepted) {
@@ -328,26 +328,29 @@ export async function upload(controller, tabId, { ref, path, files, sessionId, f
     let stageId = '';
     let trackerId = '';
     try {
-      await controller.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
+      await controller.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }, undefined, { signal }).catch(logIgnored);
+      if (signal?.aborted) return { ok: false, reason: 'aborted' };
       const evaluated = await controller.sendCommand(scoped.target, 'Runtime.evaluate', {
         expression,
         returnByValue: false,
         awaitPromise: true,
         ...(scoped.contextId ? { contextId: scoped.contextId } : {}),
-      });
+      }, undefined, { signal });
       if (evaluated?.exceptionDetails) return { ok: false, reason: 'not_found' };
       objectId = evaluated?.result?.objectId || '';
+      if (signal?.aborted) return { ok: false, reason: 'aborted' };
       if (!objectId || evaluated?.result?.subtype === 'null') {
         const targetEval = await controller.sendCommand(scoped.target, 'Runtime.evaluate', {
           expression: dropTargetExpression,
           returnByValue: false,
           awaitPromise: true,
           ...(scoped.contextId ? { contextId: scoped.contextId } : {}),
-        });
+        }, undefined, { signal });
         if (targetEval?.exceptionDetails) return { ok: false, reason: 'not_found' };
         targetObjectId = targetEval?.result?.objectId || '';
+        if (signal?.aborted) return { ok: false, reason: 'aborted' };
         if (!targetObjectId || targetEval?.result?.subtype === 'null') return { ok: false, reason: 'not_found' };
-        return await controller.uploadToDropTarget(scoped, targetObjectId, clean);
+        return await controller.uploadToDropTarget(scoped, targetObjectId, clean, signal);
       }
       const node = await controller.sendCommand(scoped.target, 'DOM.requestNode', { objectId });
       if (!node?.nodeId) return { ok: false, reason: 'not_found' };
@@ -526,6 +529,7 @@ export async function upload(controller, tabId, { ref, path, files, sessionId, f
       };
       return { ok: true, detail: `uploaded ${result.count} file(s); change input ${JSON.stringify(target)}`, target };
     } catch (err) {
+      if (signal?.aborted) return { ok: false, reason: 'aborted' };
       if (err?.isDialogOpened) throw err;
       if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
       return { ok: false, reason: 'not_found' };
