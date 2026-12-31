@@ -346,16 +346,23 @@ export async function inspectPoint(controller, tabId, { x, y }) {
         });
         if (!hit?.backendNodeId) return null;
         const frameId = hit.frameId || '';
-        const childSession = frameId
-          ? [...(controller.frameSessionsFor(target)?.values() || [])]
-            .find((entry) => isFrameTargetType(entry.type) && entry.frameId === frameId)
-          : null;
-        const sessionId = childSession?.sessionId || '';
-        const scoped = await controller.scopeFor(target, {
-          ...(frameId ? { frameId } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          allowMainWorld: false,
-        });
+        const childSessions = [...(controller.frameSessionsFor(target)?.values() || [])].filter((entry) => isFrameTargetType(entry.type));
+        let sessionId = childSessions.find((entry) => frameId && entry.frameId === frameId)?.sessionId || '';
+        let scoped;
+        try {
+          scoped = await controller.scopeFor(target, { frameId, sessionId, allowMainWorld: false });
+        } catch (err) {
+          if (!frameId || sessionId || err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted) throw err;
+          const commandOptions = { deadline: Date.now() + FRAME_READ_TIMEOUT_MS };
+          for (const child of childSessions) {
+            const tree = await controller.childFrameTree(childTarget(target, child.sessionId), commandOptions, FRAME_READ_TIMEOUT_MS);
+            if (!flattenFrameTree(tree).some((frame) => frame.id === frameId)) continue;
+            sessionId = child.sessionId;
+            break;
+          }
+          if (!sessionId) throw err;
+          scoped = await controller.scopeFor(target, { frameId, sessionId, allowMainWorld: false, ...commandOptions });
+        }
         objectGroupTarget = scoped.target;
         const described = await controller.sendCommand(scoped.target, 'DOM.describeNode', {
           backendNodeId: hit.backendNodeId,

@@ -382,6 +382,7 @@ export class CdpController extends CdpSessionManager {
 
     const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
+        const wasUnknown = unknownChildUrl(cand);
         if (admit) {
           const admitted = await admit(cand, frameParents, rootId);
           if (admitted === false) return { skipped: true };
@@ -395,12 +396,17 @@ export class CdpController extends CdpSessionManager {
         if (frameId) readingFrames.add(frameId);
         const isBlank = isBlankCandidate(cand);
         if (isBlank) {
+          if (wasUnknown) {
+            if (blankEvaluatedCount >= MAX_FRAME_PROBES) return { ok: false, uncertainBlank: true };
+            blankEvaluatedCount += 1;
+            probeOnly = blankSuccessCount >= MAX_CHILD_FRAMES;
+          }
           const nonEmpty = await this.evaluate(scope.target, blankFrameNonEmptyExpression(), {
             contextId: scope.contextId,
             ...commandOptions,
           });
           if (!nonEmpty) return { skipped: true, emptyBlank: true };
-          if (skipBlankVisit) return { skipped: true };
+          if (skipBlankVisit && await this.evaluate(scope.target, 'Boolean(window.frameElement)', { contextId: scope.contextId, ...commandOptions })) return { skipped: true };
           if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
         const value = await visit(scope, meta, commandOptions, frameParents);
@@ -465,7 +471,7 @@ export class CdpController extends CdpSessionManager {
           continue;
         }
         if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
-        if (isBlankCandidate(cand) && matchesCandidate(cand)) {
+        if (!unknownChildUrl(cand) && isBlankCandidate(cand) && matchesCandidate(cand)) {
           if (blankEvaluatedCount >= MAX_FRAME_PROBES) continue;
           blankEvaluatedCount += 1;
           return { index, probeOnly: blankSuccessCount >= MAX_CHILD_FRAMES };
@@ -705,13 +711,13 @@ export class CdpController extends CdpSessionManager {
 
   async customRoleDocumentIds(scope) {
     return this.withObjectGroup(scope, 'agy-custom-element-docs', async (objectGroup) => {
-      const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
       const ids = [];
-      if (root?.root?.nodeId) ids.push(root.root.nodeId);
+      const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
+      if (!scope.contextId && root?.root?.nodeId) ids.push(root.root.nodeId);
       const objectId = await this.evaluateRemoteObject(
         scope,
         `(() => {
-          const docs = [];
+          const docs = ${scope.contextId ? '[document]' : '[]'};
           const roots = [document];
           for (let index = 0; index < roots.length; index += 1) {
             let nodes = [];
@@ -1000,7 +1006,7 @@ export class CdpController extends CdpSessionManager {
     const totalDeadline = deadline === undefined
       ? Date.now() + FRAME_READ_TIMEOUT_MS * 2
       : Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS * 2);
-    let batchDeadline = Math.min(commandOptions.deadline, totalDeadline);
+    let batchDeadline = Math.min(Date.now() + FRAME_READ_TIMEOUT_MS, totalDeadline);
     let pending = jobs;
     while (pending.length) {
       if (commandOptions.signal?.aborted || Date.now() >= batchDeadline) {
@@ -1156,7 +1162,7 @@ export class CdpController extends CdpSessionManager {
     return { blockingDialog, dialogMessage, dialogType };
   }
 
-  async dialogSnapshot(tabId, target) {
+  async dialogSnapshot(tabId, target, discoverSiteTools = true) {
     if (target) this.assertTargetActive(target);
     let url = '';
     let title = '';
@@ -1183,6 +1189,7 @@ export class CdpController extends CdpSessionManager {
     url = url || this.cachedSnapshot?.url || '';
     title = title || this.cachedSnapshot?.title || '';
     const dialogFields = this.blockingDialogFields(target);
+    if (!dialogFields.blockingDialog) return this.captureSnapshot(tabId, target, discoverSiteTools);
     return freezeSnapshotTree({
       url,
       title,
@@ -1218,14 +1225,15 @@ export class CdpController extends CdpSessionManager {
   async frameDocumentSource(tabId, { frameId, sessionId } = {}) {
     if (!frameId && !sessionId) return null;
     try {
-      return await this.withSession(tabId, async (target) => {
+      const source = await this.withSession(tabId, async (target) => {
         const scopedResult = await this.scopeStrict(target, { frameId, sessionId });
         if (!scopedResult.ok) return null;
         const source = await this.evaluate(scopedResult.scoped.target, '({ url: String(location.href), origin: String(location.origin) })', {
           contextId: scopedResult.scoped.contextId,
         });
-        return source && typeof source.url === 'string' && typeof source.origin === 'string' ? source : null;
+        return source;
       }, { observeFrames: true });
+      return source && typeof source.url === 'string' && typeof source.origin === 'string' ? source : null;
     } catch {
       return null;
     }
@@ -1236,7 +1244,7 @@ export class CdpController extends CdpSessionManager {
       try {
         return await this.captureSnapshot(tabId, target, discoverSiteTools);
       } catch (err) {
-        if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
+        if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target, discoverSiteTools);
         throw err;
       }
     }, { observeFrames: true });
@@ -1244,7 +1252,7 @@ export class CdpController extends CdpSessionManager {
 
   async captureSnapshot(tabId, target, discoverSiteTools = true) {
     if (this.dialogBlocksTarget(target)) {
-      return this.dialogSnapshot(tabId, target);
+      return this.dialogSnapshot(tabId, target, discoverSiteTools);
     }
 
     const started = Date.now();
@@ -1272,14 +1280,13 @@ export class CdpController extends CdpSessionManager {
       const page = await this.evaluateScoped(target, commandOptions, script, scoped, commandOptions);
       pageUrl = page?.url || '';
       const pageFp = page?.fingerprint;
-      const frameFp = [...(this.frameSessionsFor(target)?.values() || [])]
-        .filter((child) => isFrameTargetType(child.type))
-        .map((child) => child.url || '')
+      const frameSessions = [...(this.frameSessionsFor(target)?.values() || [])].filter((child) => isFrameTargetType(child.type));
+      const frameFp = frameSessions.map((child) => child.url || '')
         .sort()
         .join(',');
       const keys = [];
       let complete = Boolean(pageFp);
-      if (complete && page.needsExternalFrames) {
+      if (complete && (page.needsExternalFrames || frameSessions.length)) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
         const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
           concurrency: MAX_FRAME_CONCURRENCY,
@@ -1352,6 +1359,8 @@ export class CdpController extends CdpSessionManager {
     } catch (err) {
       if (!scoped.contextId || err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted || !isContextLostError(err)) throw err;
       Object.assign(scoped, await this.scopeFor(target, commandOptions), { commandOptions });
+      fingerprint = '';
+      frameRoles.clear();
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
     }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
@@ -1438,7 +1447,7 @@ export class CdpController extends CdpSessionManager {
       if (!world?.executionContextId) throw new Error('missing isolated world context');
       return { target: scopedTarget, contextId: world.executionContextId, local };
     } catch (err) {
-      if (err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || (sessionId && frameId)) throw err;
+      if (err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || frameId) throw err;
       console.warn('Isolated world unavailable, using main world:', err?.message || err);
       return { target, contextId: undefined, local: false };
     }
@@ -1549,8 +1558,8 @@ export class CdpController extends CdpSessionManager {
     return fileUpload.clearFileInput(this, target, options);
   }
 
-  async uploadToDropTarget(scoped, targetObjectId, clean) {
-    return fileUpload.uploadToDropTarget(this, scoped, targetObjectId, clean);
+  async uploadToDropTarget(scoped, targetObjectId, clean, signal) {
+    return fileUpload.uploadToDropTarget(this, scoped, targetObjectId, clean, signal);
   }
 
   async upload(tabId, options = undefined) {
@@ -1569,7 +1578,7 @@ export class CdpController extends CdpSessionManager {
       return null;
     }
     try {
-      return await this.withSession(tabId, async (target) => {
+      const destination = await this.withSession(tabId, async (target) => {
         const scopedResult = await this.scopeStrict(target, { frameId, sessionId });
         if (!scopedResult.ok) return null;
         const scoped = scopedResult.scoped;
@@ -1614,8 +1623,9 @@ export class CdpController extends CdpSessionManager {
             ...(enterOpensNewTab ? { enterOpensNewTab: true } : {}),
           };
         })()`, { contextId: scoped.contextId });
-        return result && typeof result === 'object' ? result : null;
+        return result;
       }, { observeFrames: true });
+      return destination && typeof destination.sourceOrigin === 'string' && typeof destination.hasHref === 'boolean' ? destination : null;
     } catch {
       return null;
     }
