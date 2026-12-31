@@ -7,8 +7,9 @@ import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
+import { MAX_FRAME_PROBES } from '../extension/agent/snapshot/dom-snapshot.js';
 
-const { CdpController, MAX_FRAME_CONCURRENCY } = cdpController;
+const { CdpController, FRAME_READ_TIMEOUT_MS, MAX_FRAME_CONCURRENCY } = cdpController;
 
 test('a failed tab switch releases the new debugger and all four Chrome listeners', async (t) => {
   const previousChrome = globalThis.chrome;
@@ -1988,7 +1989,8 @@ test('customRoleDocumentIds filters numeric own properties, passes contextId and
   };
 
   const ids = await controller.customRoleDocumentIds({ target: { tabId: 1 }, contextId: 9 });
-  assert.deepEqual(ids, [10, 20, 30]);
+  assert.deepEqual(ids, [20, 30]);
+  assert.match(evaluateParams.expression, /const docs = \[document\]/);
   assert.equal(evaluateParams.returnByValue, false);
   assert.equal(evaluateParams.contextId, 9);
   assert.match(evaluateParams.objectGroup, /^agy-custom-element-docs-/);
@@ -2205,7 +2207,7 @@ test('captureSnapshot fingerprints external child frames concurrently and produc
             value: {
               url: 'https://example.com/',
               fingerprint: 'fp-main',
-              needsExternalFrames: true,
+              needsExternalFrames: false,
               externalFrameUrls: [],
               roleCandidateCount: 0,
             },
@@ -2867,6 +2869,307 @@ test('cdp-controller.js export surface excludes removed dead re-exports', () => 
     'shouldReadChildFrame',
     'splitKeyCombo',
   ]);
+});
+
+
+test('a requested frame world cannot fall back to the main world', async () => {
+  const controller = new CdpController();
+  const error = new Error('frame disappeared');
+  const target = { tabId: 1 };
+  controller.withSession = async (_tabId, run) => run(target);
+  controller.sendCommand = async () => { throw error; };
+  await assert.rejects(controller.scopeFor(target, { frameId: 'child' }), (err) => err === error);
+  await assert.rejects(controller.scroll(1, { ref: 1, frameId: 'child' }), (err) => err === error);
+  assert.deepEqual(await controller.readText(1, { ref: 1, frameId: 'child' }), { ok: false, reason: 'not_found' });
+});
+
+test('document and destination reads reject dialog outcomes', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  controller.session = { target, tabId: 1 };
+  controller.scopeStrict = async () => { throw Object.assign(new Error('dialog'), { isDialogOpened: true }); };
+  assert.equal(await controller.frameDocumentSource(1, { frameId: 'child' }), null);
+  assert.equal(await controller.inspectRefDestination(1, { ref: 1, frameId: 'child' }), null);
+});
+
+test('a dialog closed during tab metadata lookup produces a page snapshot', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  controller.session = { target, tabId: 1 };
+  controller.pendingDialog = { type: 'alert', message: 'hello', tabId: 1 };
+  globalThis.chrome = { tabs: { get: async () => {
+    controller.pendingDialog = null;
+    return { url: 'https://example.com/', title: 'Example' };
+  } } };
+  controller.captureSnapshot = async (_tabId, _target, discoverSiteTools) => ({ visibleText: 'page', discoverSiteTools });
+  assert.deepEqual(await controller.dialogSnapshot(1, target, false), { visibleText: 'page', discoverSiteTools: false });
+});
+
+test('frame snapshot collection probes inaccessible blank frames without repeating readable ones', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' }, childFrames: [
+      { frame: { id: 'readable', url: 'about:blank' } }, { frame: { id: 'sandbox', url: 'about:blank' } },
+    ] } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: params.frameId === 'readable' ? 1 : 2 };
+    throw new Error(method);
+  };
+  controller.evaluate = async (_target, expression, { contextId }) => expression === 'Boolean(window.frameElement)' ? contextId === 1 : true;
+  const visited = [];
+  await controller.eachChildFrame(target, { probeBlanks: true, skipBlankVisit: true }, (_scope, meta) => { visited.push(meta.frameId); });
+  assert.deepEqual(visited, ['sandbox']);
+});
+
+
+test('snapshot retry after context loss does not keep the old fingerprint or frame roles', async () => {
+  const target = { tabId: 1 };
+  const controller = new CdpController();
+  controller.scopeFor = async () => ({ target, contextId: 1 });
+  controller.evaluateScoped = async () => ({ url: 'https://example.com/', fingerprint: 'old', roleCandidateCount: 0 });
+  let attempts = 0;
+  controller.readDomSnapshot = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('Execution context was destroyed');
+    return { visibleText: 'new', interactiveElements: [] };
+  };
+  controller.collectChildFrames = async (_target, _snapshot, frameRoles) => { assert.equal(frameRoles.size, 0); };
+  const snapshot = await controller.captureSnapshot(1, target, false);
+  assert.equal(snapshot.visibleText, 'new');
+  assert.equal(controller.cachedFingerprint, '');
+  assert.equal(controller.cachedSnapshot, null);
+});
+
+
+test('drop upload cancellation after file verification never dispatches drag events', async () => {
+  const controller = new CdpController();
+  const aborter = new AbortController();
+  const target = { tabId: 1 };
+  const commands = [];
+  controller.sendCommand = async (_target, method, params, _timeout, options) => {
+    commands.push(method);
+    if (method === 'DOM.setFileInputFiles') return {};
+    if (method === 'Runtime.releaseObject') return {};
+    assert.equal(options?.signal, aborter.signal);
+    const declaration = params.functionDeclaration;
+    if (declaration.includes("createElement('input')")) return { result: { objectId: 'temp' } };
+    if (declaration.includes('uploadFilesReadable')) {
+      aborter.abort();
+      return { result: { value: { count: 1, allReadable: true } } };
+    }
+    throw new Error('must not dispatch the drop');
+  };
+  const result = await controller.uploadToDropTarget({ target }, 'drop-zone', ['/tmp/file.txt'], aborter.signal);
+  assert.deepEqual(result, { ok: false, reason: 'aborted' });
+  assert.deepEqual(commands, ['Runtime.callFunctionOn', 'DOM.setFileInputFiles', 'Runtime.callFunctionOn', 'Runtime.releaseObject']);
+});
+
+test('drop upload cancellation during dispatch preserves the outcome or reports an unverified drop', async () => {
+  for (const response of [null, { accepted: true, count: 1, target: { id: 'drop-zone' } }]) {
+    const controller = new CdpController();
+    const aborter = new AbortController();
+    const target = { tabId: 1 };
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'DOM.setFileInputFiles' || method === 'Runtime.releaseObject') return {};
+      const declaration = params.functionDeclaration;
+      if (declaration.includes("createElement('input')")) return { result: { objectId: 'temp' } };
+      if (declaration.includes('uploadFilesReadable')) return { result: { value: { count: 1, allReadable: true } } };
+      aborter.abort();
+      if (!response) throw Object.assign(new Error('CDP command aborted'), { isAborted: true });
+      return { result: { value: response } };
+    };
+    const result = await controller.uploadToDropTarget({ target }, 'drop-zone', ['/tmp/file.txt'], aborter.signal);
+    assert.equal(result.ok, Boolean(response));
+    if (response) assert.equal(result.target.id, 'drop-zone');
+    else assert.equal(result.reason, 'drop_unverified');
+  }
+});
+
+test('drop upload does not dispatch unreadable or missing files', async () => {
+  for (const [verification, reason] of [[{ count: 0, allReadable: true }, 'upload_not_applied'], [{ count: 1, allReadable: false }, 'file_not_found']]) {
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    const commands = [];
+    controller.sendCommand = async (_target, method, params) => {
+      commands.push(method);
+      if (method === 'DOM.setFileInputFiles' || method === 'Runtime.releaseObject') return {};
+      const declaration = params.functionDeclaration;
+      if (declaration.includes("createElement('input')")) return { result: { objectId: 'temp' } };
+      if (declaration.includes('uploadFilesReadable')) return { result: { value: verification } };
+      throw new Error('must not dispatch the drop');
+    };
+    assert.deepEqual(await controller.uploadToDropTarget({ target }, 'drop-zone', ['/tmp/file.txt']), { ok: false, reason });
+    assert.deepEqual(commands, ['Runtime.callFunctionOn', 'DOM.setFileInputFiles', 'Runtime.callFunctionOn', 'Runtime.releaseObject']);
+  }
+});
+
+
+test('point inspection looks up same-origin frames in attached OOPIF trees', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  controller.withSession = async (_tabId, run) => run(target);
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.frameSessionsFor = () => new Map([['oopif', { type: 'iframe', frameId: 'external', sessionId: 'oopif' }]]);
+  controller.childFrameTree = async (scopedTarget) => {
+    assert.equal(scopedTarget.sessionId, 'oopif');
+    return { frame: { id: 'external' }, childFrames: [{ frame: { id: 'nested' } }] };
+  };
+  const scopedCalls = [];
+  controller.scopeFor = async (_target, options) => {
+    scopedCalls.push(options);
+    if (!options.sessionId) throw new Error('unknown frame');
+    return { target: { tabId: 1, sessionId: options.sessionId }, contextId: 5 };
+  };
+  controller.sendCommand = async (scopedTarget, method) => {
+    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 20, frameId: 'nested' };
+    assert.equal(scopedTarget.sessionId, 'oopif');
+    return {};
+  };
+  await controller.inspectPoint(1, { x: 10, y: 20 });
+  assert.equal(scopedCalls.length, 2);
+  assert.equal(scopedCalls[1].frameId, 'nested');
+  assert.equal(scopedCalls[1].sessionId, 'oopif');
+});
+
+test('point inspection preserves the frame error when no OOPIF tree is available', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const error = new Error('unknown frame');
+  const childSessions = ['oopif-a', 'oopif-b'];
+  const queried = [];
+  let sessionError;
+  controller.withSession = async (_tabId, run) => {
+    try {
+      return await run(target);
+    } catch (err) {
+      sessionError = err;
+      throw err;
+    }
+  };
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.frameSessionsFor = () => new Map(childSessions.map((sessionId) => [
+    sessionId, { type: 'iframe', frameId: sessionId, sessionId },
+  ]));
+  controller.childFrameTree = async (scopedTarget) => {
+    queried.push(scopedTarget.sessionId);
+    return null;
+  };
+  controller.scopeFor = async () => { throw error; };
+  controller.sendCommand = async (_target, method) => {
+    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 20, frameId: 'nested' };
+    assert.equal(method, 'Runtime.releaseObjectGroup');
+    return {};
+  };
+  assert.equal(await controller.inspectPoint(1, { x: 10, y: 20 }), null);
+  assert.equal(sessionError, error);
+  assert.deepEqual(queried, childSessions);
+});
+
+test('collectChildFrames resets batchDeadline within totalDeadline after eachChildFrame expires its deadline', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const makeSnapshot = () => ({
+    url: 'https://example.com/',
+    crossOriginFrames: [],
+    viewport: {},
+    interactiveElements: [],
+  });
+  let seenDeadline = null;
+  controller.eachChildFrame = async (_target, options, visit) => {
+    options.commandOptions.deadline = Date.now() - 1;
+    const value = await visit(
+      { target, contextId: 1, commandOptions: options.commandOptions },
+      { frameId: 'child', sessionId: '', url: 'https://example.com/child', origin: 'https://example.com', label: 'https://example.com/child' },
+      options.commandOptions,
+      new Map(),
+    );
+    return { visited: 1, unread: [], uncertainBlankCount: 0, hasReadFailure: false, results: [{ value }], frameParents: new Map(), frameTreeUnavailable: false, capSkipped: [] };
+  };
+  controller.readSnapshotFrame = async (_target, job) => {
+    seenDeadline = job.scope.commandOptions.deadline;
+  };
+
+  const beforeUncapped = Date.now();
+  await controller.collectChildFrames(target, makeSnapshot());
+  const afterUncapped = Date.now();
+  assert.notEqual(seenDeadline, null);
+  assert.ok(seenDeadline > beforeUncapped);
+  assert.ok(seenDeadline <= afterUncapped + FRAME_READ_TIMEOUT_MS);
+
+  seenDeadline = null;
+  const beforeCapped = Date.now();
+  const cappedDeadline = beforeCapped + 200;
+  await controller.collectChildFrames(target, makeSnapshot(), null, { deadline: cappedDeadline });
+  assert.notEqual(seenDeadline, null);
+  assert.ok(seenDeadline > beforeCapped);
+  assert.ok(seenDeadline <= cappedDeadline);
+});
+
+test('eachChildFrame defers blank probe budget deduction for unknown childSession URLs until resolved', async () => {
+  const makeSessions = (count, initialUrl) => new Map(
+    Array.from({ length: count }, (_, index) => [
+      `s-${index}`,
+      { type: 'iframe', sessionId: `s-${index}`, url: initialUrl },
+    ]),
+  );
+
+  const nonBlankController = new CdpController();
+  const target = { tabId: 1 };
+  const nonBlankSessions = makeSessions(MAX_FRAME_PROBES, '');
+  nonBlankController.frameSessionsFor = () => nonBlankSessions;
+  nonBlankController.childFrameTree = async (scopedTarget) => ({
+    frame: { id: `f-${scopedTarget.sessionId}`, url: `https://other.example/${scopedTarget.sessionId}` },
+  });
+  nonBlankController.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'main' },
+          childFrames: [{ frame: { id: 'real-blank', url: 'about:blank' } }],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: params.frameId === 'real-blank' ? 9 : 1 };
+    throw new Error(method);
+  };
+  nonBlankController.evaluate = async () => true;
+  const visited = [];
+  await nonBlankController.eachChildFrame(target, {
+    filter: (url) => url.startsWith('https://allowed.example/'),
+    probeBlanks: true,
+    concurrency: 1,
+  }, (_scope, meta) => {
+    visited.push(meta.frameId || meta.sessionId);
+  });
+  assert.deepEqual(visited, ['real-blank']);
+
+  const blankController = new CdpController();
+  const blankSessions = makeSessions(MAX_FRAME_PROBES + 1, 'about:blank');
+  blankController.frameSessionsFor = () => blankSessions;
+  blankController.childFrameTree = async (scopedTarget) => ({
+    frame: { id: `f-${scopedTarget.sessionId}`, url: 'about:blank' },
+  });
+  blankController.sendCommand = async (_target, method) => {
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' }, childFrames: [] } };
+    throw new Error(method);
+  };
+  let blankChecks = 0;
+  blankController.evaluate = async () => {
+    blankChecks += 1;
+    return false;
+  };
+  const blankOutcome = await blankController.eachChildFrame(target, {
+    filter: (url) => url.startsWith('https://allowed.example/'),
+    probeBlanks: true,
+    skipBlankVisit: true,
+    concurrency: 1,
+  }, () => {
+    throw new Error('empty blank frames should not be visited');
+  });
+  assert.equal(blankChecks, MAX_FRAME_PROBES);
+  assert.equal(blankOutcome.uncertainBlankCount, 1);
 });
 
 test('extractTable and findSearch inject stored secrets only in isolated worlds and still mask main-world results', async () => {

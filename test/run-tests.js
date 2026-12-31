@@ -1388,6 +1388,9 @@ async function testSensitiveDataMasking() {
           if (dropState.missingTempInput) return { result: { subtype: 'null', value: null } };
           return { result: { objectId: 'temp-input-1' } };
         }
+        if (decl.includes('uploadFilesReadable')) {
+          return { result: { value: { count: dropState.countMismatch ? 0 : attachedFiles.length, allReadable: dropState.allReadable !== false } } };
+        }
         if (decl.includes('DataTransfer')) {
           if (dropState.dispatchFail) throw new Error('Execution context was destroyed');
           class FakeDataTransfer {
@@ -23069,8 +23072,8 @@ async function testChildFrameResolutionBudgetAndOrder() {
   await hungSnapshotCtl.ctl.collectChildFrames({ tabId: 10 }, hungSnapshot);
   const hungDuration = Date.now() - hungStart;
   assert.ok(hungDuration < 2500, `hung snapshot took ${hungDuration}ms, expected bounded by the frame budget`);
-  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), []);
-  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/', 'https://frame-2.example/']);
+  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), ['ctx-2']);
+  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/']);
 
   const roundsCtl = makeCtl({ ids: ['frame-1', 'frame-2'] });
   roundsCtl.ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
@@ -23995,6 +23998,7 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
       if (options.contextId >= 1000 && expression.includes('isNonEmptyFrameDoc')) {
         return Boolean(blankConfigs[options.contextId - 1000]?.nonEmpty);
       }
+      if (options.contextId >= 1000 && expression === 'Boolean(window.frameElement)') return true;
       throw new Error(`unexpected evaluate context=${options.contextId}`);
     };
     ctl.readSnapshotFrame = async (_target, job) => {
