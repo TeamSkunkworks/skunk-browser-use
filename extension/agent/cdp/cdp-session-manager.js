@@ -992,19 +992,46 @@ export class CdpSessionManager {
     }
     this.attachedPopupTabs.add(popupTabId);
     if (session.mcpNavigation) {
-      const initialUrl = this.popupTabUrls?.get(popupTabId) || '';
-      if (initialUrl && initialUrl !== 'about:blank' && !mcpGoalHostAllowed(initialUrl, session.mcpNavigation.hosts)) {
+      const rejectPopup = async () => {
         session.mcpNavigation.blocked++;
-        if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') {
-          void ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
-        }
         this.forgetPopupTab(popupTabId);
+        if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') await ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
+        if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      };
+      const rejectDisallowed = async (urls) => {
+        if (!urls.some((url) => url && url !== 'about:blank' && !mcpGoalHostAllowed(url, session.mcpNavigation.hosts))) return false;
+        await rejectPopup();
+        return true;
+      };
+      if (await rejectDisallowed([this.popupTabUrls?.get(popupTabId)])) return;
+      try {
+        await this.enableMcpNavigation(session.mcpNavigation, target);
+      } catch (err) {
+        logIgnored(err);
+        if (this.session !== session || !this.popupTabs.has(popupTabId)) {
+          if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+          return;
+        }
+        await rejectPopup();
+        return;
+      }
+      if (this.session !== session || !this.popupTabs.has(popupTabId)) {
         if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
         return;
       }
-      await this.enableMcpNavigation(session.mcpNavigation, target).catch(logIgnored);
-    }
-    if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null);
+      if (this.session !== session || !this.popupTabs.has(popupTabId)) {
+        if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+        return;
+      }
+      if (!tab) {
+        await rejectPopup();
+        return;
+      }
+      if (await rejectDisallowed([tab.url, tab.pendingUrl])) return;
+      const tabUrl = tab.pendingUrl || tab.url;
+      if (tabUrl) this.popupTabUrls?.set(popupTabId, tabUrl);
+    } else if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
         const tabUrl = tab?.url || tab?.pendingUrl || '';
         if (tabUrl && this.popupTabs?.has(popupTabId) && !this.popupTabUrls?.has(popupTabId)) {

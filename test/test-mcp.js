@@ -4940,6 +4940,47 @@ test('loadSharedToken does not delete a new owner lock during a handoff', (t) =>
   }
 });
 
+test('loadSharedToken retries transient Windows lock creation errors', { skip: process.platform !== 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-permission-'));
+  const file = path.join(dir, 'secret.token');
+  const lock = `${file}.lock`;
+  const write = fs.writeFileSync;
+  let attempts = 0;
+  try {
+    t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+      if (target === lock && attempts++ === 0) {
+        throw Object.assign(new Error('lock is being deleted'), { code: 'EPERM' });
+      }
+      return write(target, ...args);
+    });
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8'), token);
+    assert.equal(attempts, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken reports persistent Windows lock creation errors', { skip: process.platform !== 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-denied-'));
+  const file = path.join(dir, 'secret.token');
+  const write = fs.writeFileSync;
+  let now = Date.now();
+  try {
+    t.mock.method(Date, 'now', () => (now += 1000));
+    t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+      if (target === `${file}.lock`) throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      return write(target, ...args);
+    });
+    assert.throws(() => loadSharedToken(file, { restrict: () => true }), (err) =>
+      /Could not lock shared token file/.test(err.message) && err.cause?.code === 'EACCES');
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('loadSharedToken fails without reclaiming a stale lock of unknown ownership', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-stale-'));
   const file = path.join(dir, 'secret.token');

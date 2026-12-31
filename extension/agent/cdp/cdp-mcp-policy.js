@@ -65,6 +65,7 @@ export async function withMcpActivationPolicy(controller, tabId, hosts, work) {
       }, Math.min(controller.commandTimeoutMs, 1000), { allowDuringDialog: true }).catch(logIgnored);
       if (response?.result?.value === true) blocked = true;
     }));
+    policy.pendingBlockedPopups = 0;
   }
   return blocked || policy.blocked !== startBlocked ? { ok: false, reason: 'mcp_host_not_allowed' } : result;
 }
